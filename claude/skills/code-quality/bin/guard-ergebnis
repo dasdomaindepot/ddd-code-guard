@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""Prüft, ob docs/.guard/results.json den aktuellen Stand abnimmt.
+
+Ersetzt den eigenen code-guard-Lauf nach einer Delegation: Der Delegierte fährt
+den Guard, hier wird nur nachgesehen, ob sein Ergebnis gilt.
+
+Exit 0  Ergebnis frisch und grün (PASS oder PASS_WITH_GAPS ohne rote Checks)
+Exit 1  Ergebnis rot
+Exit 2  Ergebnis fehlt, ist ungültig oder älter als die letzte Änderung → selbst fahren
+Exit 3  Guard meldete UNSAFE SIDE EFFECT → anhalten und nachfragen
+"""
+import json
+import subprocess
+import sys
+from datetime import datetime
+from pathlib import Path
+
+projekt = Path(sys.argv[1] if len(sys.argv) > 1 else '.').resolve()
+datei = projekt / 'docs/.guard/results.json'
+if not datei.is_file():
+    print(f'FEHLT: {datei} – Guard selbst fahren')
+    sys.exit(2)
+
+try:
+    ergebnis = json.loads(datei.read_text())
+    erzeugt = datetime.fromisoformat(ergebnis['generated_at']).timestamp()
+except (OSError, UnicodeError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+    print(f'UNGÜLTIG: {datei} ({exc}) – Guard selbst fahren')
+    sys.exit(2)
+
+geaendert = subprocess.run(
+    ['git', '-C', str(projekt), 'status', '--porcelain', '--untracked-files=all'],
+    capture_output=True, text=True, check=True).stdout.splitlines()
+neueste, neueste_datei = 0.0, ''
+for zeile in geaendert:
+    pfad = projekt / zeile[3:].split(' -> ')[-1]
+    if pfad.is_file() and '.guard' not in pfad.parts and pfad.stat().st_mtime > neueste:
+        neueste, neueste_datei = pfad.stat().st_mtime, zeile[3:]
+
+if neueste > erzeugt:
+    print(f'VERALTET: {neueste_datei} wurde nach dem Guard-Lauf ({ergebnis["generated_at"]}) geändert – Guard selbst fahren')
+    sys.exit(2)
+
+if ergebnis.get('side_effect', {}).get('detected'):
+    print('UNSAFE SIDE EFFECT – anhalten und nachfragen')
+    sys.exit(3)
+
+rot = [c.get('label', c.get('id', '?')) for c in ergebnis.get('checks', []) if c.get('status') == 'FAIL']
+verdikt = ergebnis.get('verdict', '?')
+if rot or not verdikt.startswith('PASS'):
+    print(f'ROT: {verdikt} – {", ".join(rot) or "siehe results.json"}')
+    sys.exit(1)
+
+print(f'OK: {verdikt} vom {ergebnis["generated_at"]}, {ergebnis.get("counts", {})}')

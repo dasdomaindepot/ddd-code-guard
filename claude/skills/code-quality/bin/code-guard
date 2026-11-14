@@ -19,7 +19,7 @@
 #
 set -uo pipefail
 
-VERSION="1.31.0"
+VERSION="1.31.1"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # Der Tiefenscan hat einen eigenen, rein statischen Ablauf und verwendet keine
@@ -265,7 +265,7 @@ shutdown_stack() {
 # Dateien traegt er nach, sobald es sie gibt.
 cleanup() {
     shutdown_stack
-    rm -f "${RESULTS_TMP:-}" "${CHANGED_LIST:-}" "${SIDE_EFFECT_LIST:-}" 2>/dev/null || true
+    rm -f "${RESULTS_TMP:-}" "${RESULTS_OUTPUT_TMP:-}" "${CHANGED_LIST:-}" "${SIDE_EFFECT_LIST:-}" 2>/dev/null || true
 }
 trap cleanup EXIT INT TERM
 
@@ -908,7 +908,15 @@ else
     VERDICT="PASS"
 fi
 
-jq -n \
+RESULTS_OUTPUT_TMP="$(mktemp "$GUARD_DIR/.results.json.XXXXXXXX")" || {
+    echo "Kann temporäre Ergebnisdatei in $GUARD_DIR nicht anlegen." >&2
+    exit 2
+}
+if ! chmod "$(printf '%o' "$((0666 & ~$(umask)))")" "$RESULTS_OUTPUT_TMP"; then
+    echo "Kann Rechte der temporären Ergebnisdatei nicht setzen." >&2
+    exit 2
+fi
+if ! jq -n \
     --arg schema "1" --arg version "$VERSION" \
     --arg project "$PROJECT_NAME" --arg path "$PROJECT_DIR" \
     --arg generated_at "$STARTED_AT" --arg verdict "$VERDICT" \
@@ -928,7 +936,15 @@ jq -n \
       side_effect:{detected:$side_effect,
                    files:($side_effect_files | split("\n") | map(select(length>0)))},
       counts:$counts, checks:$checks[0], verdict:$verdict}' \
-    > "$RESULTS_JSON"
+    > "$RESULTS_OUTPUT_TMP"; then
+    echo "Kann Ergebnis-JSON nicht erzeugen; bisheriges Ergebnis bleibt erhalten." >&2
+    exit 2
+fi
+if ! mv -f -- "$RESULTS_OUTPUT_TMP" "$RESULTS_JSON"; then
+    echo "Kann Ergebnis-JSON nicht veröffentlichen; bisheriges Ergebnis bleibt erhalten." >&2
+    exit 2
+fi
+RESULTS_OUTPUT_TMP=""
 
 # ----------------------------------------------------------------- Ausgabe ----
 
