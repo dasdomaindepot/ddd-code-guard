@@ -415,7 +415,8 @@ Weg steht in `references/frontend.md`.
    der Werkzeuge und `CLAUDE.md`/`AGENTS.md` auf Regeln ohne Durchsetzung.
 4. **Semantisch prüfen.** Erst das Projektprofil (`.ai/guard-profile.yml`, siehe
    `references/project-profile.md`), dann die Achsen aus `references/semantic-review.md`,
-   ausschließlich auf dem Diff. Achse 12 prüft bei UI-Diffs Apple-HIG-Prinzipien
+   auf dem Diff; Achse 13 prüft bei belegtem Verbraucher-Checkout den aktuellen
+   Projektstand auch ohne passenden Diff. Achse 12 prüft bei UI-Diffs Apple-HIG-Prinzipien
 nur als LOW-Hinweise; ohne optionalen Skill `apple-design` bleibt sie ungeprüft,
 ohne das Verdikt zu ändern. Die Bereichs-Referenzen unten liest du dabei,
    sobald der jeweilige Bereich dran ist — nicht auf Vorrat.
@@ -436,7 +437,8 @@ Jede BEFUND- und Hinweis-Zeile der Check-Scripts trägt vorne eine stabile Kennu
 `[<check>/<regel>]` (`[house-rules/R3]`, `[app-static/S6]`, `[auth-policy/A4]`,
 `[gate-integrity/G5]`, `[migrations/M2]`, `[secrets/S3]`, `[versions/V1]`).
 Die Nummern ändern sich nicht, wenn Regeln dazukommen. Das semantische Review
-nutzt `review/A<achse>`. Im Report stehen die Kennungen unter „Quelle“; gleiche
+nutzt `review/A<achse>`, bei einzelnen Pflichten mit Unterkennung wie
+`review/A13/312k`. Im Report stehen die Kennungen unter „Quelle“; gleiche
 Ursachen werden zu einem Befund mit allen Kennungen zusammengefasst.
 
 ## Bereichs-Referenzen

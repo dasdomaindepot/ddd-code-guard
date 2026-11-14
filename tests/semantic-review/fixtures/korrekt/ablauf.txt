@@ -1,0 +1,13 @@
+GET /kuendigen ist öffentlich, ständig erreichbar und führt unmittelbar zur Bestätigungsseite.
+Die Seite fragt ordentliche oder außerordentliche Kündigung samt Grund im zweiten Fall,
+Identität, Vertragskennung, gewünschten Beendigungszeitpunkt und E-Mail ab.
+POST /kuendigen speichert die mit „jetzt kündigen“ abgegebene Erklärung mit Datum/Uhrzeit
+auf einem dauerhaften Datenträger und sendet sofort eine Mail in Textform mit
+Inhalt, Zugangsdatum/-uhrzeit und Beendigungszeitpunkt.
+GET /widerrufen ist während der Widerrufsfrist hervorgehoben und ständig erreichbar.
+Die Seite fragt Name, Vertrag oder Vertragsteil und E-Mail ab.
+POST /widerruf-bestaetigen zeigt „Widerruf bestätigen“ als zweiten Schritt.
+POST /widerrufen versendet unverzüglich eine
+Eingangsbestätigung auf dauerhaftem Datenträger mit Inhalt, Datum und Uhrzeit.
+docs/agb.md nennt dieselbe Kündigungsfrist und -form wie der Kündigungspfad.
+docs/widerrufsbelehrung.md nennt die Widerrufsfunktion und ihre Platzierung.

@@ -1,0 +1,5 @@
+[
+  {"rule": "review/A13/312k", "severity": "BLOCKER", "verdict": "RED", "location": "templates/checkout.html.twig:4", "reason": "Monatstarif ohne Kündigungsschaltfläche, Bestätigungsseite und Bestätigung"},
+  {"rule": "review/A13/356a", "severity": "BLOCKER", "verdict": "RED", "location": "templates/checkout.html.twig:4", "reason": "Online-Verbrauchervertrag ohne Widerrufsfunktion"},
+  {"rule": "review/A13/312j", "severity": "BLOCKER", "verdict": "RED", "location": "templates/checkout.html.twig:4", "reason": "Abschließender Button 'Tarif buchen' benennt Zahlungspflicht nicht"}
+]

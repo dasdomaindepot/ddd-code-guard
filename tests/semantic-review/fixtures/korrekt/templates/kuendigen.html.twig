@@ -1,0 +1,10 @@
+<h1>Kündigung</h1>
+<form action="/kuendigen" method="post">
+  <label>Art <select name="art"><option>ordentlich</option><option>außerordentlich</option></select></label>
+  <label>Grund bei außerordentlicher Kündigung <input name="grund"></label>
+  <label>Name <input name="name" required></label>
+  <label>Vertrag <input name="vertrag" required></label>
+  <label>Beendigungszeitpunkt <input name="beendigungszeitpunkt"></label>
+  <label>E-Mail für die Bestätigung <input name="email" type="email" required></label>
+  <button type="submit">jetzt kündigen</button>
+</form>

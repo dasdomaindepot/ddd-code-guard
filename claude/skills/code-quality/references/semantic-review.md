@@ -5,7 +5,8 @@ kann, hat das Script bereits gemessen — hier prüfst du nur, was keinen Linter
 hat. Wenn du hier Zeit auf Dinge verwendest, die PHPStan ohnehin findet, ist der
 Lauf verschwendet.
 
-Grundlage ist immer der **Diff**, nicht das ganze Projekt:
+Grundlage ist der **Diff**, nicht das ganze Projekt — mit der ausdrücklich
+genannten Ausnahme für Verbraucherschutz in Achse 13:
 `git diff <base>...HEAD` plus die uncommitteten Änderungen. Die Basis und die
 Liste der geänderten Dateien stehen in `docs/.guard/results.json` unter
 `git.base_ref` und `git.changed_files`.
@@ -134,6 +135,8 @@ Wert, ist er **unbekannt, nicht „trifft nicht zu“** — bestimme ihn aus dem
 und nenne im Report, woraus. Eine Achse ist nur dann `N/A`, wenn das Profil sie
 ausdrücklich abschaltet, der Diff ihren Gegenstand nicht berührt oder die
 Achse selbst einen Grund nennt (Achse 5: keine niedergeschriebenen Regeln).
+Achse 13 wird bei belegtem Verbraucher-Checkout nie allein wegen eines
+unberührten Diffs `N/A`.
 
 Das Ergebnis von Schritt 0 steht im Report unter „Projektprofil“: gelesene
 Werte, abgeleitete Werte mit Quelle, offen gebliebene Werte.
@@ -517,11 +520,59 @@ eigene Einschätzungen kennzeichnest du ausdrücklich als solche.
 Fehlt der Skill, weise die Achse als „nicht geprüft — Skill apple-design nicht
 installiert“ aus. Das Verdikt bleibt davon unberührt.
 
+## Achse 13 — Verbraucherschutz bei Online-Bestellungen
+
+Prüfe diese Achse bei **jedem Review des aktuellen Projektstands**, auch wenn
+der Diff die Bestellstrecke nicht berührt. Sie ist eine bewusste Ausnahme von
+der Diff-Regel und vom Vorbestandsausschluss. Lies Checkout, Tarif-/Paketbuchung,
+Zahlungsanbindung (etwa Stripe/PayPal und Webhooks), Vertragsseiten,
+Kündigungs- und Widerrufswege, Mailversand sowie AGB und Widerrufsbelehrung.
+Eine fehlende Funktion belegst du mit der Fundstelle der Bestellstrecke und
+den geprüften Routen/Templates; bloßes Fehlen eines Wortes reicht nicht.
+
+**Auslöser:** Verbraucher können über eine Online-Benutzeroberfläche selbst
+einen entgeltlichen Vertrag buchen. Prüfe die tatsächliche Zielgruppe am
+Bestellformular und an Zugangsbeschränkungen: fehlender Firmenname-/USt-ID-Zwang
+oder eine Privatperson-Auswahl sind B2C-Indizien. Ein Zahlungs-Webhook allein
+beweist keinen Verbraucher-Checkout. Ist B2C gegenüber B2B nach Code und
+Vertragsunterlagen unklar, melde eine konkrete offene Prüffrage als `LOW`/
+`WARN`, keinen BLOCKER. Bei nachweislich reinem B2B ist die Achse `N/A`.
+Prüfe gesetzliche Ausnahmen (etwa Finanzdienstleistungen oder gesetzlich
+strengere Kündigungsform) vor einem Befund.
+
+| Regel-ID | Prüffrage und Rechtsgrundlage |
+|---|---|
+| `review/A13/312k` | Bei entgeltlichem Dauerschuldverhältnis/Abo: [§ 312k BGB](https://www.gesetze-im-internet.de/bgb/__312k.html). Ständig verfügbare, unmittelbar und leicht zugängliche Schaltfläche „Verträge hier kündigen“ (oder gleich eindeutig), **ohne Login-Zwang**; unmittelbar folgende Bestätigungsseite für ordentliche/außerordentliche Kündigung und gegebenenfalls Grund, eindeutige Identifizierung, Vertrag, gewünschten Beendigungszeitpunkt und elektronischen Bestätigungskanal; Schaltfläche „jetzt kündigen“; speicherbare Erklärung mit Datum/Uhrzeit; sofortige elektronische Bestätigung in Textform mit Inhalt, Zugangsdatum/-uhrzeit und Beendigungszeitpunkt. Die Schaltfläche darf nicht nur im Kundenkonto liegen. |
+| `review/A13/356a` | Bei online geschlossenen Fernabsatzverträgen mit Widerrufsrecht: [§ 356a BGB](https://www.gesetze-im-internet.de/bgb/__356a.html), seit 19.06.2026. Während der Widerrufsfrist ständig verfügbare, hervorgehobene, leicht zugängliche Funktion „Vertrag widerrufen“ (oder gleich eindeutig); Name, Vertragsidentifikation/Vertragsteil und elektronischer Bestätigungskanal; zweiter Schritt „Widerruf bestätigen“; unverzügliche Eingangsbestätigung auf dauerhaftem Datenträger mit Inhalt, Datum und Uhrzeit. Fristwahrend ist das Absenden über die Funktion. |
+| `review/A13/312j` | Bei entgeltlichem Verbraucher-Checkout: [§ 312j Abs. 3 BGB](https://www.gesetze-im-internet.de/bgb/__312j.html). Die **abschließende** Bestellschaltfläche muss ausschließlich „zahlungspflichtig bestellen“ oder gleich eindeutig beschriftet sein. „Buchen“, „Weiter“ und „Absenden“ allein reichen nicht. Prüfe den letzten Schritt, nicht einen vorgelagerten Tarif-Link. |
+| `review/A13/terms` | Gleiche Kündigungsfrist und -form in AGB und wirksamem Code; Widerrufsbelehrung nennt bei bestehender Pflicht die Widerrufsfunktion (siehe [Art. 246a § 1 Abs. 2 EGBGB](https://www.gesetze-im-internet.de/bgbeg/art_246a__1.html)); versprochene Bestätigungsmails haben einen nachweisbaren Versandpfad. Widersprüche mit Vertragsunterlagen und fehlende zugesagte Bestätigungen sind eigene Befunde. |
+
+Jeder belegte Verstoß ist `BLOCKER` wegen Abmahn- und Vertragsrisiko, auch ohne
+Änderung an der Bestellstrecke. Nenne Regel-ID, Paragraf, Datei und Zeile sowie
+die geprüften Gegenstellen. § 312k gilt nur für Dauerschuldverhältnisse; § 356a
+nur, wenn ein Widerrufsrecht besteht. Behaupte keine fehlende Mail allein aus
+einem fehlenden Template, sondern verfolge den Versandpfad. Fasse Teilfehler
+derselben gesetzlichen Funktion zusammen; unterschiedliche Pflichten bleiben
+getrennte Befunde.
+
+**Befristete Projektausnahme:** Lies `docs/code-guard-ausnahmen.md` des geprüften
+Projekts. Ein Eintrag gilt nur für den genannten Paragrafen und nur, wenn er
+eine Behebungsticketnummer (`#` plus Ziffern) und ein gültiges Ablaufdatum im
+Format `JJJJ-MM-TT` enthält. Bis einschließlich dieses Tages wird der zugehörige
+Befund als `LOW`/`WARN` mit Ticketnummer, Ablaufdatum und ursprünglichem
+BLOCKER-Grund berichtet; er zählt nicht gegen die BLOCKER-Schwelle. Ab dem
+Folgetag oder bei fehlender/ungültiger Angabe bleibt er `BLOCKER`. Die Ausnahme
+gilt nicht pauschal für andere Paragrafen oder AGB-Widersprüche. Der Auditor
+bestätigt vor Anwendung, dass der Eintrag zur aktuellen Fundstelle passt.
+Allgemeine Review-Ausnahmen in `.ai/guard-profile.yml` und
+`Guard-Ausnahme:`-Commit-Zeilen senken Befunde dieser Achse nicht ab.
+
 ## Was du nicht tust
 
 - Keine Stilmeinung ohne Regel im Projekt.
 - Keine Befunde zu Code, den der Diff nicht anfasst — Altlasten gehören in den
-  Abschnitt „Vorbestand", nicht in die Blockerliste.
+  Abschnitt „Vorbestand", nicht in die Blockerliste. Achse 13 ist die
+  ausdrücklich geregelte Ausnahme.
 - Kein Nacherzählen der Werkzeugausgaben. Das Script hat sie schon protokolliert;
   du verweist auf `docs/.guard/logs/<check>.log`.
 - Keine Severity nach Gefühl. Die Stufen stehen in `guard-policy.yml`.

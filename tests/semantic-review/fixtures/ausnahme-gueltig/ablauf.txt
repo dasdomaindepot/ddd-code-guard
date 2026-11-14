@@ -1,0 +1,3 @@
+POST /checkout schließt einen entgeltlichen Monatstarif mit Verbrauchern ab.
+Eine Kündigungsseite fehlt. Widerrufsablauf, Bestätigung und Belehrung entsprechen
+dem korrekten Beispielprojekt; die AGB versprechen keine abweichende Kündigung.

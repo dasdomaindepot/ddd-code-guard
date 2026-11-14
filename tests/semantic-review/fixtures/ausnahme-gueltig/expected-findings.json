@@ -1,0 +1,3 @@
+[
+  {"rule": "review/A13/312k", "severity": "LOW", "verdict": "WARN", "location": "templates/checkout.html.twig:3", "ticket": "#1234", "reason": "Bekannter §-312k-BLOCKER bis 2026-11-30 befristet"}
+]

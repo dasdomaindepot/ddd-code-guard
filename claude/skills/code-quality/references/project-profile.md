@@ -163,7 +163,10 @@ gelten die Dateiausschlüsse für alle Achsen und stehen im Report.
 ## Ausnahmen
 
 Bestehende Review-Ausnahmen mit `achse:` oder `regel:` bleiben gültig. Für die
-Checks `form-protection`, `web-content`, `web-exposure` und `gate-integrity`
+Verbraucherschutz-Achse 13 gilt ausschließlich die befristete Ausnahme aus
+`docs/code-guard-ausnahmen.md` mit Behebungsticket und Ablaufdatum (siehe
+`semantic-review.md`); allgemeine Review-Ausnahmen hier greifen dort nicht.
+Für die Checks `form-protection`, `web-content`, `web-exposure` und `gate-integrity`
 verwendet derselbe Abschnitt `check:` und optional `befund:`. Ohne `befund`
 gilt der Eintrag für alle Befunde des Checks. `pfad:` bezeichnet bei Web-Checks
 den URL-Pfad und bei Gate Integrity einen Dateipfad oder ein Verzeichnispräfix;

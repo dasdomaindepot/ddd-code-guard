@@ -73,7 +73,9 @@ To fix favicon findings, `bin/favicon-generate <logo> [project] [--name …] [--
 
 Expensive checks (coverage, infection, e2e, build) only run with `--full`.
 
-Every finding and hint line of the check scripts starts with a stable rule ID such as `[house-rules/R3]` or `[app-static/S6]`; the semantic review uses `review/A<axis>`. IDs never change when rules are added, so findings stay comparable across runs and exceptions in `.ai/guard-profile.yml` can point at a single rule.
+Every finding and hint line of the check scripts starts with a stable rule ID such as `[house-rules/R3]` or `[app-static/S6]`; the semantic review uses `review/A<axis>`, with a suffix for distinct duties such as `review/A13/312k`. IDs never change when rules are added, so findings stay comparable across runs and exceptions in `.ai/guard-profile.yml` can point at a single rule.
+
+Semantic review axis 13 checks consumer checkout duties under [§ 312k BGB](https://www.gesetze-im-internet.de/bgb/__312k.html), [§ 356a BGB](https://www.gesetze-im-internet.de/bgb/__356a.html), and [§ 312j(3) BGB](https://www.gesetze-im-internet.de/bgb/__312j.html), plus consistency between terms and code. It reviews the current project even when the diff does not touch checkout. Proven violations are blockers; uncertain B2B/B2C scope is a warning. See [the rule and exception format](docs/verbraucherschutz-review.md).
 
 ### Assumptions
 
@@ -284,7 +286,9 @@ npm-Skripte, die Web-Härtung und die Rechtstexte (Impressum, Datenschutz, AGB)
 der lokal laufenden Instanz. Teure Checks
 laufen nur mit `--full`.
 
-Jede Befund- und Hinweiszeile der Check-Scripts beginnt mit einer stabilen Regel-ID wie `[house-rules/R3]` oder `[app-static/S6]`, das semantische Review nutzt `review/A<Achse>`. Die IDs ändern sich nicht, wenn Regeln dazukommen – Befunde bleiben über Läufe vergleichbar, und Ausnahmen in `.ai/guard-profile.yml` können auf eine einzelne Regel zeigen.
+Jede Befund- und Hinweiszeile der Check-Scripts beginnt mit einer stabilen Regel-ID wie `[house-rules/R3]` oder `[app-static/S6]`, das semantische Review nutzt `review/A<Achse>` und bei einzelnen Pflichten eine Unterkennung wie `review/A13/312k`. Die IDs ändern sich nicht, wenn Regeln dazukommen – Befunde bleiben über Läufe vergleichbar, und Ausnahmen in `.ai/guard-profile.yml` können auf eine einzelne Regel zeigen.
+
+Achse 13 prüft bei Verbraucher-Checkouts [§ 312k BGB](https://www.gesetze-im-internet.de/bgb/__312k.html), [§ 356a BGB](https://www.gesetze-im-internet.de/bgb/__356a.html), [§ 312j Abs. 3 BGB](https://www.gesetze-im-internet.de/bgb/__312j.html) und die Übereinstimmung von AGB und Code. Sie prüft den aktuellen Projektstand auch ohne Checkout-Diff. Belegte Verstöße sind Blocker; unklare B2B/B2C-Einordnung ist eine Warnung. [Regel und Ausnahmeformat](docs/verbraucherschutz-review.md).
 
 ### Annahmen
 

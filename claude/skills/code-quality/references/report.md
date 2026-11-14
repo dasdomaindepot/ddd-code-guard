@@ -91,6 +91,8 @@ welche kritischen Checks fehlten.
 Jede BEFUND- und Hinweis-Zeile des Scripts beginnt mit einer stabilen Kennung
 `[<check>/<regel>]`, etwa `[house-rules/R3]` oder `[app-static/S6]`. Die
 Befunde des semantischen Reviews tragen `review/A<achse>`, etwa `review/A7`.
+Einzelne Pflichten derselben Achse können eine stabile Unterkennung erhalten,
+etwa `review/A13/312k`.
 Übernimm die Kennung in „Quelle“. Hat derselbe Defekt am selben Pfad mehrere
 Kennungen (Script und Review, oder zwei Script-Regeln), ist es **ein** Befund
 mit allen Kennungen – gezählt wird einmal.
@@ -112,6 +114,11 @@ mit `bin/guard-profile-draft` erzeugt werden kann.
 Achse 12 (Apple HIG) ist bei UI-Diffs beratend. Ihre LOW-Hinweise und ein
 fehlender optionaler Skill ändern das Verdikt nie. Fehlt der Skill, lautet
 der Grund „nicht geprüft — Skill apple-design nicht installiert“.
+
+Achse 13 (Verbraucherschutz) prüft bei belegtem Verbraucher-Checkout den
+aktuellen Projektstand. Sie wird nicht allein wegen eines unberührten Diffs
+`not_applicable`; nur fehlender sachlicher Anwendungsbereich begründet diesen
+Status. Bei unklarer B2B/B2C-Einordnung ist der Status `advisory` mit Warnung.
 
 Jede Achse bekommt genau einen Status. Eine Achse, die nicht gelaufen ist, ist
 nie `pass`.
@@ -185,13 +192,17 @@ Belegte Befunde außerhalb der Achsen (siehe `semantic-review.md`), mit Severity
 
 ## Bewusste Ausnahmen
 
-Befunde, die auf eine Ausnahme aus `.ai/guard-profile.yml` treffen: Befund,
-Ausnahme, Grund. Sie zählen nicht gegen die Schwellen.
+Befunde, die auf eine Ausnahme aus `.ai/guard-profile.yml` oder bei Achse 13
+ausschließlich aus `docs/code-guard-ausnahmen.md` treffen: Befund, Ausnahme, Grund. Gültige
+Achse-13-Ausnahmen nennen auch Ticketnummer und Ablaufdatum. Sie zählen nicht
+gegen die Schwellen.
 
 ## Vorbestand
 
 Probleme in Code, den der Diff nicht anfasst. Sie zählen nie gegen die
-Schwellen, gehören aber erwähnt.
+Schwellen, gehören aber erwähnt. Die Verbraucherschutzbefunde nach Achse 13
+zählen ausdrücklich auch ohne passenden Diff; gültige befristete Ausnahmen
+stehen mit Ticketnummer und Ablaufdatum unter „Bewusste Ausnahmen“.
 
 ## Tooling-Lücken
 

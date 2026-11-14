@@ -1,0 +1,8 @@
+<h1>Widerruf bestätigen</h1>
+<p>Prüfen Sie Ihre Angaben vor dem Absenden.</p>
+<form action="/widerrufen" method="post">
+  <input type="hidden" name="name" value="{{ name }}">
+  <input type="hidden" name="vertrag" value="{{ vertrag }}">
+  <input type="hidden" name="email" value="{{ email }}">
+  <button type="submit">Widerruf bestätigen</button>
+</form>

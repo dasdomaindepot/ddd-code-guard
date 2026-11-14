@@ -1,0 +1,4 @@
+POST /checkout -> legt einen entgeltlichen monatlichen Verbrauchervertrag an
+POST /payment-webhook -> aktiviert den Vertrag nach Zahlung
+Keine Kündigungsroute oder Kündigungsseite.
+Keine Widerrufsroute oder Widerrufsfunktion.
