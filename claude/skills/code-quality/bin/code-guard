@@ -689,7 +689,7 @@ if [ "$LIST_ONLY" -eq 1 ]; then
     echo
     for def in "${CHECK_DEFS[@]}"; do
         IFS='|' read -r id label area cost cmd reqs <<< "$def"
-        if [ -n "${DISABLED_CHECKS[$id]:-}" ]; then
+        if [ "$id" != "verbraucherschutz" ] && [ -n "${DISABLED_CHECKS[$id]:-}" ]; then
             marker="${C_DIM}abgeschaltet — ${DISABLED_CHECKS[$id]}${C_RESET}"
         elif requirement_met "$reqs"; then
             marker="${C_GREEN}vorhanden${C_RESET}"
@@ -848,8 +848,10 @@ for def in "${CHECK_DEFS[@]}"; do
         if [[ "$ADVISORY_CHECKS" == *" $id "* ]]; then
             status="WARN"
             note="$(grep -c '^BEFUND' "$log_file" 2>/dev/null || echo '?') Befund(e), beratend — siehe docs/.guard/logs/$id.log"
-            if [ "$id" = "verbraucherschutz" ]; then
+            if [ "$id" = "verbraucherschutz" ] && grep -q '^BEFUND' "$log_file"; then
                 note="$(grep '^BEFUND' "$log_file" | sed -E 's/^BEFUND[[:space:]]+//' | tr '\n' ' ')"
+            elif [ "$id" = "verbraucherschutz" ]; then
+                note="Prüfung fehlgeschlagen (Exit $code) — siehe docs/.guard/logs/$id.log"
             fi
         fi
     fi

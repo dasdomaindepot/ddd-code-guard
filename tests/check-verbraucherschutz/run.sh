@@ -45,4 +45,11 @@ checks_aus:
 PROFILE
 "$ROOT/claude/skills/code-quality/bin/code-guard" --project "$TMP" --only verbraucherschutz --no-color --quiet >/dev/null
 jq -e '.checks[] | select(.id == "verbraucherschutz") | .status == "WARN"' "$TMP/docs/.guard/results.json" >/dev/null
+list_output="$("$ROOT/claude/skills/code-quality/bin/code-guard" --project "$TMP" --list --no-color)"
+if grep 'verbraucherschutz' <<< "$list_output" | grep -q 'abgeschaltet'; then
+    echo 'Inventar meldet den laufenden Check als abgeschaltet' >&2
+    exit 1
+fi
+GUARD_TODAY=ungueltig "$ROOT/claude/skills/code-quality/bin/code-guard" --project "$TMP" --only verbraucherschutz --no-color --quiet >/dev/null
+jq -e '.checks[] | select(.id == "verbraucherschutz") | .status == "WARN" and (.note | length > 0)' "$TMP/docs/.guard/results.json" >/dev/null
 echo 'OK: Verbraucherschutz-Heuristik und Ergebnis-Integration'

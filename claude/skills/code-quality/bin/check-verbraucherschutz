@@ -14,7 +14,9 @@ LABELS = {
     "356a": ("§ 356a BGB", ("Vertrag widerrufen", "Widerruf bestätigen")),
     "312j": ("§ 312j Abs. 3 BGB", ("zahlungspflichtig",)),
 }
-ORDER_WORDS = re.compile(r"buchen|bestellen|checkout|abo|tarif|paket|subscription", re.I)
+ORDER_WORDS = re.compile(
+    r"\b(?:abos?|abonnement\w*|buchen|bestellen|checkout|tarif\w*|paket\w*|subscriptions?)\b", re.I
+)
 SKIP = {".git", ".guard", ".cache", "vendor", "node_modules", "var", "build", "dist", "docs", "tests", "test"}
 TEMPLATES = {".twig", ".vue", ".html"}
 ROUTES = {".php", ".yaml", ".yml", ".xml"}

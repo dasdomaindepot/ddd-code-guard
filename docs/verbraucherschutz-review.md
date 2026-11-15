@@ -38,7 +38,8 @@ Fehlende Texte erscheinen unter den IDs `verbraucherschutz/312k`,
 `verbraucherschutz/356a` und `verbraucherschutz/312j` als `WARN` in
 `docs/.guard/results.json` und im Check-Log. Die Heuristik kann gleich eindeutige
 Formulierungen, dynamische Texte und den rechtlichen Anwendungsbereich nicht
-zuverlässig beurteilen. Für die eigentliche Prüfung gilt die
+zuverlässig beurteilen. PHP-Attribut-Routen (`#[Route]`) und Beschriftungen aus
+`translations/*.yaml` werden nicht erkannt. Für die eigentliche Prüfung gilt die
 [Checkliste der Achse 13](../claude/skills/code-quality/references/semantic-review.md).
 
 ## Befristete Ausnahme im geprüften Projekt
