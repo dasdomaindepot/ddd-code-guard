@@ -97,7 +97,12 @@ ohne `allowed_classes`, `outline: none` ohne `:focus-visible`, Animationen ohne
 `prefers-reduced-motion`, `tsconfig.json` ohne `strict`. Einzeln fahrbar:
 `bin/check-app-static . origin/develop`. Der dauerhaft beratende
 `bin/check-apple-design .` prüft Apple-HIG-Muster in UI-Quelltexten; Befunde
-werden als WARN protokolliert und blockieren nie. S11 meldet neue Controller-Routen ohne
+werden als WARN protokolliert und blockieren nie.
+`bin/check-verbraucherschutz .` sucht bei erkannter Bestellstrecke nach den
+Beschriftungen zu §§ 312k, 356a und 312j BGB. Fehlende Texte sind dauerhaft
+beratende WARN-Hinweise für Achse 13, kein Rechtsurteil. Ausnahmen und eine
+begründete B2B-Abschaltung stehen ausschließlich in `docs/code-guard-ausnahmen.md`.
+S11 meldet neue Controller-Routen ohne
 `methods`, deren Aktion `remove()`, `persist()`, `flush()` oder Mailversand
 aufruft, als Befund. Bestand ist ein Hinweis.
 

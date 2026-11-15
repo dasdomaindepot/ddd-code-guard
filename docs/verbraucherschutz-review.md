@@ -27,7 +27,19 @@ Belegte Verstöße sind `BLOCKER`: Das Risiko betrifft Abmahnungen und die
 Wirksamkeit beziehungsweise Frist einer Verbraucherklärung. Bei § 312k kann
 eine fehlende Schaltfläche außerdem eine fristlose Kündigung ermöglichen.
 Der Auditor nennt Paragraf, Datei und Zeile sowie den nachvollzogenen Ablauf.
-Diese Regel ist semantisch; ein deterministischer Scanner gehört nicht dazu.
+Die rechtliche Bewertung bleibt semantisch. Der deterministische Check
+`verbraucherschutz` sucht bei Hinweisen auf eine Bestellstrecke nach den
+Beschriftungen „Verträge hier kündigen“, „jetzt kündigen“, „Vertrag widerrufen“,
+„Widerruf bestätigen“ und „zahlungspflichtig“ in `*.twig`, `*.vue` und
+`*.html`. Er erkennt Bestellstrecken anhand von PayPal-/Stripe-Paketen in
+`composer.json` oder `package.json` sowie Routen- und Template-Texten mit
+`buchen`, `bestellen`, `checkout`, `abo`, `tarif`, `paket` oder `subscription`.
+Fehlende Texte erscheinen unter den IDs `verbraucherschutz/312k`,
+`verbraucherschutz/356a` und `verbraucherschutz/312j` als `WARN` in
+`docs/.guard/results.json` und im Check-Log. Die Heuristik kann gleich eindeutige
+Formulierungen, dynamische Texte und den rechtlichen Anwendungsbereich nicht
+zuverlässig beurteilen. Für die eigentliche Prüfung gilt die
+[Checkliste der Achse 13](../claude/skills/code-quality/references/semantic-review.md).
 
 ## Befristete Ausnahme im geprüften Projekt
 
@@ -48,8 +60,25 @@ nennt das Behebungsticket und den ursprünglichen BLOCKER-Grund. Einträge
 gelten nur für den bezeichneten Paragrafen und die Fundstelle, nicht für
 andere Pflichten.
 
+Der deterministische Check wertet eine gültige Zeile für den jeweiligen
+Paragrafen als Ausnahme aus und kennzeichnet sie im Log als „Ausnahme bis …“.
+Für testfeste Läufe kann `GUARD_TODAY=JJJJ-MM-TT` den Prüftag setzen.
+
+## Dauerhafte B2B-Abschaltung
+
+Ein nachweislich reines B2B-Projekt kann den deterministischen Check in
+derselben Datei abschalten. Der Abschnitt braucht eine konkrete Begründung:
+
+```markdown
+## B2B-Abschaltung
+Begründung: Vertragsabschlüsse sind ausschließlich für registrierte Geschäftskunden zugänglich.
+```
+
+Ohne eine nichtleere `Begründung:` läuft der Check normal. Eine Abschaltung
+über `.ai/guard-profile.yml` oder `guard-policy.yml` gilt hier nicht.
+
 Die neutralen Beispielprojekte unter `tests/semantic-review/fixtures/` zeigen
 einen Verstoß, eine korrekte Umsetzung sowie gültige, abgelaufene und
 unvollständige Ausnahmen. Ihre `expected-findings.json` ist die Soll-Liste für
-ein semantisches Review. `make test` und `make rule-coverage` bleiben auf die
-deterministischen Checks beschränkt.
+ein semantisches Review. Die ausführbaren Scanner-Fixtures stehen unter
+`tests/check-verbraucherschutz/fixtures/`.

@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""Beratende Textsuche für Bestellstrecken und Verbraucher-Beschriftungen."""
+
+import datetime as dt
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+CHECK_ID = "verbraucherschutz"
+LABELS = {
+    "312k": ("§ 312k BGB", ("Verträge hier kündigen", "jetzt kündigen")),
+    "356a": ("§ 356a BGB", ("Vertrag widerrufen", "Widerruf bestätigen")),
+    "312j": ("§ 312j Abs. 3 BGB", ("zahlungspflichtig",)),
+}
+ORDER_WORDS = re.compile(r"buchen|bestellen|checkout|abo|tarif|paket|subscription", re.I)
+SKIP = {".git", ".guard", ".cache", "vendor", "node_modules", "var", "build", "dist", "docs", "tests", "test"}
+TEMPLATES = {".twig", ".vue", ".html"}
+ROUTES = {".php", ".yaml", ".yml", ".xml"}
+
+
+def rule(code):
+    rid = f"{CHECK_ID}/{code}"
+    log = os.environ.get("GUARD_RULE_LOG")
+    if log:
+        with open(log, "a", encoding="utf-8") as stream:
+            stream.write(rid + "\n")
+    return f"[{rid}]"
+
+
+def source_files(project):
+    count = 0
+    for root, dirs, files in os.walk(project):
+        dirs[:] = sorted(name for name in dirs if name not in SKIP and not name.startswith("."))
+        for name in sorted(files):
+            path = Path(root) / name
+            rel = path.relative_to(project)
+            suffix = path.suffix.lower()
+            if suffix not in TEMPLATES | ROUTES:
+                continue
+            if suffix in ROUTES and "route" not in str(rel).lower():
+                continue
+            try:
+                if path.stat().st_size > 1024 * 1024:
+                    continue
+                body = path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            yield rel, suffix, body
+            count += 1
+            if count >= 5000:
+                return
+
+
+def has_sdk(project):
+    for name in ("composer.json", "package.json"):
+        try:
+            data = json.loads((project / name).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        for key in ("require", "require-dev", "dependencies", "devDependencies"):
+            dependencies = data.get(key, {})
+            if isinstance(dependencies, dict) and any(
+                "paypal" in dep.lower() or "stripe" in dep.lower() for dep in dependencies
+            ):
+                return True
+    return False
+
+
+def exceptions(project, today):
+    path = project / "docs/code-guard-ausnahmen.md"
+    try:
+        body = path.read_text(encoding="utf-8")
+    except OSError:
+        return {}, False, False
+    section = re.search(r"(?ims)^## B2B-Abschaltung\s*$([\s\S]*?)(?=^## |\Z)", body)
+    b2b_requested = section is not None
+    b2b_reason = bool(section and re.search(r"(?im)^Begründung:[ \t]*\S.*$", section.group(1)))
+    found = {}
+    for line in body.splitlines():
+        columns = [part.strip() for part in line.strip().strip("|").split("|")]
+        if len(columns) != 4:
+            continue
+        paragraph, location, ticket, expiry = columns
+        code = next((code for code, (title, _) in LABELS.items() if title == paragraph), None)
+        if not code or not location or not re.fullmatch(r"#\d+", ticket):
+            continue
+        try:
+            until = dt.date.fromisoformat(expiry)
+        except ValueError:
+            continue
+        found[code] = (until, ticket) if code not in found or until > found[code][0] else found[code]
+    return found, b2b_requested, b2b_reason
+
+
+def main(project):
+    try:
+        today = dt.date.fromisoformat(os.environ.get("GUARD_TODAY", dt.date.today().isoformat()))
+    except ValueError:
+        print("Ungültiges GUARD_TODAY-Datum", file=sys.stderr)
+        return 2
+    exemptions, b2b_requested, b2b_reason = exceptions(project, today)
+    if b2b_requested and b2b_reason:
+        print("ok       B2B-Abschaltung mit Begründung in docs/code-guard-ausnahmen.md")
+        return 0
+    if b2b_requested:
+        print("Hinweis  B2B-Abschaltung: Begründung fehlt; Prüfung läuft normal")
+
+    templates = []
+    order_route = False
+    for rel, suffix, body in source_files(project):
+        if suffix in TEMPLATES:
+            templates.append(body.casefold())
+        if ORDER_WORDS.search(str(rel)) or ORDER_WORDS.search(body):
+            order_route = True
+    if not has_sdk(project) and not order_route:
+        print("ok       keine Bestellstrecke erkannt")
+        return 0
+
+    all_templates = "\n".join(templates)
+    findings = 0
+    for code, (paragraph, labels) in LABELS.items():
+        missing = [label for label in labels if label.casefold() not in all_templates]
+        if not missing:
+            continue
+        exemption = exemptions.get(code)
+        if exemption and exemption[0] >= today:
+            print(f"Hinweis  {rule(code)} {paragraph}: Ausnahme bis {exemption[0].isoformat()} ({exemption[1]})")
+            continue
+        suffix = ""
+        if exemption:
+            suffix = f"; Ausnahme abgelaufen am {exemption[0].isoformat()}"
+        print(f"BEFUND   {rule(code)} {paragraph}: Beschriftung(en) nicht gefunden: {', '.join(missing)}{suffix}; "
+              "Checkliste: references/semantic-review.md, Achse 13 (Heuristik, kein Rechtsurteil)")
+        findings += 1
+    if not findings:
+        print("ok       Keine fehlenden Pflichtbeschriftungen")
+    return 1 if findings else 0
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2 or not Path(sys.argv[1]).is_dir():
+        print("Verwendung: check-verbraucherschutz <projektverzeichnis>", file=sys.stderr)
+        sys.exit(2)
+    sys.exit(main(Path(sys.argv[1]).resolve()))

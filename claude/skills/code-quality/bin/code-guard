@@ -19,7 +19,7 @@
 #
 set -uo pipefail
 
-VERSION="1.31.1"
+VERSION="1.32.0"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # Der Tiefenscan hat einen eigenen, rein statischen Ablauf und verwendet keine
@@ -425,6 +425,7 @@ CHECK_DEFS=(
   "auth-policy|Login und Passwoerter|security|cheap|$SCRIPT_DIR/check-auth-policy .|file:config/packages/security.yaml,bin:python3"
   "app-static|Statische Regeln|security|cheap|$SCRIPT_DIR/check-app-static . \"$BASE_REF\"|bin:python3"
   "apple-design|Apple-Design (HIG)|frontend|cheap|$SCRIPT_DIR/check-apple-design .|bin:python3"
+  "verbraucherschutz|Verbraucherschutz-Beschriftungen|legal|cheap|$SCRIPT_DIR/check-verbraucherschutz .|bin:python3"
   "house-rules|Hausregeln|config|cheap|$SCRIPT_DIR/check-house-rules .|file:composer.json,bin:python3"
   "secrets|Geheimnisse im Repo|security|normal|$SCRIPT_DIR/check-secrets . \"$BASE_REF\"|bin:python3,bin:git"
   "symfony-lint|Symfony-Selbstpruefung|static|normal|$SCRIPT_DIR/check-symfony-lint .|file:bin/console,bin:python3"
@@ -543,7 +544,7 @@ CHECK_DEFS=(
 # und "serious" blockieren. Lighthouse-Werte sind nur Hinweise.
 # first-impression (seit 1.31.0, nur --full): LLM-Urteile sind nicht
 # deterministisch -- dauerhaft beratend, niemals scharf schalten.
-ADVISORY_CHECKS=" web-hardening legal apple-design first-impression "
+ADVISORY_CHECKS=" web-hardening legal apple-design verbraucherschutz first-impression "
 export GUARD_ADVISORY_CHECKS="$ADVISORY_CHECKS"
 GUARD_CHECK_IDS=""
 for def in "${CHECK_DEFS[@]}"; do GUARD_CHECK_IDS+=" ${def%%|*}"; done
@@ -788,7 +789,7 @@ for def in "${CHECK_DEFS[@]}"; do
         continue
     fi
 
-    if [ -n "${DISABLED_CHECKS[$id]:-}" ]; then
+    if [ "$id" != "verbraucherschutz" ] && [ -n "${DISABLED_CHECKS[$id]:-}" ]; then
         note="im Projekt abgeschaltet: ${DISABLED_CHECKS[$id]}"
         emit "$id" "$label" "$area" "SKIPPED" "$cmd" "" "$note" 0 0
         print_row "SKIPPED" "$label" "$note"
@@ -847,6 +848,9 @@ for def in "${CHECK_DEFS[@]}"; do
         if [[ "$ADVISORY_CHECKS" == *" $id "* ]]; then
             status="WARN"
             note="$(grep -c '^BEFUND' "$log_file" 2>/dev/null || echo '?') Befund(e), beratend — siehe docs/.guard/logs/$id.log"
+            if [ "$id" = "verbraucherschutz" ]; then
+                note="$(grep '^BEFUND' "$log_file" | sed -E 's/^BEFUND[[:space:]]+//' | tr '\n' ' ')"
+            fi
         fi
     fi
 

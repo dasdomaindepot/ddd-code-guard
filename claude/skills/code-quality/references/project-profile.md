@@ -112,6 +112,7 @@ alles unbekannt.
 | 10 Fehlerbehandlung | der Diff `try`/`catch`, Fehlerpfade oder Fallbacks enthält | — |
 | 11 Nebenläufigkeit und Datenintegrität | der Diff Schreibpfade berührt | — |
 | 12 Design nach Apple HIG | der Diff UI-Dateien berührt | `projekt_art: intern` oder `apple-design` in `checks_aus` |
+| 13 Verbraucherschutz | eine selbst buchbare Verbraucher-Bestellstrecke existiert, unabhängig vom Diff | nachweislich reines B2B; für den deterministischen Check mit Begründung in `docs/code-guard-ausnahmen.md` |
 
 ## Unbekanntes aus dem Code auflösen
 
@@ -166,6 +167,9 @@ Bestehende Review-Ausnahmen mit `achse:` oder `regel:` bleiben gültig. Für die
 Verbraucherschutz-Achse 13 gilt ausschließlich die befristete Ausnahme aus
 `docs/code-guard-ausnahmen.md` mit Behebungsticket und Ablaufdatum (siehe
 `semantic-review.md`); allgemeine Review-Ausnahmen hier greifen dort nicht.
+Eine dauerhafte Abschaltung des deterministischen Checks für reine
+B2B-Projekte steht mit Pflicht-Begründung ebenfalls in dieser Datei.
+`verbraucherschutz` in `checks_aus` hat keine Wirkung.
 Für die Checks `form-protection`, `web-content`, `web-exposure` und `gate-integrity`
 verwendet derselbe Abschnitt `check:` und optional `befund:`. Ohne `befund`
 gilt der Eintrag für alle Befunde des Checks. `pfad:` bezeichnet bei Web-Checks

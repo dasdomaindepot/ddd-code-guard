@@ -44,6 +44,7 @@ rather than improvising:
 | `npm-audit`, `npm-lint`, `npm-typecheck`, `npm-test`, `npm-build` | Frontend | `package.json` scripts |
 | `web-hardening` | Security headers including opt-in CSP guidance, robots.txt, sitemap, compression, cache headers of the running local instance | `bin/check-web-hardening` (advisory) |
 | `apple-design` | Statische Apple-HIG-Muster in Web- und App-Code; alle Befunde bleiben dauerhaft Hinweise. Optionaler Vertiefungs-Skill: [dickwu/apple-design-skill](https://github.com/dickwu/apple-design-skill). Das semantische Review prüft UI-Diffs ergänzend auf Achse 12. | `bin/check-apple-design` (advisory, python3) |
+| `verbraucherschutz` | Detects checkout signals in dependencies, routes and templates, then searches templates for labels related to §§ 312k, 356a and 312j(3) BGB. Missing labels are warnings for semantic review axis 13. Project exceptions and a justified B2B opt-out use `docs/code-guard-ausnahmen.md`. | `bin/check-verbraucherschutz` (advisory, python3) |
 | `app-static` | S11 meldet neue zustandsändernde Controller-Routen ohne `methods` als Befund. H2 meldet neues `app.flashes|raw`, H11 neue HTML-Sinks mit `data-*`-Werten als Befund; Bestand bleibt Hinweis. H13 weist auf öffentliche Token-Routen mit Datensatzsuche hin. | `bin/check-app-static` (Befunde und Hinweise; python3 + PyYAML) |
 | `house-rules` | Rules learned in operation, no running instance. R1: phpcs ruleset that does not fit phpcs 4 (`exclude-pattern type="relative"` silently ignored, comma-separated array properties, Slevomat sniffs without `slevomat/coding-standard` installed); R2: no unescaped `$NAME` in `.env` values (Docker Compose interpolates and truncates silently); R3: `ENV TZ=Europe/Berlin` in the PHP Dockerfile plus a matching `date.timezone`; R4: `trusted_proxies` behind a reverse proxy plus nginx `real_ip_header` (no fixed CIDR/`private_ranges`, no `%env(default::…)%`, no `x-forwarded-host`/`-prefix`); R5: GitLab deploy jobs whose `needs` skip the test jobs; R6: `composer.lock` tracked and the Composer platform matching the Dockerfile PHP version; R7: Messenger `failure_transport` (finding), `max_retries` and worker limits (hints); R8: cron commands without a lock (hint); R9: `DATABASE_URL` as `root` in production files (finding); R10: compose services without healthcheck, upload directories without a volume (hints) | `bin/check-house-rules` (blocking, python3) |
 | `symfony-lint` | Read-only Symfony self-checks in the running `php` container: `lint:container`, `lint:twig`, `lint:yaml --parse-tags`, Doctrine mapping, and schema drift when all migrations are applied (entity changed without a migration); pending local migrations are a hint | `bin/check-symfony-lint` (blocking, python3, running container) |
@@ -73,9 +74,11 @@ To fix favicon findings, `bin/favicon-generate <logo> [project] [--name …] [--
 
 Expensive checks (coverage, infection, e2e, build) only run with `--full`.
 
-Every finding and hint line of the check scripts starts with a stable rule ID such as `[house-rules/R3]` or `[app-static/S6]`; the semantic review uses `review/A<axis>`, with a suffix for distinct duties such as `review/A13/312k`. IDs never change when rules are added, so findings stay comparable across runs and exceptions in `.ai/guard-profile.yml` can point at a single rule.
+Every finding and hint line of the check scripts starts with a stable rule ID such as `[house-rules/R3]`, `[app-static/S6]` or `[verbraucherschutz/312k]`; the semantic review uses `review/A<axis>`, with a suffix for distinct duties such as `review/A13/312k`. IDs never change when rules are added, so findings stay comparable across runs.
 
 Semantic review axis 13 checks consumer checkout duties under [§ 312k BGB](https://www.gesetze-im-internet.de/bgb/__312k.html), [§ 356a BGB](https://www.gesetze-im-internet.de/bgb/__356a.html), and [§ 312j(3) BGB](https://www.gesetze-im-internet.de/bgb/__312j.html), plus consistency between terms and code. It reviews the current project even when the diff does not touch checkout. Proven violations are blockers; uncertain B2B/B2C scope is a warning. See [the rule and exception format](docs/verbraucherschutz-review.md).
+
+The deterministic `verbraucherschutz` check only searches source text and never decides legal compliance. Its findings in `docs/.guard/results.json` have status `WARN`; see the check log for the missing labels and [axis 13 checklist](claude/skills/code-quality/references/semantic-review.md).
 
 ### Assumptions
 
@@ -286,9 +289,11 @@ npm-Skripte, die Web-Härtung und die Rechtstexte (Impressum, Datenschutz, AGB)
 der lokal laufenden Instanz. Teure Checks
 laufen nur mit `--full`.
 
-Jede Befund- und Hinweiszeile der Check-Scripts beginnt mit einer stabilen Regel-ID wie `[house-rules/R3]` oder `[app-static/S6]`, das semantische Review nutzt `review/A<Achse>` und bei einzelnen Pflichten eine Unterkennung wie `review/A13/312k`. Die IDs ändern sich nicht, wenn Regeln dazukommen – Befunde bleiben über Läufe vergleichbar, und Ausnahmen in `.ai/guard-profile.yml` können auf eine einzelne Regel zeigen.
+Jede Befund- und Hinweiszeile der Check-Scripts beginnt mit einer stabilen Regel-ID wie `[house-rules/R3]`, `[app-static/S6]` oder `[verbraucherschutz/312k]`; das semantische Review nutzt `review/A<Achse>` und bei einzelnen Pflichten eine Unterkennung wie `review/A13/312k`. Die IDs ändern sich nicht, wenn Regeln dazukommen – Befunde bleiben über Läufe vergleichbar.
 
 Achse 13 prüft bei Verbraucher-Checkouts [§ 312k BGB](https://www.gesetze-im-internet.de/bgb/__312k.html), [§ 356a BGB](https://www.gesetze-im-internet.de/bgb/__356a.html), [§ 312j Abs. 3 BGB](https://www.gesetze-im-internet.de/bgb/__312j.html) und die Übereinstimmung von AGB und Code. Sie prüft den aktuellen Projektstand auch ohne Checkout-Diff. Belegte Verstöße sind Blocker; unklare B2B/B2C-Einordnung ist eine Warnung. [Regel und Ausnahmeformat](docs/verbraucherschutz-review.md).
+
+Der deterministische Check `verbraucherschutz` sucht nur Text in Abhängigkeiten, Routen und Templates. Fehlende Beschriftungen erscheinen in `docs/.guard/results.json` als `WARN`; die Einzelheiten stehen im Check-Log. Eine rechtliche Bewertung erfolgt erst in Achse 13.
 
 ### Annahmen
 

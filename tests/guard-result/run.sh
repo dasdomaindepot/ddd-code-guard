@@ -61,7 +61,7 @@ fi
     cat "$TMP/writer-output" >&2
     exit 1
 }
-jq -e '.guard_version == "1.31.1" and (.checks | type == "array")' \
+jq -e '.guard_version == "1.32.0" and (.checks | type == "array")' \
     "$PROJECT/docs/.guard/results.json" > /dev/null
 if [ "$(stat -c '%a' "$PROJECT/docs/.guard/results.json")" != '640' ]; then
     printf 'Result file mode must respect umask 0027\n' >&2
