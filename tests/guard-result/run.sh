@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+GUARD_VERSION="$(sed -n 's/^VERSION="\(.*\)"$/\1/p' "$ROOT/claude/skills/code-quality/bin/code-guard")"
 READER="$ROOT/claude/skills/code-quality/bin/guard-ergebnis"
 WRITER="$ROOT/claude/skills/code-quality/bin/code-guard"
 TMP="$(mktemp -d)"
@@ -61,7 +62,7 @@ fi
     cat "$TMP/writer-output" >&2
     exit 1
 }
-jq -e '.guard_version == "1.32.0" and (.checks | type == "array")' \
+jq -e --arg v "$GUARD_VERSION" '.guard_version == $v and (.checks | type == "array")' \
     "$PROJECT/docs/.guard/results.json" > /dev/null
 if [ "$(stat -c '%a' "$PROJECT/docs/.guard/results.json")" != '640' ]; then
     printf 'Result file mode must respect umask 0027\n' >&2

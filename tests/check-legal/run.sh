@@ -81,10 +81,30 @@ expect() {
     [ "$ok" -eq 1 ] || fail=1
 }
 
+expect_absent() {
+    local kw
+    for kw in "$@"; do
+        if printf '%s' "$OUT" | grep -qF -- "$kw"; then
+            echo "FEHLER: unerwartetes Stichwort „$kw“ in der Ausgabe" >&2
+            fail=1
+        fi
+    done
+}
+
+expect_count() {
+    local kw="$1" expected="$2" actual
+    actual="$(printf '%s\n' "$OUT" | grep -cF -- "$kw" || true)"
+    if [ "$actual" -ne "$expected" ]; then
+        echo "FEHLER: „$kw“ $actual-mal statt $expected-mal in der Ausgabe" >&2
+        fail=1
+    fi
+}
+
 # --- guter Fall: Impressum und Datenschutz auf jeder Seite --------------------------
 port="$(start_server "$HERE/fixtures/gut")"
 run_script "http://127.0.0.1:$port"
 expect 0 "Impressum- und Datenschutz-Link auf jeder Seite vorhanden"
+expect_absent "Hinweis"
 
 # --- kontakt ohne Footer-Links: Befund auf der Seite --------------------------------
 port="$(start_server "$HERE/fixtures/ohne-footer")"
@@ -95,6 +115,43 @@ expect 1 "/kontakt: kein Link auf das Impressum"
 port="$(start_server "$HERE/fixtures/shop")"
 run_script "http://127.0.0.1:$port"
 expect 0 "BFSG"
+expect 0 "§ 356a BGB"
+
+# --- veraltete und aktuelle Übermittlungsgrundlagen -------------------------------
+port="$(start_server "$HERE/fixtures/safe-harbor")"
+run_script "http://127.0.0.1:$port"
+expect 1 "Safe Harbor" "C-362/14"
+
+port="$(start_server "$HERE/fixtures/safe-harbor-dpf")"
+run_script "http://127.0.0.1:$port"
+expect 0 "Keine Befunde."
+expect_absent "BEFUND"
+
+# --- ODR-Komplex: alte Verordnung und Plattform ergeben nur einen Befund ----------
+port="$(start_server "$HERE/fixtures/odr-alt")"
+run_script "http://127.0.0.1:$port"
+expect 1 "524/2013" "2024/3228"
+expect_count "BEFUND" 1
+
+port="$(start_server "$HERE/fixtures/odr-aktuell")"
+run_script "http://127.0.0.1:$port"
+expect 0 "Keine Befunde."
+
+# --- Overlay nur einmal melden, auch wenn mehrere Seiten betroffen sind ----------
+port="$(start_server "$HERE/fixtures/overlay")"
+run_script "http://127.0.0.1:$port"
+expect 0 "accessiBe" "UserWay" "BFSG/WCAG"
+expect_count "Hinweis  Overlay-Widget (" 1
+
+# --- Widerrufsfunktion: Link zählt, Belehrung allein zählt nicht ------------------
+port="$(start_server "$HERE/fixtures/widerruf-link")"
+run_script "http://127.0.0.1:$port"
+expect 0 "Keine Befunde."
+expect_absent "§ 356a BGB"
+
+port="$(start_server "$HERE/fixtures/widerrufsbelehrung")"
+run_script "http://127.0.0.1:$port"
+expect 0 "§ 356a BGB"
 
 # --- nicht erreichbar: Port ohne Server ----------------------------------------------
 dead_port="$(free_port)"

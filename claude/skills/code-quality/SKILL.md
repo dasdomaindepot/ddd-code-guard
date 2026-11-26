@@ -247,13 +247,17 @@ lokalen Instanz Impressum, Datenschutzerklärung und AGB und meldet veraltete
 Verweise im ausgelieferten Text — TMG (seit 14.05.2024 DDG, Impressum § 5 DDG),
 „§§ 8 bis 10 DDG" als Haftungsgrundlage (die Nummern sind nicht mitgewandert,
 richtig sind Art. 4–8 DSA über § 7 Abs. 1 DDG), RStV (seit 2020 § 18 Abs. 2
-MStV), Hinweise auf die zum 20.07.2025 eingestellte OS/ODR-Plattform, TTDSG
-(jetzt TDDDG) und „Privacy Shield". Fehlt Impressum oder Datenschutzerklärung,
+MStV), Hinweise auf die zum 20.07.2025 eingestellte OS/ODR-Plattform und die
+aufgehobene ODR-VO 524/2013, TTDSG (jetzt TDDDG), „Privacy Shield" und
+„Safe Harbor". Fehlt Impressum oder Datenschutzerklärung,
 ist das ein Befund. Ob alle Geschäftsführer genannt sind, kann kein Script
 wissen — das bleibt ein Hinweis. Jede geprüfte Seite (Startseite plus Sitemap) muss
 Impressum und Datenschutzerklärung verlinken. Wirkt die Seite wie ein Angebot für
 Verbraucher (Shop, Buchung, Registrierung), gibt es einen Hinweis auf die
-Barrierefreiheitserklärung nach BFSG. Keine Rechtsberatung. Einzeln fahrbar:
+Barrierefreiheitserklärung nach BFSG.
+Ein Overlay-Widget bekannter Anbieter löst einen Hinweis aus. Bei Shop, Buchung
+oder Registrierung ohne erkennbaren Widerrufslink oder -button weist der Check
+auf die Widerrufsfunktion nach § 356a BGB hin. Keine Rechtsberatung. Einzeln fahrbar:
 `bin/check-legal https://test.de`.
 
 **Seiteninhalt** (`web-content`, seit 26.09.2026, **blockierend**): Prüft auf

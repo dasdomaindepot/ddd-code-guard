@@ -16,17 +16,21 @@ Prüfpunkte (Stand der Rechtslage: September 2026):
      NICHT mitgewandert. Die Haftungsprivilegien der alten §§ 7–10 TMG stehen in
      Art. 4 bis 8 der Verordnung (EU) 2022/2065 (DSA), auf die § 7 Abs. 1 DDG verweist.
   4. Kein RStV / Rundfunkstaatsvertrag — seit 07.11.2020 § 18 Abs. 2 MStV.
-  5. Kein Hinweis auf die EU-Plattform zur Online-Streitbeilegung (OS/ODR) — zum
-     20.07.2025 eingestellt (Verordnung (EU) 2024/3228). Ein fortbestehender
-     Verweis kann als irreführend gelten.
+  5. Kein Hinweis auf die EU-Plattform zur Online-Streitbeilegung (OS/ODR) und
+     keine ODR-VO 524/2013 — zum 20.07.2025 eingestellt bzw. durch Verordnung
+     (EU) 2024/3228 aufgehoben. Ein fortbestehender Verweis kann irreführen.
   6. Datenschutzerklärung vorhanden, kein TTDSG (seit 14.05.2024 TDDDG) und kein
-     „Privacy Shield" als Grundlage (vom EuGH am 16.07.2020 gekippt, Nachfolger ist
-      seit 10.07.2023 das EU-US Data Privacy Framework).
+     „Privacy Shield" oder „Safe Harbor" als Grundlage (vom EuGH am 16.07.2020
+     bzw. 06.10.2015 gekippt; seit 10.07.2023 EU-US Data Privacy Framework).
    7. Impressum- und Datenschutz-Link auf jeder Seite (Startseite plus URLs aus
       sitemap.xml, höchstens 30): jede HTML-Seite muss auf beide Rechtstexte
       verlinken.
    8. Barrierefreiheitserklärung (BFSG): bei erkennbarem Shop/Buchung/Registrierung
       ohne Link zur Barrierefreiheitserklärung ein Hinweis.
+   9. Overlay-Widgets bekannter Anbieter: ein Hinweis, da sie Barrierefreiheit
+      nach BFSG/WCAG nicht nachweisen oder Quelltextfehler beheben.
+  10. Widerrufsfunktion (§ 356a BGB): bei Shop/Buchung/Registrierung ohne
+      erkennbaren Widerrufslink oder -button ein Hinweis.
 
 Nicht automatisch prüfbar und deshalb nur ein Hinweis: ob ALLE Vertretungsberechtigten
 genannt sind (§ 5 Abs. 1 Nr. 1 DDG — bei einer GmbH jeder Geschäftsführer).
@@ -147,6 +151,33 @@ def hat_barrierefreiheit(body: str) -> bool:
     return False
 
 
+OVERLAY_ANBIETER = {
+    "accessiBe": r"acsbapp\.com|acsb\.js",
+    "UserWay": r"cdn\.userway\.org",
+    "EqualWeb": r"cdn\.equalweb\.com",
+    "AudioEye": r"audioeye\.com",
+}
+
+
+def overlay_anbieter(body: str) -> set[str]:
+    """Anbieter in Skript-Tags des rohen HTML erkennen, nicht im sichtbaren Text."""
+    scripts = re.findall(r"(?is)<script\b[^>]*>.*?</script\s*>", body)
+    return {anbieter for anbieter, muster in OVERLAY_ANBIETER.items()
+            if any(re.search(muster, script, re.I) for script in scripts)}
+
+
+def hat_widerrufsfunktion(body: str) -> bool:
+    """Link oder Button mit Widerrufsziel/-text; Belehrungen allein zählen nicht."""
+    for tag, attrs, inner in re.findall(r"(?is)<(a|button)\b([^>]*)>(.*?)</\1\s*>", body):
+        ziel_attr = "href" if tag.lower() == "a" else "formaction"
+        ziel = re.search(r"(?i)\b" + ziel_attr + r"\s*=\s*(['\"])(.*?)\1", attrs)
+        text = re.sub(r"(?s)<[^>]+>", " ", inner)
+        hay = html.unescape((ziel.group(2) if ziel else "") + " " + text)
+        if re.search(r"\b(?:widerruf|widerrufen|withdraw)\b", hay, re.I):
+            return True
+    return False
+
+
 def report_fehlend(label: str, seiten: list[str]) -> None:
     """Meldet fehlende Links; ab mehr als drei Seiten nur die ersten drei plus Summe.
     label trägt den Artikel mit („das Impressum“, „die Datenschutzerklärung“)."""
@@ -214,14 +245,20 @@ def check_common(name: str, text: str) -> int:
                 "die Haftungsprivilegien stehen in Art. 4 bis 8 DSA (§ 7 Abs. 1 DDG)")
     if re.search(r"\bRStV\b|Rundfunkstaatsvertrag", text):
         finding(f"{name}: Verweis auf den RStV — seit 07.11.2020 gilt § 18 Abs. 2 MStV")
-    if re.search(r"ec\.europa\.eu/consumers/odr|Online-Streitbeilegung|OS-Plattform|ODR-Plattform", text, re.I):
-        finding(f"{name}: Hinweis auf die EU-Streitbeilegungsplattform (OS/ODR) — zum 20.07.2025 "
-                "eingestellt (VO (EU) 2024/3228), Hinweis entfernen")
+    if re.search(r"ec\.europa\.eu/consumers/odr|Online-Streitbeilegung|OS-Plattform|"
+                 r"ODR-Plattform|\b524/2013\b|\bODR-(?:VO|Verordnung)\b", text, re.I):
+        finding(f"{name}: Verweis auf die EU-Streitbeilegungsplattform oder ODR-VO 524/2013 — "
+                "die Plattform wurde zum 20.07.2025 eingestellt und die VO (EU) Nr. 524/2013 "
+                "durch VO (EU) 2024/3228 mit Wirkung zum 20.07.2025 aufgehoben; Hinweis entfernen")
     if re.search(r"\bTTDSG\b", text):
         finding(f"{name}: TTDSG — seit 14.05.2024 umbenannt in TDDDG (z. B. § 25 TDDDG)")
     if re.search(r"Privacy[\s-]Shield", text, re.I) and not re.search(r"Data Privacy Framework", text, re.I):
         finding(f"{name}: „Privacy Shield\" als Grundlage — seit 16.07.2020 ungültig, "
                 "Nachfolger ist das EU-US Data Privacy Framework")
+    if re.search(r"Safe[\s-]Harbor", text, re.I) and not re.search(r"Data Privacy Framework", text, re.I):
+        finding(f"{name}: „Safe Harbor“ als Grundlage — seit dem EuGH-Urteil vom 06.10.2015 "
+                "(C-362/14, Schrems I) ungültig; heute EU-US Data Privacy Framework "
+                "(seit 10.07.2023)")
     return findings - before
 
 
@@ -263,8 +300,7 @@ def main() -> int:
         if check_common("AGB", visible_text(body)) == 0:
             ok(f"AGB ({urllib.parse.urlparse(url).path}) ohne veraltete Verweise")
 
-    # 7. Impressum- und Datenschutz-Link auf jeder Seite. 8. Barrierefreiheitserklärung.
-    # Beide laufen über dieselben Seiten (Startseite plus Sitemap), deshalb hier gemeinsam.
+    # 7–10. Links, Barrierefreiheit, Overlay und Widerruf auf Startseite plus Sitemap.
     paths, total = collect_paths(base)
     if total > len(paths):
         hint(f"{len(paths)} von {total} Seiten geprüft (MAX_SEITEN)")
@@ -272,6 +308,9 @@ def main() -> int:
     impressum_fehlend: list[str] = []
     datenschutz_fehlend: list[str] = []
     shop_seiten: list[str] = []
+    shop_ohne_barrierefreiheit: list[str] = []
+    overlay_seiten: dict[str, list[str]] = {}
+    widerruf_vorhanden = False
     for path in paths:
         status, ct, _final, body = fetch(base + path)
         if status != 200 or "text/html" not in ct.lower():
@@ -280,16 +319,36 @@ def main() -> int:
             impressum_fehlend.append(path)
         if not has_link_to(body, "datenschutz", "privacy"):
             datenschutz_fehlend.append(path)
-        if wirkt_shop(path, body) and not hat_barrierefreiheit(body):
+        if wirkt_shop(path, body):
             shop_seiten.append(path)
+            if not hat_barrierefreiheit(body):
+                shop_ohne_barrierefreiheit.append(path)
+        for anbieter in overlay_anbieter(body):
+            overlay_seiten.setdefault(anbieter, []).append(path)
+        if hat_widerrufsfunktion(body):
+            widerruf_vorhanden = True
 
     # Einmal pro Lauf, nicht pro Seite: Es geht um das Angebot, nicht um jede Seite.
-    if shop_seiten:
-        beispiele = ", ".join(shop_seiten[:3])
-        mehr = f" und {len(shop_seiten) - 3} weitere" if len(shop_seiten) > 3 else ""
+    if shop_ohne_barrierefreiheit:
+        beispiele = ", ".join(shop_ohne_barrierefreiheit[:3])
+        mehr = (f" und {len(shop_ohne_barrierefreiheit) - 3} weitere"
+                if len(shop_ohne_barrierefreiheit) > 3 else "")
         hint(f"Seiten wirken wie ein Angebot für Verbraucher (Shop/Buchung/Registrierung): "
              f"{beispiele}{mehr} — nach BFSG ist dann eine Erklärung zur Barrierefreiheit "
              "nötig; ob die Pflicht greift, ist nicht automatisch feststellbar")
+
+    if overlay_seiten:
+        anbieter = ", ".join(sorted(overlay_seiten))
+        beispiele = list(dict.fromkeys(p for seiten in overlay_seiten.values() for p in seiten))
+        hint(f"Overlay-Widget ({anbieter}) auf {', '.join(beispiele[:3])}: Ein Overlay-Widget "
+             "ist kein Nachweis der Barrierefreiheit nach BFSG/WCAG; automatische Overlays "
+             "beheben Fehler im Quelltext nicht. Tastatur, Screenreader und Formulare prüfen")
+
+    if shop_seiten and not widerruf_vorhanden:
+        hint("Seiten wirken wie Vertragsschluss online — seit 19.06.2026 ist eine ständig "
+             "verfügbare, hervorgehobene Widerrufsfunktion „Vertrag widerrufen“ oder "
+             "gleichbedeutend nötig (§ 356a BGB); ob Verträge tatsächlich online "
+             "geschlossen werden, ist nicht automatisch feststellbar")
 
     if impressum_fehlend or datenschutz_fehlend:
         report_fehlend("das Impressum", impressum_fehlend)

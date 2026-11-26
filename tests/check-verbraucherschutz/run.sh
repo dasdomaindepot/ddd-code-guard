@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+GUARD_VERSION="$(sed -n 's/^VERSION="\(.*\)"$/\1/p' "$ROOT/claude/skills/code-quality/bin/code-guard")"
 CHECK="$ROOT/claude/skills/code-quality/bin/check-verbraucherschutz"
 FIXTURES="$ROOT/tests/check-verbraucherschutz/fixtures"
 
@@ -36,7 +37,7 @@ cp -R "$FIXTURES/fehlend/." "$TMP/"
 list_output="$("$ROOT/claude/skills/code-quality/bin/code-guard" --project "$TMP" --list --no-color)"
 grep -q 'verbraucherschutz' <<< "$list_output"
 "$ROOT/claude/skills/code-quality/bin/code-guard" --project "$TMP" --only verbraucherschutz --no-color --quiet >/dev/null
-jq -e '.guard_version == "1.32.0" and (.checks[] | select(.id == "verbraucherschutz") | .status == "WARN" and (.note | contains("Verträge hier kündigen") and contains("Widerruf bestätigen") and contains("zahlungspflichtig"))) and .verdict == "PASS"' "$TMP/docs/.guard/results.json" >/dev/null
+jq -e --arg v "$GUARD_VERSION" '.guard_version == $v and (.checks[] | select(.id == "verbraucherschutz") | .status == "WARN" and (.note | contains("Verträge hier kündigen") and contains("Widerruf bestätigen") and contains("zahlungspflichtig"))) and .verdict == "PASS"' "$TMP/docs/.guard/results.json" >/dev/null
 mkdir -p "$TMP/.ai"
 cat > "$TMP/.ai/guard-profile.yml" <<'PROFILE'
 checks_aus:
