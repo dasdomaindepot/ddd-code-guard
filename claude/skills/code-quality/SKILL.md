@@ -543,6 +543,10 @@ Quellhash und Datum. Unveränderte abgedeckte Einheiten bleiben sichtbar;
 geänderte oder offene Einheiten werden bevorzugt. Die Deep-Kostenschätzung
 beträgt ca. 1,4 Mio. Tokens und 45 Minuten bei bis zu elf Aufrufen pro Projekt.
 Ein erschöpftes Codex-Kontingent beendet den Lauf mit Fehler.
+Nennt der Agent unter `dateien` ein Verzeichnis, ersetzt das Script es durch die darin
+liegenden Dateien (höchstens 50, ohne `.git`, `vendor`, `node_modules`, `var`); nicht vorhandene
+oder ungültige Einträge verwirft es mit Warnung. Abgebrochen wird nur, wenn einer Einheit
+keine gültige Datei bleibt.
 
 `--engine cf` führt den vollständigen statischen Cloudflare-Ablauf mit Claude
 oder Codex in einem Agentenaufruf aus. Die lokalen Artefakte liegen unter

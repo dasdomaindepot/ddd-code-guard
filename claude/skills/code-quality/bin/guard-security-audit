@@ -106,6 +106,8 @@ def validate(stage, path, project=None):
     if not isinstance(data, list):
         raise ValueError(f"Ungültiges Stufenergebnis: {stage} erwartet JSON-Liste")
     if stage in ("plan-ledger", "kritik"):
+        if normalize_unit_files(data, project):
+            path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         validate_units(data, project, minimum=8 if stage == "plan-ledger" else 0)
         return
     if stage == "gegenpruefung":
@@ -160,6 +162,68 @@ def validate(stage, path, project=None):
                         not isinstance(item, str) or not re.fullmatch(r"(.+):([1-9][0-9]*)", item) or
                         not valid_relative(item.rsplit(":", 1)[0]) for item in finding["belege"]):
                     invalid("Ungültige Belege; erwartet projekt-relative Pfade mit Zeile")
+
+
+COVERAGE_FILES_HINT = ('"dateien" enthält nur vorhandene Dateien als projekt-relative Pfade, '
+                       'keine Verzeichnisse und nichts unter .git. ')
+SKIPPED_DIRECTORIES = (".git", "vendor", "node_modules", "var")
+DIRECTORY_FILE_LIMIT = 50
+
+
+def directory_files(project, name):
+    """Listet die regulären Dateien eines Projektverzeichnisses, ohne Symlinks zu folgen."""
+    found = []
+    for current, directories, files in os.walk(project / name, followlinks=False):
+        directories[:] = sorted(entry for entry in directories
+                                if entry not in SKIPPED_DIRECTORIES and not (Path(current) / entry).is_symlink())
+        for entry in sorted(files):
+            candidate = Path(current) / entry
+            if candidate.is_file() and not candidate.is_symlink():
+                found.append(candidate.relative_to(project).as_posix())
+    return sorted(found)[:DIRECTORY_FILE_LIMIT]
+
+
+def normalize_unit_files(units, project):
+    """Bereinigt "dateien" der Coverage-Einheiten; True, wenn etwas korrigiert wurde.
+
+    Verzeichnisse werden durch ihre Dateien ersetzt, ungültige Einträge verworfen.
+    Eine Einheit ohne gültige Datei bricht den Lauf weiterhin ab.
+    """
+    if not isinstance(units, list):
+        return False
+    root = project.resolve()
+    changed = False
+    for unit in units:
+        if not isinstance(unit, dict) or not isinstance(unit.get("dateien"), list):
+            continue
+        label = unit.get("id", "?")
+        kept, dropped = [], []
+        for name in unit["dateien"]:
+            inside = (valid_relative(name) and name.split("/")[0] != ".git" and
+                      (project / name).resolve().is_relative_to(root))
+            if inside and (project / name).is_file():
+                resolved = [name]
+            elif (inside and (project / name).is_dir() and not (project / name).is_symlink() and
+                  not any(part in SKIPPED_DIRECTORIES for part in name.split("/"))):
+                resolved = directory_files(project, name)
+                print(f"Warnung: Coverage-Einheit {label}: Verzeichnis {name} durch "
+                      f"{len(resolved)} Datei(en) ersetzt", file=sys.stderr)
+                changed = True
+            else:
+                resolved = []
+                dropped.append(str(name))
+                print(f"Warnung: Coverage-Einheit {label}: ungültiger Eintrag {name!r} verworfen",
+                      file=sys.stderr)
+                changed = True
+            for entry in resolved:
+                if entry in kept:
+                    changed = True
+                else:
+                    kept.append(entry)
+        if not kept:
+            raise ValueError(f"Coverage-Einheit ohne gültige Datei: {label} (verworfen: {', '.join(dropped) or 'nichts'})")
+        unit["dateien"] = kept
+    return changed
 
 
 COVERAGE_ID_HINT = ('Jede "id" besteht nur aus Kleinbuchstaben, Ziffern, "-" und "_", beginnt mit '
@@ -332,7 +396,8 @@ def check_agent_result(agent, stage, code, details):
         details, re.IGNORECASE
     ):
         raise ValueError(f"Codex-Kontingent erschöpft in {stage}; kein Agentenwechsel (Exit {code})")
-    raise ValueError(f"Agentenaufruf für {stage} fehlgeschlagen (Exit {code})")
+    tail = " ".join(details.strip().split())[-300:]
+    raise ValueError(f"Agentenaufruf für {stage} fehlgeschlagen (Exit {code})" + (f": {tail}" if tail else ""))
 
 
 def deep_search(agent, project, workspace, baseline, selected):
@@ -586,7 +651,7 @@ def main():
                            f"und {CF_REFERENCES / 'HUNTING.md'} (Coverage-Critic-Wellen). "
                            f"Suche statisch nach übersehenen Oberflächen. Schreibe neue Coverage-Einheiten "
                            f"im selben Schema als JSON-Liste nach {criticism}; falls keine fehlen: []. "
-                           + COVERAGE_ID_HINT +
+                           + COVERAGE_ID_HINT + COVERAGE_FILES_HINT +
                            "Keinen Projektcode ausführen, keine Netzwerkzugriffe.")
                 code, details = call_agent(args.agent, "kritik", project, criticism, message)
                 if snapshot(project) != baseline:
@@ -620,7 +685,7 @@ def main():
                 )
                 message += (f"\n\nSchreibe zusätzlich {workspace / '03-ledger.json'} als JSON-Liste mit mindestens 8 "
                             'Coverage-Einheiten: {"id","oberflaeche","grenze","angriffsklasse","dateien":[...],"prioritaet":1..3}. '
-                            + COVERAGE_ID_HINT +
+                            + COVERAGE_ID_HINT + COVERAGE_FILES_HINT +
                             f"Vorheriger Ledger: {ledger_file if ledger_file.is_file() else 'keiner'}. "
                             "Unverändert abgedeckte Einheiten sichtbar halten; geänderte und offene erneut planen. "
                             f"Lies {CF_REFERENCES / 'RECONNAISSANCE.md'} (Coverage-Einheiten).")

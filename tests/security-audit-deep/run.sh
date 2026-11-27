@@ -10,6 +10,10 @@ git init -q
 git config user.email test@example.org
 git config user.name Test
 printf 'print("unverändert")\n' > app.py
+mkdir -p src/tief vendor/paket
+printf 'a\n' > src/a.py
+printf 'b\n' > src/tief/b.py
+printf 'v\n' > vendor/paket/v.py
 printf 'findings.jsonl\ncoverage-ledger.json\n' > docs/security/.gitignore
 git add . && git commit -qm init
 
@@ -30,6 +34,8 @@ if stage == 'plan':
     units = [{'id': f'unit-{i}', 'oberflaeche': 'Einstieg', 'grenze': 'Rolle',
               'angriffsklasse': 'Autorisierung', 'dateien': ['app.py'], 'prioritaet': 1}
              for i in range(count)]
+    if os.environ.get('STUB_FILES'):
+        units[0]['dateien'] = json.loads(os.environ['STUB_FILES'])
     if os.environ.get('STUB_DUPLICATE') == 'yes':
         units[-1]['id'] = units[0]['id']
     (path.parent / '03-ledger.json').write_text(json.dumps(units))
@@ -57,7 +63,7 @@ chmod +x "$WORK/agent"
 run_audit() {
     set +e
     GUARD_SECURITY_AGENT_STUB="$WORK/agent" STUB_COUNT="$STUB_COUNT" STUB_DUPLICATE="$STUB_DUPLICATE" \
-      STUB_OMIT="$STUB_OMIT" STUB_EXTRA="$STUB_EXTRA" STUB_QUOTA="$STUB_QUOTA" STUB_MUTATE="$STUB_MUTATE" \
+      STUB_OMIT="$STUB_OMIT" STUB_FILES="${STUB_FILES:-}" STUB_EXTRA="$STUB_EXTRA" STUB_QUOTA="$STUB_QUOTA" STUB_MUTATE="$STUB_MUTATE" \
       "$ROOT/claude/skills/code-quality/bin/code-guard" --security-audit --profile deep --project "$WORK/project" "$@" > "$WORK/output" 2>&1
     RC=$?
     set -e
@@ -94,7 +100,26 @@ grep -q 'mindestens 8' "$WORK/output"
 STUB_COUNT=8 STUB_DUPLICATE=yes run_audit
 [ "$RC" -eq 2 ]
 grep -q 'Doppelte Coverage-ID' "$WORK/output"
-STUB_DUPLICATE='' STUB_QUOTA=suche-2 run_audit --agent codex
+STUB_DUPLICATE=''
+# Tolerante Datei-Behandlung: Verzeichnisse auflösen, ungültige Einträge verwerfen.
+STUB_FILES='["src", "app.py", "app.py"]' run_audit
+[ "$RC" -eq 0 ] || { cat "$WORK/output"; exit 1; }
+grep -q 'Verzeichnis src durch 2 Datei(en) ersetzt' "$WORK/output"
+jq -e '.[] | select(.id == "unit-0") | .dateien == ["src/a.py", "src/tief/b.py", "app.py"]' docs/security/coverage-ledger.json >/dev/null
+jq -e '.[] | select(.id == "unit-0") | .dateien == ["src/a.py", "src/tief/b.py", "app.py"]' docs/.guard/security-audit/03-ledger.json >/dev/null
+STUB_FILES='["fehlt.yaml", "app.py"]' run_audit
+[ "$RC" -eq 0 ] || { cat "$WORK/output"; exit 1; }
+grep -q "unit-0: ungültiger Eintrag 'fehlt.yaml' verworfen" "$WORK/output"
+jq -e '.[] | select(.id == "unit-0") | .dateien == ["app.py"]' docs/security/coverage-ledger.json >/dev/null
+STUB_FILES='["../../etc/passwd", "/etc/passwd", ".git", ".git/HEAD", "vendor", "app.py"]' run_audit
+[ "$RC" -eq 0 ] || { cat "$WORK/output"; exit 1; }
+[ "$(grep -c 'unit-0: ungültiger Eintrag' "$WORK/output")" -eq 5 ]
+jq -e '.[] | select(.id == "unit-0") | .dateien == ["app.py"]' docs/security/coverage-ledger.json >/dev/null
+STUB_FILES='["fehlt.yaml", "../app.py"]' run_audit
+[ "$RC" -eq 2 ]
+grep -q 'Coverage-Einheit ohne gültige Datei: unit-0 (verworfen: fehlt.yaml, ../app.py)' "$WORK/output"
+STUB_FILES=''
+STUB_QUOTA=suche-2 run_audit --agent codex
 [ "$RC" -eq 2 ]
 grep -qi Kontingent "$WORK/output"
 STUB_QUOTA='' STUB_MUTATE=suche-3 run_audit
