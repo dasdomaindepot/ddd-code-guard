@@ -162,13 +162,17 @@ def validate(stage, path, project=None):
                     invalid("Ungültige Belege; erwartet projekt-relative Pfade mit Zeile")
 
 
+COVERAGE_ID_HINT = ('Jede "id" besteht nur aus Kleinbuchstaben, Ziffern, "-" und "_", beginnt mit '
+                    'Buchstabe oder Ziffer und ist höchstens 64 Zeichen lang (z. B. "auth-login"). ')
+
+
 def validate_units(units, project, minimum=0, existing=()):
     if not isinstance(units, list) or len(units) < minimum:
         raise ValueError(f"Coverage-Ledger benötigt mindestens {minimum} Einheiten")
     seen = set(existing)
     for unit in units:
         if not isinstance(unit, dict) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", str(unit.get("id", ""))):
-            raise ValueError("Ungültige Coverage-ID")
+            raise ValueError(f"Ungültige Coverage-ID: {unit.get('id') if isinstance(unit, dict) else unit!r}")
         if unit["id"] in seen:
             raise ValueError(f"Doppelte Coverage-ID: {unit['id']}")
         seen.add(unit["id"])
@@ -582,6 +586,7 @@ def main():
                            f"und {CF_REFERENCES / 'HUNTING.md'} (Coverage-Critic-Wellen). "
                            f"Suche statisch nach übersehenen Oberflächen. Schreibe neue Coverage-Einheiten "
                            f"im selben Schema als JSON-Liste nach {criticism}; falls keine fehlen: []. "
+                           + COVERAGE_ID_HINT +
                            "Keinen Projektcode ausführen, keine Netzwerkzugriffe.")
                 code, details = call_agent(args.agent, "kritik", project, criticism, message)
                 if snapshot(project) != baseline:
@@ -615,6 +620,7 @@ def main():
                 )
                 message += (f"\n\nSchreibe zusätzlich {workspace / '03-ledger.json'} als JSON-Liste mit mindestens 8 "
                             'Coverage-Einheiten: {"id","oberflaeche","grenze","angriffsklasse","dateien":[...],"prioritaet":1..3}. '
+                            + COVERAGE_ID_HINT +
                             f"Vorheriger Ledger: {ledger_file if ledger_file.is_file() else 'keiner'}. "
                             "Unverändert abgedeckte Einheiten sichtbar halten; geänderte und offene erneut planen. "
                             f"Lies {CF_REFERENCES / 'RECONNAISSANCE.md'} (Coverage-Einheiten).")
