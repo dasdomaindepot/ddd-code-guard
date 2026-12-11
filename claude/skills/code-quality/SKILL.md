@@ -517,7 +517,7 @@ unverändert unter `references/cf-security/`.
 `bin/code-guard --security-audit --project <projektverzeichnis>` führt eine
 Tiefenprüfung über das gesamte Projekt aus. Das Script ruft nacheinander sechs
 enge Stufen auf: Historie, Bedrohungsmodell, Plan, Suche, Dubletten und
-Gegenprüfung. Vorgabe ist Ornith über opencode; `--agent claude` und
+Gegenprüfung. Vorgabe ist Qwen4 über opencode; `--agent claude` und
 `--agent codex` sind nur auf ausdrücklichen Wunsch zu verwenden. Kein
 Projektcode, keine Tests, Builds oder Netzwerkbefehle werden ausgeführt;
 Schwachstellen werden nicht reproduziert und Exploits nicht ausgeführt. Jede
@@ -527,7 +527,7 @@ Die Gegenprüfung folgt `references/semantic-review.md`; Funde folgen
 `references/security-knowledge.md`. Der Report enthält zu jedem Fund nur ID,
 Schwere und Datei:Zeile, Details bleiben in der lokal ignorierten
 `docs/security/findings.jsonl`.
-Das Projekt bestimmt die Fachreferenzen; der normale Ornith-Lauf nimmt höchstens
+Das Projekt bestimmt die Fachreferenzen; der normale Qwen4-Lauf nimmt höchstens
 drei, der große Scan weitere. Fehlt eine entscheidende Tatsache außerhalb des
 Codes, bleibt der Fund `bedingt` ohne Severity und erscheint unter „Offene
 Voraussetzungen“.

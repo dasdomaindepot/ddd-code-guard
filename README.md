@@ -145,7 +145,7 @@ Projekt ausgewählt; im normalen Lauf höchstens drei, mit `--deep` auch weitere
 
 `code-guard --security-audit --project DIR` prüft das gesamte Projekt in sechs
 getrennten Agentenstufen: Historie, Bedrohungsmodell, Plan, Suche, Dubletten und
-Gegenprüfung. Vorgabe ist Ornith über `opencode`; mit `--agent claude` oder
+Gegenprüfung. Vorgabe ist Qwen4 über `opencode`; mit `--agent claude` oder
 `--agent codex` lässt sich der Agent ausdrücklich wechseln. Der Lauf weist den
 Agenten an, keinen Projektcode, keine Tests, Builds oder Netzwerkbefehle
 auszuführen, und endet nach der Gegenprüfung. Er reproduziert keine
@@ -170,7 +170,7 @@ Stufen außer dem cf-Engine) und `GUARD_SECURITY_CF_TIMEOUT` (Vorgabe
 laufen.
 
 `--profile quick|standard|deep` wählt die Prüftiefe; `quick` ist die Vorgabe
-mit sechs Stufen und Ornith. `standard` und `deep` verwenden Claude oder Codex.
+mit sechs Stufen und Qwen4. `standard` und `deep` verwenden Claude oder Codex.
 `--deep` ist ein Alias für `--profile deep`. Der Plan schreibt einen
 Coverage-Ledger mit mindestens acht Einheiten. Vier Such-Batches prüfen die
 Einheiten, ein Kritiker ergänzt übersehene Oberflächen. `deep` bearbeitet neue

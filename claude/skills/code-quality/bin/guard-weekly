@@ -7,7 +7,7 @@
 # ihn auf dem Entwicklungsbranch committen.
 #
 # Im Sicherheits-Turnus (--security-audit) misst der Lauf stattdessen den
-# statischen Sicherheits-Tiefenscan in Ornith-Modus — einmal je Kalendermonat
+# statischen Sicherheits-Tiefenscan im Qwen4-Modus — einmal je Kalendermonat
 # und Projekt. Der größere
 # --deep-Scan ist über das Sicherheitsprofil ebenfalls möglich. Funde werden
 # wie die Gates-Befunde zu Vikunja-Todos: ein bekannter oder verworfener
