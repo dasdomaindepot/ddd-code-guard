@@ -123,6 +123,9 @@ expect 1 "[gate-integrity/G9]"
 writef "$d" ".ai/guard-profile.yml" "version: 1\nchecks_aus:\n  - check: apple-design\n    grund: Test.\n"
 run_script "$d" main
 expect 0 "beratender Check"
+writef "$d" ".ai/guard-profile.yml" "version: 1\nchecks_aus:\n  - check: web-hardening\n    grund: Test.\n"
+run_script "$d" main
+expect 1 "[gate-integrity/G9]" "web-hardening"
 writef "$d" ".ai/guard-profile.yml" "version: 1\ndateien_aus:\n  - pfad: src/Generated/\n    grund: Test.\n"
 run_script "$d" main
 expect 0 "neuer dateien_aus-Eintrag"

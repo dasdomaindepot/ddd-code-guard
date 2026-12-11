@@ -55,7 +55,7 @@ zum Beispiel `1200` auf einer Zeile. Fehlt die Datei, gelten 600 s. Bei
 ungültigem Inhalt warnt der Guard und verwendet 600 s. Ein ausdrückliches
 `--timeout N` hat Vorrang.
 
-**Web-Härtung** (`web-hardening`, seit 25.09.2026): Prüft die lokal laufende
+**Web-Härtung** (`web-hardening`, seit 25.09.2026, **blockierend**): Prüft die lokal laufende
 Instanz (`https://<DOMAIN_NAME aus .env>`, überschreibbar mit `GUARD_WEB_URL`)
 wie ein Besucher sie sieht — Security-Header, kein `X-Powered-By`, keine
 Versionsnummer im `Server`-Header, robots.txt sperrt keinen Bot komplett aus
@@ -68,8 +68,9 @@ Seitenaufruf. Komprimiert der Reverse-Proxy nicht, muss es der nginx des
 Projekts tun (`gzip on`, `location ^~ /build/` mit
 `Cache-Control: public, max-age=31536000, immutable`). Die Header setzt
 idealerweise zentral der Reverse-Proxy (z. B. eine Traefik-Middleware), lokal
-genauso wie auf den Servern. Läuft die
-Instanz nicht, steht der Check auf `MISSING`. Einzeln fahrbar:
+genauso wie auf den Servern. Auf Rechnern mit befristeter Ausnahme bis zum
+Middleware-Rollout ergeben Befunde `WARN`. Läuft die Instanz nicht, steht der
+Check auf `MISSING`. Einzeln fahrbar:
 `bin/check-web-hardening https://test.de`.
 
 Eine fehlende Content-Security-Policy oder eine `script-src`/`default-src` mit
@@ -289,8 +290,8 @@ Honeypot-Feld gehört in ein solches Element). Seiten mit
 `<meta name="robots" content="noindex">` brauchen keine Description und kein
 Canonical — der `X-Robots-Tag`-Header zählt dafür nicht, Symfony setzt ihn im
 Debug-Modus überall. Clientseitig gerenderte Seiten (Vue-SPA) sind nicht messbar
-und stehen auf `MISSING`. Anders als `web-hardening` und `legal` blockiert dieser
-Check sofort: Das sind Regeln, die seit zwanzig Jahren gelten und seit
+und stehen auf `MISSING`. Dieser Check blockiert. Die Regeln gelten seit
+zwanzig Jahren und sind seit
 28.06.2025 nach BFSG für viele Seiten Pflicht sind. Einzeln fahrbar:
 `bin/check-web-content https://test.de`.
 
@@ -494,8 +495,8 @@ Baselines und unterdrückte Befunde mit.
 
 **Das Script kennt nur sechs Status** — `PASS`, `FAIL`, `TIMEOUT`, `MISSING`,
 `SKIPPED` und `WARN`. Es misst Exit-Codes, es liest keine Ausgaben. `WARN`
-vergibt es selbst nur für **beratende Checks** (`ADVISORY_CHECKS` im Script,
-derzeit `web-hardening` und `legal`): Deren Befund blockiert nicht, gehört aber in den
+vergibt es selbst für **beratende Checks** (`ADVISORY_CHECKS` im Script) und auf
+Rechnern mit Ausnahme für `web-hardening`. Deren Befund gehört in den
 Report. Sonst kann `WARN` und `UNCONFIGURED` nur dein Urteil vergeben, und genau
 dafür bist du da:
 

@@ -470,13 +470,6 @@ CHECK_DEFS=(
 
 # Beratende Checks: Ein Befund wird WARN statt FAIL und blockiert nicht.
 #
-# web-hardening (Security-Header, Versionspreisgabe, robots.txt, noindex in der
-# Sitemap, seit 1.4.1 auch Kompression und Browser-Cache der Assets) kam am
-# 25.09.2026 dazu, als fast kein Projekt die Header hatte. Scharf
-# geschaltet haette er ueber Nacht jeden Guard rot gemacht. Die Header kommen
-# zentral per Reverse-Proxy; sobald die ueberall ausgerollt sind,
-# den Check hier herausnehmen — dann blockiert er wie jeder andere.
-#
 # legal (veraltete Verweise in Impressum, Datenschutz, AGB: TMG, RStV, TTDSG,
 # OS/ODR-Plattform, Privacy Shield) ist beratend aus demselben Grund: Er trifft
 # beim ersten Lauf viele Projekte zugleich.
@@ -556,8 +549,27 @@ CHECK_DEFS=(
 # und "serious" blockieren. Lighthouse-Werte sind nur Hinweise.
 # first-impression (seit 1.31.0, nur --full): LLM-Urteile sind nicht
 # deterministisch -- dauerhaft beratend, niemals scharf schalten.
-ADVISORY_CHECKS=" web-hardening legal apple-design verbraucherschutz first-impression "
+ADVISORY_CHECKS=" legal apple-design verbraucherschutz first-impression "
 export GUARD_ADVISORY_CHECKS="$ADVISORY_CHECKS"
+
+# SHA-256 der kurzen Rechnernamen, damit interne Namen unveröffentlicht bleiben.
+# Den jeweiligen Eintrag entfernen, sobald dort die Header-Middleware aktiv ist.
+WEB_HARDENING_ADVISORY_HOSTS=(
+    55ca8b9d7e70161620c229e21ddfb6a3f92464c82fa2cf0e74ad344d37684860
+    c61b9102f11a4e6e6cb1ae5e17c8e0fa9929136c3c2b7c834164a6d53f46d970
+    7f50f3a95c248df9ed9ad0202a85f69744e4be3073b079bb9c34231aed17765c
+)
+WEB_HARDENING_ADVISORY=0
+if guard_host="$(hostname -s 2>/dev/null)" && [ -n "$guard_host" ] &&
+    guard_host_hash="$(printf '%s' "${guard_host,,}" | sha256sum 2>/dev/null)"; then
+    for advisory_host_hash in "${WEB_HARDENING_ADVISORY_HOSTS[@]}"; do
+        if [ "${guard_host_hash%% *}" = "$advisory_host_hash" ]; then
+            WEB_HARDENING_ADVISORY=1
+            break
+        fi
+    done
+fi
+
 GUARD_CHECK_IDS=""
 for def in "${CHECK_DEFS[@]}"; do GUARD_CHECK_IDS+=" ${def%%|*}"; done
 export GUARD_CHECK_IDS
@@ -876,7 +888,8 @@ for def in "${CHECK_DEFS[@]}"; do
         if [ "$id" = "phpcs" ] && grep -qE 'Referenced sniff .* does not exist|no longer supported since PHP_CodeSniffer 4' "$log_file" 2>/dev/null; then
             note="Regelwerk laedt unter phpcs 4 nicht, keine Datei geprueft — siehe Check house-rules · $note"
         fi
-        if [[ "$ADVISORY_CHECKS" == *" $id "* ]]; then
+        if [[ "$ADVISORY_CHECKS" == *" $id "* ]] ||
+            { [ "$id" = "web-hardening" ] && [ "$WEB_HARDENING_ADVISORY" -eq 1 ]; }; then
             status="WARN"
             note="$(grep -c '^BEFUND' "$log_file" 2>/dev/null || echo '?') Befund(e), beratend — siehe docs/.guard/logs/$id.log"
             if [ "$id" = "verbraucherschutz" ] && grep -q '^BEFUND' "$log_file"; then
