@@ -25,7 +25,15 @@ agent="$1"; stage="$2"; project="$3"; output="$4"; prompt="$5"
 printf '%s\n' "$prompt" > "$project/docs/.guard/security-audit/prompt-$stage"
 printf '%s:%s\n' "$agent" "$stage" >> "$project/docs/.guard/security-audit/calls"
 case "$stage" in
-  historie|bedrohungsmodell|plan) printf '%s\n' 'Ergebnis vorhanden' > "$output" ;;
+  bedrohungsmodell)
+    history=docs/.guard/security-audit/01-historie.md
+    git -C "$project" check-ignore -q "$history"
+    if [[ "$prompt" != *"\`$history\`"* ]] || ! grep -Fxq 'Ergebnis vorhanden' "$project/$history"; then
+      exit 18
+    fi
+    printf '%s\n' 'Ergebnis vorhanden' > "$output"
+    ;;
+  historie|plan) printf '%s\n' 'Ergebnis vorhanden' > "$output" ;;
   suche|dubletten) printf '[]\n' > "$output" ;;
   gegenpruefung) printf '[{"fingerabdruck":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","status":"offen","datei":"app.py","zeile":1,"severity":"HIGH","beschreibung":"Vertrauliches Detail","angreifer":"Nutzer","grenze":"Zugriff","wirkung":"Offenlegung"}]\n' > "$output" ;;
 esac
@@ -81,7 +89,7 @@ run_audit() {
 }
 
 run_audit
-[ "$RC" -eq 0 ]
+[ "$RC" -eq 0 ] || { cat "$WORK/output" >&2; exit 1; }
 [ "$(cat docs/.guard/security-audit/calls)" = $'opencode:historie\nopencode:bedrohungsmodell\nopencode:plan\nopencode:suche\nopencode:dubletten\nopencode:gegenpruefung' ]
 jq -e '.fingerabdruck and .status == "offen"' docs/security/findings.jsonl >/dev/null
 grep -q 'app.py:1' docs/quality-report.md
