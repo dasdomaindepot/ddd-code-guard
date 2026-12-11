@@ -42,7 +42,8 @@ RUN_EXPENSIVE=0
 QUIET=0
 LIST_ONLY=0
 INSTALL_MAKE=0
-CHECK_TIMEOUT=600
+DEFAULT_CHECK_TIMEOUT=600
+CHECK_TIMEOUT=""
 # Teure Checks (Mutation-Testing, E2E, Coverage, Asset-Build) laufen naturgemaess
 # laenger. Sie fahren nur mit --full mit, dann darf es auch dauern -- ein Abbruch
 # nach zehn Minuten liefert bei Infection nur eine Teilmessung, die nichts aussagt.
@@ -83,6 +84,7 @@ Verwendung: code-guard [OPTIONEN]
   --list           nur das Inventar zeigen, nichts ausfuehren
   --install-make   'make guard' in das Makefile des Projekts eintragen
   --timeout N      Sekunden je Check (Vorgabe: 600; 0 = unbegrenzt)
+                   Ohne --timeout kann .ai/guard-test-timeout den Check Tests einstellen
   --expensive-timeout N
                    Sekunden je teurem Check (Vorgabe: 3600; 0 = unbegrenzt)
   --quiet          nur das Verdikt ausgeben
@@ -104,7 +106,7 @@ while [ $# -gt 0 ]; do
         --only)     ONLY_CHECKS="${2:-}"; shift 2 ;;
         --list)     LIST_ONLY=1; shift ;;
         --install-make) INSTALL_MAKE=1; shift ;;
-        --timeout)  CHECK_TIMEOUT="${2:-600}"; shift 2 ;;
+        --timeout)  CHECK_TIMEOUT="${2:-$DEFAULT_CHECK_TIMEOUT}"; shift 2 ;;
         --expensive-timeout) EXPENSIVE_TIMEOUT="${2:-3600}"; shift 2 ;;
         --quiet)    QUIET=1; shift ;;
         --no-color) USE_COLOR=0; shift ;;
@@ -714,6 +716,23 @@ fi
 
 # --------------------------------------------------------------- Ausfuehrung --
 
+test_timeout() {
+    local file=".ai/guard-test-timeout" value=""
+    if [[ -e "$file" || -L "$file" ]]; then
+        # read mit NUL als Trenner liefert nur bei einer NUL im Inhalt Erfolg.
+        if [[ -f "$file" && -r "$file" ]] && ! IFS= read -r -d '' value 2>/dev/null < "$file"; then
+            value="${value%$'\n'}"
+            if [[ "$value" =~ ^0*([1-9][0-9]*)$ ]]; then
+                printf '%s\n' "${BASH_REMATCH[1]}"
+                return
+            fi
+        fi
+        printf 'Warnung: %s erwartet eine positive ganze Zahl in Sekunden. Verwende %s s für den Check Tests.\n' \
+            "$file" "$DEFAULT_CHECK_TIMEOUT" >&2
+    fi
+    printf '%s\n' "$DEFAULT_CHECK_TIMEOUT"
+}
+
 mkdir -p "$LOG_DIR" || { echo "Kann $LOG_DIR nicht anlegen." >&2; exit 2; }
 # Der Ausgabeordner versteckt sich selbst vor Git. So verschmutzt ein Guard-Lauf
 # keinen fremden Worktree und die Projekt-.gitignore bleibt unberuehrt.
@@ -823,8 +842,10 @@ for def in "${CHECK_DEFS[@]}"; do
     # Teure Checks bekommen mehr Luft als die schnellen Gates.
     if [ "$cost" = "expensive" ]; then
         this_timeout="$EXPENSIVE_TIMEOUT"
+    elif [ "$id" = "test" ] && [ -z "$CHECK_TIMEOUT" ]; then
+        this_timeout="$(test_timeout)"
     else
-        this_timeout="$CHECK_TIMEOUT"
+        this_timeout="${CHECK_TIMEOUT:-$DEFAULT_CHECK_TIMEOUT}"
     fi
     # stdin von /dev/null: kein Check darf auf eine Eingabe warten und haengen.
     timeout --signal=TERM --kill-after=30 "$this_timeout" \

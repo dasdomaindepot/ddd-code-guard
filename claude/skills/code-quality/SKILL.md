@@ -47,7 +47,13 @@ Nützliche Schalter: `--project DIR` wählt das Projekt (ohne ihn gilt das
 aktuelle Verzeichnis), `--list` zeigt nur das Inventar, `--full` nimmt die teuren
 Checks mit (Coverage, Mutation, E2E, Asset-Build), `--only phpstan,phpcs` grenzt
 ein, `--base origin/main` setzt die Vergleichsbasis für den Diff,
-`--timeout N` verschiebt die Grenze von 600 s je Check.
+`--timeout N` verschiebt die Standardgrenze von 600 s für reguläre Checks.
+
+Für den Check **Tests** (`test`) kann das geprüfte Projekt in
+`.ai/guard-test-timeout` eine positive ganze Zahl in Sekunden hinterlegen,
+zum Beispiel `1200` auf einer Zeile. Fehlt die Datei, gelten 600 s. Bei
+ungültigem Inhalt warnt der Guard und verwendet 600 s. Ein ausdrückliches
+`--timeout N` hat Vorrang.
 
 **Web-Härtung** (`web-hardening`, seit 25.09.2026): Prüft die lokal laufende
 Instanz (`https://<DOMAIN_NAME aus .env>`, überschreibbar mit `GUARD_WEB_URL`)

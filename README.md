@@ -74,6 +74,17 @@ To fix favicon findings, `bin/favicon-generate <logo> [project] [--name …] [--
 
 Expensive checks (coverage, infection, e2e, build) only run with `--full`.
 
+The **Tests** check (`test`, runs `make test` or `make phpunit`) defaults to
+600 seconds. To raise the limit for a project, create `.ai/guard-test-timeout`
+in the checked project's root and put the positive integer in seconds on a single line:
+
+```text
+1200
+```
+
+An invalid value triggers a warning and falls back to 600 seconds. An explicit
+`--timeout N` takes precedence for that run. Other checks keep their own limits.
+
 Every finding and hint line of the check scripts starts with a stable rule ID such as `[house-rules/R3]`, `[app-static/S6]` or `[verbraucherschutz/312k]`; the semantic review uses `review/A<axis>`, with a suffix for distinct duties such as `review/A13/312k`. IDs never change when rules are added, so findings stay comparable across runs and `regel:` exceptions in `.ai/guard-profile.yml` can point at a single rule. Axis 13 and `verbraucherschutz` use only `docs/code-guard-ausnahmen.md` for exceptions.
 
 Semantic review axis 13 checks consumer checkout duties under [§ 312k BGB](https://www.gesetze-im-internet.de/bgb/__312k.html), [§ 356a BGB](https://www.gesetze-im-internet.de/bgb/__356a.html), and [§ 312j(3) BGB](https://www.gesetze-im-internet.de/bgb/__312j.html), plus consistency between terms and code. It reviews the current project even when the diff does not touch checkout. Proven violations are blockers; uncertain B2B/B2C scope is a warning. See [the rule and exception format](docs/verbraucherschutz-review.md).
@@ -288,6 +299,13 @@ Composer, PHPStan, phpcs, Deptrac, Linter, Tests, Coverage, Infection, E2E,
 npm-Skripte, die Web-Härtung und die Rechtstexte (Impressum, Datenschutz, AGB)
 der lokal laufenden Instanz. Teure Checks
 laufen nur mit `--full`.
+
+Der Check **Tests** (`test`, über `make test` oder `make phpunit`) hat ein
+Standardlimit von 600 Sekunden. Für ein höheres Limit legst du im geprüften
+Projekt `.ai/guard-test-timeout` an. Die Datei enthält eine Zeile mit einer
+positiven ganzen Zahl in Sekunden, zum Beispiel `1200`. Bei einem ungültigen
+Wert meldet der Guard eine Warnung und verwendet 600 Sekunden. Ein ausdrücklich
+übergebenes `--timeout N` hat für diesen Lauf Vorrang.
 
 Jede Befund- und Hinweiszeile der Check-Scripts beginnt mit einer stabilen Regel-ID wie `[house-rules/R3]`, `[app-static/S6]` oder `[verbraucherschutz/312k]`; das semantische Review nutzt `review/A<Achse>` und bei einzelnen Pflichten eine Unterkennung wie `review/A13/312k`. Die IDs ändern sich nicht, wenn Regeln dazukommen – Befunde bleiben über Läufe vergleichbar, und `regel:`-Ausnahmen in `.ai/guard-profile.yml` können auf eine einzelne Regel zeigen. Für Achse 13 und `verbraucherschutz` gilt ausschließlich `docs/code-guard-ausnahmen.md`.
 
