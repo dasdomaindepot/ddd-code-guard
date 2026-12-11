@@ -33,6 +33,11 @@ if [ -n "${STUB_FINDINGS:-}" ] && [ "$stage" = gegenpruefung ]; then printf '%s\
 if [ "${STUB_MISSING:-}" = "$stage" ]; then rm -f "$output"; fi
 if [ "${STUB_INVALID:-}" = "$stage" ]; then printf '[{"fingerabdruck":42,"status":"offen","datei":"app.py","zeile":1,"beschreibung":"Prüfung"}]\n' > "$output"; fi
 if [ "${STUB_MUTATE:-}" = "$stage" ]; then printf 'verändert\n' > "$project/app.py"; fi
+if [ "${STUB_FAIL:-}" = "$stage" ]; then
+    printf 'synthetischer-geheimwert-stdout\n'
+    printf 'synthetischer-geheimwert-stderr\n' >&2
+    exit 17
+fi
 STUB
 chmod +x "$WORK/agent"
 
@@ -69,7 +74,7 @@ PY
 
 run_audit() {
   set +e
-  GUARD_SECURITY_AGENT_STUB="$WORK/agent" STUB_MISSING="${STUB_MISSING:-}" STUB_INVALID="${STUB_INVALID:-}" STUB_MUTATE="${STUB_MUTATE:-}" STUB_FINDINGS="${STUB_FINDINGS:-}" \
+  GUARD_SECURITY_AGENT_STUB="$WORK/agent" STUB_MISSING="${STUB_MISSING:-}" STUB_INVALID="${STUB_INVALID:-}" STUB_MUTATE="${STUB_MUTATE:-}" STUB_FINDINGS="${STUB_FINDINGS:-}" STUB_FAIL="${STUB_FAIL:-}" \
     "$ROOT/claude/skills/code-quality/bin/code-guard" --security-audit --project "$WORK/project" "${@}" > "$WORK/output" 2>&1
   RC=$?
   set -e
@@ -116,6 +121,27 @@ STUB_MISSING=plan run_audit --agent claude
 [ "$RC" -ne 0 ]
 [ "$(wc -l < docs/.guard/security-audit/calls)" -eq 3 ]
 grep -q 'Stufenergebnis fehlt' "$WORK/output"
+
+: > docs/.guard/security-audit/calls
+cp docs/security/findings.jsonl "$WORK/previous-findings"
+STUB_FAIL=bedrohungsmodell run_audit
+[ "$RC" -eq 2 ]
+[ "$(cat docs/.guard/security-audit/calls)" = $'opencode:historie\nopencode:bedrohungsmodell' ]
+grep -q 'Agentenaufruf für bedrohungsmodell fehlgeschlagen (Exit 17)' "$WORK/output"
+if grep -q 'synthetischer-geheimwert' "$WORK/output"; then
+    echo 'Fehlerausgabe enthält unverarbeitete Agentenausgabe' >&2
+    exit 1
+fi
+cmp docs/security/findings.jsonl "$WORK/previous-findings"
+
+STUB_MISSING=bedrohungsmodell run_audit
+[ "$RC" -eq 2 ]
+grep -q 'Stufenergebnis fehlt: bedrohungsmodell' "$WORK/output"
+cmp docs/security/findings.jsonl "$WORK/previous-findings"
+
+run_audit
+[ "$RC" -eq 0 ]
+grep -q 'Stufe gegenpruefung: vorhanden' "$WORK/output"
 
 : > docs/.guard/security-audit/calls
 STUB_INVALID=gegenpruefung run_audit

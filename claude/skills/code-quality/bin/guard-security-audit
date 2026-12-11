@@ -26,6 +26,7 @@ STAGES = (
 ALLOWED = ("docs/.guard/", "docs/security/.gitignore", "docs/security/findings.jsonl", "docs/security/coverage-ledger.json", "docs/security/audit-report.md", "docs/quality-report.md")
 CF_REFERENCES = Path(__file__).resolve().parents[1] / "references/cf-security"
 AI_PACKAGES = ("openai", "anthropic", "ollama", "llm", "gemini", "mistral")
+AGENT_TIMEOUT = "Zeitlimit überschritten"
 
 
 def git(project, *args):
@@ -385,7 +386,7 @@ def call_agent(agent, stage, project, output, message):
                                 capture_output=True, text=True, timeout=timeout)
         return result.returncode, result.stdout + result.stderr
     except subprocess.TimeoutExpired:
-        return 124, "Zeitlimit überschritten"
+        return 124, AGENT_TIMEOUT
 
 
 def check_agent_result(agent, stage, code, details):
@@ -396,8 +397,10 @@ def check_agent_result(agent, stage, code, details):
         details, re.IGNORECASE
     ):
         raise ValueError(f"Codex-Kontingent erschöpft in {stage}; kein Agentenwechsel (Exit {code})")
-    tail = " ".join(details.strip().split())[-300:]
-    raise ValueError(f"Agentenaufruf für {stage} fehlgeschlagen (Exit {code})" + (f": {tail}" if tail else ""))
+    if code == 124 and details == AGENT_TIMEOUT:
+        raise ValueError(f"Agentenaufruf für {stage} fehlgeschlagen (Exit {code}): {AGENT_TIMEOUT}")
+    # Agentenausgabe kann vertrauliche Projektdaten oder Zugangsdaten enthalten.
+    raise ValueError(f"Agentenaufruf für {stage} fehlgeschlagen (Exit {code})")
 
 
 def deep_search(agent, project, workspace, baseline, selected):
