@@ -11,6 +11,8 @@
 # sonst eine Meldung und Exit 1.
 
 set -euo pipefail
+# Auch bei Aufruf durch einen installierten Guard die Vorgaben dieses Checkouts testen.
+unset GUARD_ADVISORY_CHECKS GUARD_CHECK_IDS
 python3 "$(dirname "${BASH_SOURCE[0]}")/../profile-exceptions.py" gate-integrity
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
