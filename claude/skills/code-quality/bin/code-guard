@@ -333,7 +333,9 @@ cleanup() {
     shutdown_stack
     rm -f "${RESULTS_TMP:-}" "${RESULTS_OUTPUT_TMP:-}" "${CHANGED_LIST:-}" "${SIDE_EFFECT_LIST:-}" 2>/dev/null || true
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 if ! boot_stack; then
     exit 4
@@ -1034,7 +1036,7 @@ if ! chmod "$(printf '%o' "$((0666 & ~$(umask)))")" "$RESULTS_OUTPUT_TMP"; then
     echo "Kann Rechte der temporären Ergebnisdatei nicht setzen." >&2
     exit 2
 fi
-if ! jq -n \
+if ! jq -en \
     --arg schema "1" --arg version "$VERSION" \
     --arg project "$PROJECT_NAME" --arg path "$PROJECT_DIR" \
     --arg generated_at "$STARTED_AT" --arg verdict "$VERDICT" \
@@ -1058,7 +1060,7 @@ if ! jq -n \
     echo "Kann Ergebnis-JSON nicht erzeugen; bisheriges Ergebnis bleibt erhalten." >&2
     exit 2
 fi
-if ! mv -f -- "$RESULTS_OUTPUT_TMP" "$RESULTS_JSON"; then
+if ! mv -fT -- "$RESULTS_OUTPUT_TMP" "$RESULTS_JSON"; then
     echo "Kann Ergebnis-JSON nicht veröffentlichen; bisheriges Ergebnis bleibt erhalten." >&2
     exit 2
 fi
