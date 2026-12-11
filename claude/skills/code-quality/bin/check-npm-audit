@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Prüft die vom Guard gefundenen Lockfiles mit dem vorhandenen npm.
+set -uo pipefail
+
+failed="$1"
+shift
+npm_command=()
+while [ "$1" != "--" ]; do
+    npm_command+=("$1")
+    shift
+done
+shift
+
+if [ "$failed" -ne 0 ]; then
+    echo "FAIL Lockfile-Suche: mindestens ein Verzeichnis konnte nicht gelesen werden."
+fi
+
+for lockfile in "$@"; do
+    directory="${lockfile%/package-lock.json}"
+
+    if [ "${#npm_command[@]}" -eq 0 ]; then
+        printf 'FAIL %q: npm weder im laufenden php-Container noch im PATH.\n' "$directory"
+        failed=1
+        continue
+    fi
+    if [ -f "$directory/npm-shrinkwrap.json" ]; then
+        printf 'FAIL %q: npm würde npm-shrinkwrap.json statt package-lock.json prüfen.\n' "$directory"
+        failed=1
+        continue
+    fi
+
+    # npm kann Zugangsdaten in Fehlermeldungen ausgeben. Nur validierte
+    # Zähler übernehmen, weder Registry-Antworten noch stderr protokollieren.
+    code=0
+    response="$("${npm_command[@]}" --prefix "$directory" audit --json --audit-level=high \
+        --package-lock --include=dev --include=optional --include=peer --logs-max=0 2>/dev/null)" || code=$?
+    if ! counts="$(jq -ers '
+        if length == 1 and (.[0] | type == "object" and (has("error") | not)) then
+            .[0].metadata.vulnerabilities | [.low, .moderate, .high, .critical]
+            | select(all(.[]; type == "number" and . >= 0 and . == floor))
+            | @tsv
+        else empty end
+    ' <<< "$response" 2>/dev/null)"; then
+        printf 'FAIL %q: kein auswertbarer npm-Audit-Bericht (npm Exit %s).\n' "$directory" "$code"
+        failed=1
+        continue
+    fi
+    read -r low moderate high critical <<< "$counts"
+
+    status="PASS"
+    if [ "$high" != 0 ] || [ "$critical" != 0 ]; then
+        status="FAIL"
+        failed=1
+    elif [ "$code" -ne 0 ]; then
+        printf 'FAIL %q: npm-Audit fehlgeschlagen (npm Exit %s).\n' "$directory" "$code"
+        failed=1
+        continue
+    fi
+    printf '%s %q: %s low, %s moderate, %s high, %s critical\n' "$status" "$directory" "$low" "$moderate" "$high" "$critical"
+    if [ "$moderate" != 0 ]; then
+        printf 'WARN %q: %s moderate Befunde\n' "$directory" "$moderate"
+    fi
+done
+exit "$failed"

@@ -4,7 +4,7 @@
 # einen Verstoß-Fall hat. Bei Node < 20 (oder fehlendem Node) wird
 # check-browser-audit übersprungen.
 SHELL := /bin/bash
-GUARD ?= $(HOME)/.claude/skills/code-quality/bin/code-guard
+GUARD ?= $(CURDIR)/claude/skills/code-quality/bin/code-guard
 
 .PHONY: test rule-coverage guard
 

@@ -150,8 +150,17 @@ HAS_MAKEFILE=0; [ -f Makefile ] && HAS_MAKEFILE=1
 HAS_COMPOSER=0; [ -f composer.json ] && HAS_COMPOSER=1
 HAS_NPM=0;      [ -f package.json ] && HAS_NPM=1
 
-if [ $HAS_MAKEFILE -eq 0 ] && [ $HAS_COMPOSER -eq 0 ] && [ $HAS_NPM -eq 0 ]; then
-    echo "Kein erkennbares Projekt in $PROJECT_DIR (weder Makefile noch composer.json noch package.json)." >&2
+NPM_LOCKFILES=()
+NPM_LOCKFILE_SEARCH_FAILED=0
+mapfile -d '' -t NPM_LOCKFILES < <(
+    find . \( -name .git -o -name node_modules \) -prune -o \
+        -name package-lock.json -type f -print0 2>/dev/null | sort -z
+)
+wait "$!" || NPM_LOCKFILE_SEARCH_FAILED=1
+
+if [ $HAS_MAKEFILE -eq 0 ] && [ $HAS_COMPOSER -eq 0 ] && [ $HAS_NPM -eq 0 ] \
+    && [ "${#NPM_LOCKFILES[@]}" -eq 0 ] && [ "$NPM_LOCKFILE_SEARCH_FAILED" -eq 0 ]; then
+    echo "Kein erkennbares Projekt in $PROJECT_DIR (Makefile, composer.json, package.json und package-lock.json fehlen)." >&2
     exit 2
 fi
 
@@ -346,16 +355,16 @@ resolve_composer
 # dort installiert und passt zur Host-Node-Version (native Module!), und der
 # php-Container laeuft in der Regel als root, sodass ein Build im Container
 # root-Dateien in den gemounteten Baum legen wuerde.
-NPM_AUDIT_BIN=""
+NPM_AUDIT_BIN=()
 NPM_WHERE=""
 resolve_npm() {
-    [ $HAS_NPM -eq 1 ] || return
+    [ "${#NPM_LOCKFILES[@]}" -gt 0 ] || return
     if container_has npm; then
-        NPM_AUDIT_BIN="docker compose exec -T $PHP_CONTAINER npm"
+        NPM_AUDIT_BIN=(docker compose exec -T "$PHP_CONTAINER" npm)
         NPM_WHERE="Container $PHP_CONTAINER"; return
     fi
     if command -v npm >/dev/null 2>&1; then
-        NPM_AUDIT_BIN="npm"; NPM_WHERE="Host"; return
+        NPM_AUDIT_BIN=(npm); NPM_WHERE="Host"; return
     fi
 }
 resolve_npm
@@ -433,7 +442,7 @@ CHECK_DEFS=(
   "composer-validate|Composer-Metadaten|dependencies|cheap|$COMPOSER_BIN validate --no-check-publish --no-interaction|composer,file:composer.json"
   "composer-audit|Composer-Sicherheit|security|cheap|$COMPOSER_BIN audit --locked --abandoned=report --no-interaction|composer,file:composer.lock"
   "versions|Supportende und Updates|dependencies|normal|$SCRIPT_DIR/check-versions .|file:composer.json,bin:python3"
-  "npm-audit|NPM-Sicherheit|security|cheap|$NPM_AUDIT_BIN audit --omit=dev --audit-level=high|npm-audit-bin,file:package-lock.json"
+  "npm-audit|NPM-Sicherheit|security|cheap|$SCRIPT_DIR/check-npm-audit|npm-lockfiles"
   "auth-policy|Login und Passwoerter|security|cheap|$SCRIPT_DIR/check-auth-policy .|file:config/packages/security.yaml,bin:python3"
   "app-static|Statische Regeln|security|cheap|$SCRIPT_DIR/check-app-static . \"$BASE_REF\"|bin:python3"
   "apple-design|Apple-Design (HIG)|frontend|cheap|$SCRIPT_DIR/check-apple-design .|bin:python3"
@@ -640,7 +649,7 @@ requirement_met() {
             bin:*)    command -v "${req#bin:}" >/dev/null 2>&1 || return 1 ;;
             file:*)   [ -f "${req#file:}" ] || return 1 ;;
             composer) [ -n "$COMPOSER_BIN" ] || return 1 ;;
-            npm-audit-bin) [ -n "$NPM_AUDIT_BIN" ] || return 1 ;;
+            npm-lockfiles) [ "${#NPM_LOCKFILES[@]}" -gt 0 ] || [ "$NPM_LOCKFILE_SEARCH_FAILED" -eq 1 ] || return 1 ;;
             web-url)  [ -n "$WEB_URL" ] && [ -z "$WEB_URL_PROBLEM" ] || return 1 ;;
         esac
     done
@@ -657,7 +666,7 @@ requirement_missing_reason() {
             bin:*)    command -v "${req#bin:}" >/dev/null 2>&1 || { echo "Programm '${req#bin:}' nicht im PATH"; return; } ;;
             file:*)   [ -f "${req#file:}" ] || { echo "Datei '${req#file:}' fehlt"; return; } ;;
             composer) [ -n "$COMPOSER_BIN" ] || { echo "composer weder im laufenden php-Container noch im PATH"; return; } ;;
-            npm-audit-bin) [ -n "$NPM_AUDIT_BIN" ] || { echo "npm weder im laufenden php-Container noch im PATH"; return; } ;;
+            npm-lockfiles) [ "${#NPM_LOCKFILES[@]}" -gt 0 ] || [ "$NPM_LOCKFILE_SEARCH_FAILED" -eq 1 ] || { echo "keine package-lock.json gefunden"; return; } ;;
             web-url)  [ -n "$WEB_URL" ] || { echo "keine lokale URL (DOMAIN_NAME in .env oder GUARD_WEB_URL)"; return; }
                       [ -z "$WEB_URL_PROBLEM" ] || { echo "$WEB_URL_PROBLEM"; return; } ;;
         esac
@@ -859,9 +868,13 @@ for def in "${CHECK_DEFS[@]}"; do
     else
         this_timeout="${CHECK_TIMEOUT:-$DEFAULT_CHECK_TIMEOUT}"
     fi
+    check_command=(bash -c "$cmd")
+    if [ "$id" = "npm-audit" ]; then
+        check_command=("$cmd" "$NPM_LOCKFILE_SEARCH_FAILED" "${NPM_AUDIT_BIN[@]}" -- "${NPM_LOCKFILES[@]}")
+    fi
     # stdin von /dev/null: kein Check darf auf eine Eingabe warten und haengen.
     timeout --signal=TERM --kill-after=30 "$this_timeout" \
-        bash -c "$cmd" > "$log_file" 2>&1 < /dev/null
+        "${check_command[@]}" > "$log_file" 2>&1 < /dev/null
     code=$?
     duration=$(( $(date +%s) - check_start ))
 
@@ -897,6 +910,13 @@ for def in "${CHECK_DEFS[@]}"; do
             elif [ "$id" = "verbraucherschutz" ]; then
                 note="Prüfung fehlgeschlagen (Exit $code) — siehe docs/.guard/logs/$id.log"
             fi
+        fi
+    fi
+
+    if [ "$id" = "npm-audit" ] && [[ "$status" = PASS || "$status" = FAIL ]]; then
+        note="$(cat "$log_file")"
+        if [ "$status" = PASS ] && grep -q '^WARN ' "$log_file"; then
+            status="WARN"
         fi
     fi
 
