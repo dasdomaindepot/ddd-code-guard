@@ -1,0 +1,5 @@
+security:
+    access_control:
+        - { path: ^/api(?:/|$), roles: ROLE_USER }
+        - { path: '^/login(?:/|$)', roles: PUBLIC_ACCESS }
+        - { path: ^/, roles: ROLE_USER }

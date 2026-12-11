@@ -139,9 +139,18 @@ expect 1 "Regel 3 (^/admin, ROLE_ADMIN) wird nie wirksam"
 expect_not 1 "Traceback"
 rm -rf "$TMP_AC"
 
+# --- Regex in einer Flow-Map: vollständige Prüfung inklusive Zugriffskontrolle
+run_script "$HERE/fixtures/flow-map-regex"
+expect 0 "Keine Befunde." "security.access_control: Reihenfolge plausibel"
+
+# --- defekte Flow-Map: Fehler mit Position, ohne Ausgabe der YAML-Zeile
+run_script "$HERE/fixtures/invalid-security-yaml"
+expect 1 "config/packages/security.yaml: ungültiges YAML in Zeile 3, Spalte"
+expect_not 1 "nicht messbar" "CONFIG_CONTENT_MARKER" "Traceback"
+
 # --- kein security.yaml: nicht messbar
 run_script "$HERE/fixtures/no-security-yaml"
-expect 77 "nicht messbar"
+expect 77 "config/packages/security.yaml fehlt — nicht messbar."
 
 # --- Passwort ändern ohne altes Passwort; das Reset-Formular zählt nicht
 run_script "$HERE/fixtures/ohne-altes-passwort"

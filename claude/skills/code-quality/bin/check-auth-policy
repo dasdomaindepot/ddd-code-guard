@@ -46,7 +46,7 @@ vorhanden, aus der zentralen guard-policy.yml eine Ebene über dem Script.
 
 Exit-Codes:
     0  keine Befunde
-    1  Befunde
+    1  Befunde oder security.yaml kann nicht geparst/gelesen werden
     2  Nutzungsfehler (mehr als ein Argument, Verzeichnis existiert nicht)
    77  nicht messbar (PyYAML fehlt oder config/packages/security.yaml fehlt)
 """
@@ -76,6 +76,41 @@ def _any_tag(loader, suffix, node):
 
 
 _Loader.add_multi_constructor("!", _any_tag)
+
+
+class _SecurityLoader(_Loader):
+    def scan_plain(self):
+        if not self.flow_level:
+            return super().scan_plain()
+
+        # Wie PyYAMLs Scanner für Flow-Skalare, aber '?' innerhalb eines
+        # Plain-Skalars ist zulässig (z. B. ^/api(?:/|$) in Symfony).
+        # Ein führendes '?' wird weiterhin vom Scanner als Schlüsselindikator behandelt.
+        start = end = self.get_mark()
+        chunks = []
+        spaces = []
+        whitespace = "\0 \t\r\n\x85\u2028\u2029"
+        delimiters = ",[]{}"
+        while self.peek() != "#":
+            length = 0
+            while True:
+                char = self.peek(length)
+                if char in whitespace + delimiters or (
+                    char == ":" and self.peek(length + 1) in whitespace + delimiters
+                ):
+                    break
+                length += 1
+            if not length:
+                break
+            self.allow_simple_key = False
+            chunks.extend(spaces)
+            chunks.append(self.prefix(length))
+            self.forward(length)
+            end = self.get_mark()
+            spaces = self.scan_plain_spaces(self.indent + 1, start)
+            if not spaces:
+                break
+        return yaml.ScalarToken("".join(chunks), True, start, end)
 
 
 findings = 0
@@ -839,15 +874,31 @@ def main() -> int:
         print(f"{project_path}: Verzeichnis existiert nicht", file=sys.stderr)
         return 2
 
-    security_path = os.path.join(project_path, "config", "packages", "security.yaml")
+    security_file = "config/packages/security.yaml"
+    security_path = os.path.join(project_path, security_file)
     if not os.path.isfile(security_path):
-        print("config/packages/security.yaml fehlt — nicht messbar.")
+        print(f"{security_file} fehlt — nicht messbar.")
         return 77
 
-    doc = load_top_level_yaml(security_path)
+    try:
+        with open(security_path, encoding="utf-8") as f:
+            doc = yaml.load(f, Loader=_SecurityLoader)
+    except yaml.YAMLError as error:
+        # PyYAMLs Fehlertext kann YAML-Zeilen mit Zugangsdaten enthalten.
+        mark = getattr(error, "problem_mark", None)
+        location = f" in Zeile {mark.line + 1}, Spalte {mark.column + 1}" if mark else ""
+        print(f"{security_file}: ungültiges YAML{location} ({type(error).__name__}).", file=sys.stderr)
+        return 1
+    except UnicodeError:
+        print(f"{security_file}: ungültige UTF-8-Kodierung.", file=sys.stderr)
+        return 1
+    except OSError:
+        print(f"{security_file}: Datei kann nicht gelesen werden.", file=sys.stderr)
+        return 1
+
     sec = doc.get("security") if isinstance(doc, dict) else None
     if not isinstance(sec, dict):
-        print("config/packages/security.yaml nicht lesbar oder ohne security-Schlüssel — nicht messbar.")
+        print(f"{security_file} ohne security-Mapping — nicht messbar.")
         return 77
 
     global LOGIN_MAX_ATTEMPTS, PASSWORD_MIN_LENGTH, PASSWORD_MIN_LENGTH_RECOMMENDED, PASSWORD_MAX_LENGTH_AT_LEAST
