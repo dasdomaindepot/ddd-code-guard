@@ -4,8 +4,9 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPT="$HERE/../../claude/skills/code-quality/bin/check-first-impression"
+source "$HERE/../http-fixture.sh"
 TMP="$(mktemp -d)"
-trap 'kill "${SERVER_PID:-}" 2>/dev/null || true; rm -rf "$TMP"' EXIT
+fixture_server_setup "$TMP"
 mkdir -p "$TMP/project/.ai" "$TMP/shots" "$TMP/config"
 python3 - "$TMP/shots" <<'PY'
 from pathlib import Path
@@ -38,16 +39,9 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_): pass
 HTTPServer(('127.0.0.1', int(os.environ['PORT'])), Handler).serve_forever()
 PY
-PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
-MODE_FILE="$TMP/mode" PORT="$PORT" python3 "$TMP/server.py" & SERVER_PID=$!
-for _ in $(seq 1 50); do
-    if python3 - "$PORT" <<'PY'
-import socket, sys
-s = socket.socket(); s.settimeout(.1); code = s.connect_ex(('127.0.0.1', int(sys.argv[1]))); s.close(); sys.exit(code)
-PY
-    then break; fi
-    sleep .1
-done
+PORT="$(free_port)"
+MODE_FILE="$TMP/mode" PORT="$PORT" fixture_server_start python3 "$TMP/server.py"
+wait_port "$PORT"
 printf 'angebot: Handgemachte Waren für Käufer.\n' > "$TMP/project/.ai/guard-profile.yml"
 export XDG_CONFIG_HOME="$TMP/config" GUARD_FIRST_IMPRESSION_SCREENSHOTS="$TMP/shots"
 export GUARD_VISION_URL="http://127.0.0.1:$PORT/v1" GUARD_VISION_MODEL='testmodell' GUARD_VISION_KEY='test'

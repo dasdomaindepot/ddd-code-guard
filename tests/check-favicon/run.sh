@@ -19,46 +19,10 @@ if [ ! -x "$SCRIPT" ]; then
     exit 1
 fi
 
+source "$HERE/../http-fixture.sh"
 WORK="$(mktemp -d)"
-cleanup() {
-    rm -rf "$WORK"
-}
-trap cleanup EXIT
-
-PIDS=()
+fixture_server_setup "$WORK"
 fail=0
-
-cleanup_servers() {
-    for pid in "${PIDS[@]:-}"; do
-        kill "$pid" 2>/dev/null || true
-    done
-}
-trap cleanup_servers EXIT
-
-free_port() {
-    python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()'
-}
-
-wait_port() {
-    local port="$1" i
-    for i in $(seq 1 50); do
-        if python3 -c "import socket,sys; s=socket.socket(); s.settimeout(0.2); sys.exit(0 if s.connect_ex(('127.0.0.1',$port))==0 else 1)"; then
-            return 0
-        fi
-        sleep 0.1
-    done
-    return 1
-}
-
-start_server() {
-    local dir="$1" port pid
-    port="$(free_port)"
-    python3 -m http.server "$port" --bind 127.0.0.1 --directory "$dir" >/dev/null 2>&1 &
-    pid=$!
-    PIDS+=("$pid")
-    wait_port "$port" || { echo "FEHLER: Server für $dir antwortet nicht" >&2; exit 1; }
-    printf '%s' "$port"
-}
 
 RC=0
 OUT=""
@@ -103,35 +67,35 @@ expect_not() {
 python3 "$HERE/make_fixtures.py" "$WORK" >/dev/null
 
 # --- komplett: alles korrekt, keine Befunde, keine Hinweise ----------------
-port="$(start_server "$WORK/komplett")"
+start_http_fixture "$WORK/komplett"
 run_script "http://127.0.0.1:$port"
 expect 0 "Keine Befunde."
 expect_not "Hinweis"
 
 # --- inline-svg: Icon als data:-URI zählt als SVG-Icon, nicht als externer Host
-port="$(start_server "$WORK/inline-svg")"
+start_http_fixture "$WORK/inline-svg"
 run_script "http://127.0.0.1:$port"
 expect 0 "Keine Befunde." "Inline-Icon (SVG)"
 expect_not "externer Host"
 expect_not "kein SVG-Icon"
 
 # --- nichts: nur index.html, keine Links, keine Dateien --------------------
-port="$(start_server "$WORK/nichts")"
+start_http_fixture "$WORK/nichts"
 run_script "http://127.0.0.1:$port"
 expect 1 "/favicon.ico fehlt" 'kein <link rel="icon">' "apple-touch-icon" "manifest"
 
 # --- falsch: Größen, 404, apple-touch-icon, Manifest -----------------------
-port="$(start_server "$WORK/falsch")"
+start_http_fixture "$WORK/falsch"
 run_script "http://127.0.0.1:$port"
 expect 1 "die Datei ist aber 64×64" "HTTP 404" "57×57" "kein Icon 512×512"
 
 # --- ohne-extras: wie komplett, aber ohne SVG und maskable ------------------
-port="$(start_server "$WORK/ohne-extras")"
+start_http_fixture "$WORK/ohne-extras"
 run_script "http://127.0.0.1:$port"
 expect 0 "kein SVG-Icon" "maskable" "kein 32×32"
 
 # --- kaputtes-manifest: Manifest ist kein JSON ------------------------------
-port="$(start_server "$WORK/kaputtes-manifest")"
+start_http_fixture "$WORK/kaputtes-manifest"
 run_script "http://127.0.0.1:$port"
 expect 1 "kein gültiges JSON"
 

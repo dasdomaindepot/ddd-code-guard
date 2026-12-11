@@ -21,13 +21,9 @@ if [ ! -x "$SCRIPT" ]; then
     exit 1
 fi
 
+source "$HERE/../http-fixture.sh"
 WORK="$(mktemp -d)"
-STUB_PID=""
-cleanup() {
-    [ -z "$STUB_PID" ] || kill "$STUB_PID" 2>/dev/null || true
-    rm -rf "$WORK"
-}
-trap cleanup EXIT
+fixture_server_setup "$WORK"
 
 export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.org
 export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.org
@@ -173,8 +169,7 @@ s = HTTPServer(("127.0.0.1", 0), H)
 open(port_path, "w").write(str(s.server_address[1]))
 s.serve_forever()
 PY
-python3 "$WORK/vikunja-stub.py" "$WORK/vikunja.log" "$WORK/vikunja.port" "$WORK/vikunja.seed" &
-STUB_PID=$!
+fixture_server_start python3 "$WORK/vikunja-stub.py" "$WORK/vikunja.log" "$WORK/vikunja.port" "$WORK/vikunja.seed"
 for _ in $(seq 50); do [ -s "$WORK/vikunja.port" ] && break; sleep 0.1; done
 VIKUNJA_URL="http://127.0.0.1:$(cat "$WORK/vikunja.port")"
 

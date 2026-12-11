@@ -19,40 +19,9 @@ if [ ! -x "$SCRIPT" ]; then
     exit 1
 fi
 
-PIDS=()
+source "$HERE/../http-fixture.sh"
+fixture_server_setup
 fail=0
-
-cleanup() {
-    for pid in "${PIDS[@]:-}"; do
-        kill "$pid" 2>/dev/null || true
-    done
-}
-trap cleanup EXIT
-
-free_port() {
-    python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()'
-}
-
-wait_port() {
-    local port="$1" i
-    for i in $(seq 1 50); do
-        if python3 -c "import socket,sys; s=socket.socket(); s.settimeout(0.2); sys.exit(0 if s.connect_ex(('127.0.0.1',$port))==0 else 1)"; then
-            return 0
-        fi
-        sleep 0.1
-    done
-    return 1
-}
-
-start_server() {
-    local dir="$1" port pid
-    port="$(free_port)"
-    python3 -m http.server "$port" --bind 127.0.0.1 --directory "$dir" >/dev/null 2>&1 &
-    pid=$!
-    PIDS+=("$pid")
-    wait_port "$port" || { echo "FEHLER: Server für $dir antwortet nicht" >&2; exit 1; }
-    printf '%s' "$port"
-}
 
 RC=0
 OUT=""
@@ -95,44 +64,44 @@ expect_not() {
 
 # --- Regression: Registrierung mit nur E-Mail + einem Passwort, Honeypot mit
 # -500px, verstecktes Feld mit "mail" im Login-Formular
-port="$(start_server "$HERE/fixtures/regression")"
+start_http_fixture "$HERE/fixtures/regression"
 run_script "http://127.0.0.1:$port"
 expect 1 "/registrieren" "(Registrierung) ohne Honeypot" "/kontakt" "nur mit Honeypot"
 expect_not "Formular /login"
 
 # --- ungeschützt: Kontaktformular ohne Schutz ---------------------------
-port="$(start_server "$HERE/fixtures/ungeschuetzt")"
+start_http_fixture "$HERE/fixtures/ungeschuetzt"
 run_script "http://127.0.0.1:$port"
 expect 1 "ohne Honeypot oder Captcha" "/kontakt"
 
 # --- nur Honeypot: Hinweis plus Block zusätzlichem Schutz --------------
-port="$(start_server "$HERE/fixtures/nur-honeypot")"
+start_http_fixture "$HERE/fixtures/nur-honeypot"
 run_script "http://127.0.0.1:$port"
 expect 0 "nur mit Honeypot" "ALTCHA"
 
 # --- Honeypot plus Zeitsperre: geschützt, kein „nur mit Honeypot" ------
-port="$(start_server "$HERE/fixtures/honeypot-zeit")"
+start_http_fixture "$HERE/fixtures/honeypot-zeit"
 run_script "http://127.0.0.1:$port"
 expect 0 "geschützt"
 expect_not "nur mit Honeypot"
 
 # --- Captcha (ALTCHA) auf Registrierungsformular -----------------------
-port="$(start_server "$HERE/fixtures/altcha")"
+start_http_fixture "$HERE/fixtures/altcha"
 run_script "http://127.0.0.1:$port"
 expect 0 "geschützt"
 
 # --- offene Registrierung: Befund --------------------------------------
-port="$(start_server "$HERE/fixtures/registrierung-offen")"
+start_http_fixture "$HERE/fixtures/registrierung-offen"
 run_script "http://127.0.0.1:$port"
 expect 1 "(Registrierung)"
 
 # --- nur Login- und Suchformular: kein öffentliches Formular ----------
-port="$(start_server "$HERE/fixtures/nur-login")"
+start_http_fixture "$HERE/fixtures/nur-login"
 run_script "http://127.0.0.1:$port"
 expect 0 "kein öffentliches"
 
 # --- Honeypot über style-Attribut --------------------------------------
-port="$(start_server "$HERE/fixtures/style-honeypot")"
+start_http_fixture "$HERE/fixtures/style-honeypot"
 run_script "http://127.0.0.1:$port"
 expect 0 "nur mit Honeypot"
 

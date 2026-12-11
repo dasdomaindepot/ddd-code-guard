@@ -19,40 +19,9 @@ if [ ! -x "$SCRIPT" ]; then
     exit 1
 fi
 
-PIDS=()
+source "$HERE/../http-fixture.sh"
+fixture_server_setup
 fail=0
-
-cleanup() {
-    for pid in "${PIDS[@]:-}"; do
-        kill "$pid" 2>/dev/null || true
-    done
-}
-trap cleanup EXIT
-
-free_port() {
-    python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()'
-}
-
-wait_port() {
-    local port="$1" i
-    for i in $(seq 1 50); do
-        if python3 -c "import socket,sys; s=socket.socket(); s.settimeout(0.2); sys.exit(0 if s.connect_ex(('127.0.0.1',$port))==0 else 1)"; then
-            return 0
-        fi
-        sleep 0.1
-    done
-    return 1
-}
-
-start_server() {
-    local dir="$1" port pid
-    port="$(free_port)"
-    python3 -m http.server "$port" --bind 127.0.0.1 --directory "$dir" >/dev/null 2>&1 &
-    pid=$!
-    PIDS+=("$pid")
-    wait_port "$port" || { echo "FEHLER: Server für $dir antwortet nicht" >&2; exit 1; }
-    printf '%s' "$port"
-}
 
 RC=0
 OUT=""
@@ -93,13 +62,13 @@ expect_not() {
 }
 
 # --- guter Fall: keine Befunde, Sitemap-Host wird umgeschrieben ----------
-port="$(start_server "$HERE/fixtures/good")"
+start_http_fixture "$HERE/fixtures/good"
 run_script "http://127.0.0.1:$port"
 expect 0 "Keine Befunde." "/kontakt/"
 expect_not "Skip-Link" "springt" "autocomplete"
 
 # --- schlechter Fall: alle 12 Prüfungen ---------------------------------
-port="$(start_server "$HERE/fixtures/bad")"
+start_http_fixture "$HERE/fixtures/bad"
 run_script "http://127.0.0.1:$port"
 expect 1 \
     "lang-Attribut" \
@@ -116,17 +85,17 @@ expect 1 \
     "DOCTYPE" "charset" "kein <main>" "Passwortmanager" "kein gültiges JSON"
 
 # --- noindex: Login-Seite braucht weder Description noch Canonical -----
-port="$(start_server "$HERE/fixtures/noindex")"
+start_http_fixture "$HERE/fixtures/noindex"
 run_script "http://127.0.0.1:$port"
 expect 0 "Keine Befunde."
 
 # --- SPA: kein serverseitig gerenderter Inhalt --------------------------
-port="$(start_server "$HERE/fixtures/spa")"
+start_http_fixture "$HERE/fixtures/spa"
 run_script "http://127.0.0.1:$port"
 expect 77 "nicht messbar"
 
 # --- dupes: gleicher Titel/Beschreibung, Überschriften-Sprung, autocomplete, kein Skip-Link
-port="$(start_server "$HERE/fixtures/dupes")"
+start_http_fixture "$HERE/fixtures/dupes"
 run_script "http://127.0.0.1:$port"
 expect 1 "auf 2 Seiten" "springt von h2 auf h4" "ohne autocomplete" "Skip-Link"
 

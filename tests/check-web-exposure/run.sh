@@ -21,45 +21,15 @@ if [ ! -x "$SCRIPT" ]; then
     exit 1
 fi
 
+source "$HERE/../http-fixture.sh"
 WORK="$(mktemp -d)"
-cleanup() {
-    rm -rf "$WORK"
-}
-trap cleanup EXIT
-
-PIDS=()
+fixture_server_setup "$WORK"
 fail=0
 
-cleanup_servers() {
-    for pid in "${PIDS[@]:-}"; do
-        kill "$pid" 2>/dev/null || true
-    done
-}
-trap cleanup_servers EXIT
-
-free_port() {
-    python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()'
-}
-
-wait_port() {
-    local port="$1" i
-    for i in $(seq 1 50); do
-        if python3 -c "import socket,sys; s=socket.socket(); s.settimeout(0.2); sys.exit(0 if s.connect_ex(('127.0.0.1',$port))==0 else 1)"; then
-            return 0
-        fi
-        sleep 0.1
-    done
-    return 1
-}
-
 start_server() {
-    local fall="$1" port pid
     port="$(free_port)"
-    python3 "$HERE/server.py" "$port" "$fall" >/dev/null 2>&1 &
-    pid=$!
-    PIDS+=("$pid")
-    wait_port "$port" || { echo "FEHLER: Server für Fall $fall antwortet nicht" >&2; exit 1; }
-    printf '%s' "$port"
+    fixture_server_start python3 "$HERE/server.py" "$port" "$1" >/dev/null 2>&1
+    wait_port "$port"
 }
 
 RC=0
@@ -104,36 +74,36 @@ expect_not() {
 }
 
 # --- sauber: alles korrekt, keine Befunde ----------------------------------
-port="$(start_server "sauber")"
+start_server "sauber"
 run_script "http://127.0.0.1:$port"
 expect 0 "Keine Befunde." "keine geheimen Dateien" "liefert 404"
 
 # --- leck: Geheimdateien + 500 + Stacktrace --------------------------------
-port="$(start_server "leck")"
+start_server "leck"
 run_script "http://127.0.0.1:$port"
 expect 1 "/.env wird ausgeliefert" "/.git/HEAD wird ausgeliefert" "HTTP 500 statt 404" "Stacktrace"
 
 # --- spa: identische Seiten für jeden Pfad ---------------------------------
-port="$(start_server "spa")"
+start_server "spa"
 run_script "http://127.0.0.1:$port"
 expect 0 "SPA-Fallback"
 expect_not "wird ausgeliefert"
 
 # --- debug: X-Debug-Token, kein Stacktrace-Befund --------------------------
-port="$(start_server "debug")"
+start_server "debug"
 run_script "http://127.0.0.1:$port"
 expect 1 "Debug-Modus"
 expect 1 "nur im Dev-Modus, prod zeigt die normale Fehlerseite"
 expect_not "BEFUND   Fehlerseite zeigt einen Stacktrace"
 
 # --- cookies: fehlende Flags -----------------------------------------------
-port="$(start_server "cookies")"
+start_server "cookies"
 run_script "http://127.0.0.1:$port"
 expect 1 "ohne HttpOnly" "ohne SameSite"
 expect_not "main_deauth_profile_token" "main_auth_profile_token"
 
 # --- cors: offene Credentials ----------------------------------------------
-port="$(start_server "cors")"
+start_server "cors"
 run_script "http://127.0.0.1:$port"
 expect 1 "jede Herkunft"
 

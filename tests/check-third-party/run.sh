@@ -19,40 +19,9 @@ if [ ! -x "$SCRIPT" ]; then
     exit 1
 fi
 
-PIDS=()
+source "$HERE/../http-fixture.sh"
+fixture_server_setup
 fail=0
-
-cleanup() {
-    for pid in "${PIDS[@]:-}"; do
-        kill "$pid" 2>/dev/null || true
-    done
-}
-trap cleanup EXIT
-
-free_port() {
-    python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()'
-}
-
-wait_port() {
-    local port="$1" i
-    for i in $(seq 1 50); do
-        if python3 -c "import socket,sys; s=socket.socket(); s.settimeout(0.2); sys.exit(0 if s.connect_ex(('127.0.0.1',$port))==0 else 1)"; then
-            return 0
-        fi
-        sleep 0.1
-    done
-    return 1
-}
-
-start_server() {
-    local dir="$1" port pid
-    port="$(free_port)"
-    python3 -m http.server "$port" --bind 127.0.0.1 --directory "$dir" >/dev/null 2>&1 &
-    pid=$!
-    PIDS+=("$pid")
-    wait_port "$port" || { echo "FEHLER: Server für $dir antwortet nicht" >&2; exit 1; }
-    printf '%s' "$port"
-}
 
 RC=0
 OUT=""
@@ -100,22 +69,22 @@ expect_not() {
 }
 
 # --- guter Fall: selbst gehosteter Schrift, kein Tracker -----------------------------
-port="$(start_server "$FIX/gut")"
+start_http_fixture "$FIX/gut"
 run_script "http://127.0.0.1:$port"
 expect 0 "keine fremden Quellen beim ersten Aufruf"
 
 # --- Google Fonts direkt über <link> ------------------------------------------------
-port="$(start_server "$FIX/fonts")"
+start_http_fixture "$FIX/fonts"
 run_script "http://127.0.0.1:$port"
 expect 1 "Google Fonts"
 
 # --- Google Fonts über verlinktes Stylesheet (@import) ------------------------------
-port="$(start_server "$FIX/fonts-css")"
+start_http_fixture "$FIX/fonts-css"
 run_script "http://127.0.0.1:$port"
 expect 1 "über /app.css"
 
 # --- Tracker ohne Consent: Analytics, Maps, YouTube ---------------------------------
-port="$(start_server "$FIX/tracker")"
+start_http_fixture "$FIX/tracker"
 run_script "http://127.0.0.1:$port"
 expect 1 \
     "Google Analytics/Tag Manager" \
@@ -123,50 +92,50 @@ expect 1 \
     "YouTube"
 
 # --- Consent-Tool mildert NICHT ab: Script + YouTube werden gemeldet -----------------
-port="$(start_server "$FIX/consent")"
+start_http_fixture "$FIX/consent"
 run_script "http://127.0.0.1:$port"
 expect 1 \
     "app.usercentrics.eu" \
     "YouTube"
 
 # --- CDN-Bibliothek ohne bekannten Anbieter: Befund, lokal ausliefern ----------------
-port="$(start_server "$FIX/cdn")"
+start_http_fixture "$FIX/cdn"
 run_script "http://127.0.0.1:$port"
 expect 1 "code.jquery.com"
 
 # --- iframe ohne youtube-nocookie: lädt beim ersten Aufruf, Zwei-Klick --------------
-port="$(start_server "$FIX/nocookie")"
+start_http_fixture "$FIX/nocookie"
 run_script "http://127.0.0.1:$port"
 expect 1 "youtube-nocookie"
 
 # --- srcset: fremde Bild-URL wird gemeldet ------------------------------------------
-port="$(start_server "$FIX/srcset")"
+start_http_fixture "$FIX/srcset"
 run_script "http://127.0.0.1:$port"
 expect 1 "bilder.fremd.example"
 
 # --- blockiert (data-src / type=text/plain): nichts wird geladen ---------------------
-port="$(start_server "$FIX/blockiert")"
+start_http_fixture "$FIX/blockiert"
 run_script "http://127.0.0.1:$port"
 expect 0
 
 # --- JSON-LD mit Links auf fremde Profile: Strukturdaten laden nichts --------------
-port="$(start_server "$FIX/jsonld")"
+start_http_fixture "$FIX/jsonld"
 run_script "http://127.0.0.1:$port"
 expect 0 "keine fremden Quellen"
 expect_not 0 "youtube.com" "instagram.com"
 
 # --- mehrere Seiten über sitemap: Formatierungsregel für >3 Seiten ------------------
-port="$(start_server "$FIX/mehrerer-seiten")"
+start_http_fixture "$FIX/mehrerer-seiten"
 run_script "http://127.0.0.1:$port"
 expect 1 "und 3 weiteren Seiten"
 
 # --- Freigabe aus dem Projektprofil: statt Befund eine `ok … freigegeben …` ----------
-port="$(start_server "$FIX/allowlist")"
+start_http_fixture "$FIX/allowlist"
 run_script "http://127.0.0.1:$port" "$FIX/allowlist"
 expect 0 "freigegeben"
 
 # --- Freigabe ohne Grund: Hinweis, der Eintrag wird nicht berücksichtigt -------------
-port="$(start_server "$FIX/no-grund")"
+start_http_fixture "$FIX/no-grund"
 run_script "http://127.0.0.1:$port" "$FIX/no-grund"
 expect 1 "ohne Grund"
 

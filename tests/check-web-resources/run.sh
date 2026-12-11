@@ -19,44 +19,14 @@ if [ ! -x "$SCRIPT" ]; then
     exit 1
 fi
 
+source "$HERE/../http-fixture.sh"
 WORK="$(mktemp -d)"
-cleanup() {
-    rm -rf "$WORK"
-}
-trap cleanup EXIT
-
-PIDS=()
-
-cleanup_servers() {
-    for pid in "${PIDS[@]:-}"; do
-        kill "$pid" 2>/dev/null || true
-    done
-}
-trap cleanup_servers EXIT
-
-free_port() {
-    python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()'
-}
-
-wait_port() {
-    local port="$1" i
-    for i in $(seq 1 50); do
-        if python3 -c "import socket,sys; s=socket.socket(); s.settimeout(0.2); sys.exit(0 if s.connect_ex(('127.0.0.1',$port))==0 else 1)"; then
-            return 0
-        fi
-        sleep 0.1
-    done
-    return 1
-}
+fixture_server_setup "$WORK"
 
 start_server() {
-    local dir="$1" port pid
     port="$(free_port)"
-    python3 "$HERE/server.py" "$port" "$dir" >/dev/null 2>&1 &
-    pid=$!
-    PIDS+=("$pid")
-    wait_port "$port" || { echo "FEHLER: Server für $dir antwortet nicht" >&2; exit 1; }
-    printf '%s' "$port"
+    fixture_server_start python3 "$HERE/server.py" "$port" "$1" >/dev/null 2>&1
+    wait_port "$port"
 }
 
 RC=0
@@ -103,28 +73,28 @@ expect_not() {
 python3 "$HERE/make_fixtures.py" "$WORK" >/dev/null
 
 # --- gut: alles korrekt, keine Befunde, keine Hinweise ----------------------
-port="$(start_server "$WORK/gut")"
+start_server "$WORK/gut"
 run_script "http://127.0.0.1:$port"
 expect 0 "Keine Befunde."
 expect_not "Hinweis"
 
 # --- kaputt: kaputter Link (2 Seiten) und kaputter Bild ---------------------
-port="$(start_server "$WORK/kaputt")"
+start_server "$WORK/kaputt"
 run_script "http://127.0.0.1:$port"
 expect 1 "2 Befund(e)." "Link auf /gibt-es-nicht liefert HTTP 404" "auch auf 1 weiteren Seite" "Bild /fehlt.png liefert HTTP 404"
 
 # hinweise: Redirect-Kette, Bild ohne Maße, großes PNG, externes Skript ------
-port="$(start_server "$WORK/hinweise")"
+start_server "$WORK/hinweise"
 run_script "http://127.0.0.1:$port"
 expect 0 "Keine Befunde." "leitet über 3 Stationen weiter" "ohne Maße" "ohne integrity" "blockiert das Rendern" "WebP oder AVIF" "KB — komprimieren"
 
 # MAX_RESOURCES: Überlauf der Zielen-Anzahl erzeugt den Hinweis --------------
-port="$(start_server "$WORK/hinweise")"
+start_server "$WORK/hinweise"
 MAX_RESOURCES=2 run_script "http://127.0.0.1:$port"
 expect 0 "von 3 Zielen geprüft (MAX_RESOURCES)"
 
 # toolbar: Symfony-Toolbar wird ignoriert ------------------------------------
-port="$(start_server "$WORK/toolbar")"
+start_server "$WORK/toolbar"
 run_script "http://127.0.0.1:$port"
 expect 0 "Keine Befunde."
 expect_not "/_kaputt"

@@ -18,40 +18,9 @@ if [ ! -x "$SCRIPT" ]; then
     exit 1
 fi
 
-PIDS=()
+source "$HERE/../http-fixture.sh"
+fixture_server_setup
 fail=0
-
-cleanup() {
-    for pid in "${PIDS[@]:-}"; do
-        kill "$pid" 2>/dev/null || true
-    done
-}
-trap cleanup EXIT
-
-free_port() {
-    python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()'
-}
-
-wait_port() {
-    local port="$1" i
-    for i in $(seq 1 50); do
-        if python3 -c "import socket,sys; s=socket.socket(); s.settimeout(0.2); sys.exit(0 if s.connect_ex(('127.0.0.1',$port))==0 else 1)"; then
-            return 0
-        fi
-        sleep 0.1
-    done
-    return 1
-}
-
-start_server() {
-    local dir="$1" port pid
-    port="$(free_port)"
-    python3 -m http.server "$port" --bind 127.0.0.1 --directory "$dir" >/dev/null 2>&1 &
-    pid=$!
-    PIDS+=("$pid")
-    wait_port "$port" || { echo "FEHLER: Server für $dir antwortet nicht" >&2; exit 1; }
-    printf '%s' "$port"
-}
 
 RC=0
 OUT=""
@@ -101,55 +70,55 @@ expect_count() {
 }
 
 # --- guter Fall: Impressum und Datenschutz auf jeder Seite --------------------------
-port="$(start_server "$HERE/fixtures/gut")"
+start_http_fixture "$HERE/fixtures/gut"
 run_script "http://127.0.0.1:$port"
 expect 0 "Impressum- und Datenschutz-Link auf jeder Seite vorhanden"
 expect_absent "Hinweis"
 
 # --- kontakt ohne Footer-Links: Befund auf der Seite --------------------------------
-port="$(start_server "$HERE/fixtures/ohne-footer")"
+start_http_fixture "$HERE/fixtures/ohne-footer"
 run_script "http://127.0.0.1:$port"
 expect 1 "/kontakt: kein Link auf das Impressum"
 
 # --- Shop-Hinweis (Warenkorb), aber keine Barrierefreiheitserklärung ------------------
-port="$(start_server "$HERE/fixtures/shop")"
+start_http_fixture "$HERE/fixtures/shop"
 run_script "http://127.0.0.1:$port"
 expect 0 "BFSG"
 expect 0 "§ 356a BGB"
 
 # --- veraltete und aktuelle Übermittlungsgrundlagen -------------------------------
-port="$(start_server "$HERE/fixtures/safe-harbor")"
+start_http_fixture "$HERE/fixtures/safe-harbor"
 run_script "http://127.0.0.1:$port"
 expect 1 "Safe Harbor" "C-362/14"
 
-port="$(start_server "$HERE/fixtures/safe-harbor-dpf")"
+start_http_fixture "$HERE/fixtures/safe-harbor-dpf"
 run_script "http://127.0.0.1:$port"
 expect 0 "Keine Befunde."
 expect_absent "BEFUND"
 
 # --- ODR-Komplex: alte Verordnung und Plattform ergeben nur einen Befund ----------
-port="$(start_server "$HERE/fixtures/odr-alt")"
+start_http_fixture "$HERE/fixtures/odr-alt"
 run_script "http://127.0.0.1:$port"
 expect 1 "524/2013" "2024/3228"
 expect_count "BEFUND" 1
 
-port="$(start_server "$HERE/fixtures/odr-aktuell")"
+start_http_fixture "$HERE/fixtures/odr-aktuell"
 run_script "http://127.0.0.1:$port"
 expect 0 "Keine Befunde."
 
 # --- Overlay nur einmal melden, auch wenn mehrere Seiten betroffen sind ----------
-port="$(start_server "$HERE/fixtures/overlay")"
+start_http_fixture "$HERE/fixtures/overlay"
 run_script "http://127.0.0.1:$port"
 expect 0 "accessiBe" "UserWay" "BFSG/WCAG"
 expect_count "Hinweis  Overlay-Widget (" 1
 
 # --- Widerrufsfunktion: Link zählt, Belehrung allein zählt nicht ------------------
-port="$(start_server "$HERE/fixtures/widerruf-link")"
+start_http_fixture "$HERE/fixtures/widerruf-link"
 run_script "http://127.0.0.1:$port"
 expect 0 "Keine Befunde."
 expect_absent "§ 356a BGB"
 
-port="$(start_server "$HERE/fixtures/widerrufsbelehrung")"
+start_http_fixture "$HERE/fixtures/widerrufsbelehrung"
 run_script "http://127.0.0.1:$port"
 expect 0 "§ 356a BGB"
 
