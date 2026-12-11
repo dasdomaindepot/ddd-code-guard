@@ -1,0 +1,19 @@
+{
+  "name": "ddd-code-guard",
+  "gitlab": null,
+  "vikunja_projekt": 138,
+  "push_branch": "develop",
+  "stage": null,
+  "prod": null,
+  "jobs": {
+    "test": null,
+    "deploy_stage": null,
+    "deploy_prod": null,
+    "e2e_stage": null
+  },
+  "seed": null,
+  "testkonten": null,
+  "e2e": null,
+  "braucht": [],
+  "bietet": []
+}
