@@ -76,7 +76,15 @@ class Profile:
                     continue
                 target.append(entry)
         for entry in data.get("ausnahmen") or []:
-            if not isinstance(entry, dict) or entry.get("check") != check:
+            if not isinstance(entry, dict):
+                continue
+            rule = entry.get("regel")
+            if check == "house-rules" and isinstance(rule, str):
+                namespace, _, key = rule.partition("/")
+                if namespace != check or not key:
+                    continue
+                entry = {**entry, "check": namespace, "befund": key}
+            if entry.get("check") != check:
                 continue
             if not isinstance(entry.get("grund"), str) or not entry["grund"].strip():
                 self.problems.append(f"Ausnahme ohne Begründung ({check}/{entry.get('befund', '*')})")

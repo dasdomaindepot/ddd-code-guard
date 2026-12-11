@@ -241,6 +241,7 @@ run_script "$HERE/fixtures/gut"
 expect 0 "Regel R10 entfällt"
 
 if [ "$fail" -eq 0 ]; then
+    python3 "$HERE/../profile-exceptions.py" house-rules
     echo "OK: alle Fälle bestanden"
     exit 0
 fi

@@ -186,6 +186,10 @@ Symfony-Toolbar in der lokalen Antwort. Bei `gate-integrity` ist dieses Feld
 wirkungslos, da kein Webserver geprüft wird. Eine `Guard-Ausnahme:`-Commit-Zeile
 funktioniert weiterhin.
 
+Für Hausregeln verwendet `regel:` die vollständige ID aus dem Report. Ein
+optionales `muster:` grenzt die Ausnahme per Glob auf projektrelative
+Dateipfade ein. Ohne `muster:` gilt sie für alle Befunde dieser Regel.
+
 ```yaml
 ausnahmen:
   - check: form-protection
@@ -202,6 +206,9 @@ ausnahmen:
     muster: /hilfe/*
     ablaufdatum: 2027-12-31
     grund: Dokumentationsseiten werden später vereinheitlicht.
+  - regel: house-rules/R3
+    muster: docker/php/*.ini
+    grund: Zeitstempel werden in UTC gespeichert und bei der Ausgabe umgerechnet.
 ```
 
 Ein internes Werkzeug hinter SSO kann so beschrieben werden:

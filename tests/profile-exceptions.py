@@ -170,6 +170,50 @@ elif CHECK == "gate-integrity":
         profile(root, [entry])
         result = check()
         assert result.returncode == 1 and "Ausnahme abgelaufen seit" in result.stdout, result.stdout
+elif CHECK == "house-rules":
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        docker = root / "docker/php"
+        docker.mkdir(parents=True)
+        (root / "composer.json").write_text("{}", encoding="utf-8")
+        (docker / "Dockerfile").write_text("FROM php:8.3-cli\nENV TZ=Europe/Berlin\n", encoding="utf-8")
+        (docker / "timezone.ini").write_text("date.timezone = UTC\n", encoding="utf-8")
+
+        def check(exit_code, *messages, absent=()):
+            result = subprocess.run([str(BIN / "check-house-rules"), str(root)], capture_output=True, text=True)
+            assert result.returncode == exit_code and not result.stderr, result
+            for message in messages:
+                assert message in result.stdout, result.stdout
+            for message in absent:
+                assert message not in result.stdout, result.stdout
+
+        entry = {"regel": "house-rules/R3", "grund": "Zeitstempel werden in UTC gespeichert."}
+        finding = "BEFUND   [house-rules/R3] docker/php/timezone.ini:1: date.timezone = UTC"
+        waived = "Hinweis  [house-rules/R3] bewusst ausgenommen: docker/php/timezone.ini:1:"
+        reason = "Grund: " + entry["grund"]
+        check(1, finding, absent=("bewusst ausgenommen",))
+        profile(root, [entry])
+        check(0, waived, reason, absent=("BEFUND", "Container und PHP in Europe/Berlin"))
+        profile(root, [{**entry, "ablaufdatum": "2000-01-01"}])
+        check(1, finding, "Ausnahme abgelaufen seit 2000-01-01", absent=("bewusst ausgenommen",))
+        profile(root, [{**entry, "ablaufdatum": "ungültig"}])
+        check(1, finding, "Ausnahme mit ungültigem Ablaufdatum", absent=("bewusst ausgenommen",))
+        for invalid in ({"regel": entry["regel"]}, {**entry, "grund": " "}):
+            profile(root, [invalid])
+            check(1, finding, "Ausnahme ohne Begründung", absent=("bewusst ausgenommen",))
+        for rule in ("house-rules/", "house-rules/R9", "anderer-check/R3"):
+            profile(root, [{**entry, "regel": rule}])
+            check(1, finding, absent=("bewusst ausgenommen",))
+        profile(root, [{**entry, "muster": "docker/php/*.ini"}])
+        check(0, waived, reason, absent=("BEFUND",))
+        (docker / "Dockerfile").write_text("FROM php:8.3-cli\nENV TZ=UTC\n", encoding="utf-8")
+        check(1, waived, "BEFUND   [house-rules/R3] docker/php/Dockerfile: ENV TZ=UTC", absent=(finding,))
+        profile(root, [entry])
+        secret = "marker-nur-fuer-den-test"
+        (root / ".env.prod").write_text(f"DATABASE_URL=mysql://root:{secret}@localhost/db\n", encoding="utf-8")
+        check(1, waived, "BEFUND   [house-rules/R9] .env.prod:1:", absent=(finding, secret))
+        (root / ".ai/guard-profile.yml").unlink()
+        check(1, finding, absent=("bewusst ausgenommen", secret))
 else:
     raise SystemExit(f"Unbekannter Check: {CHECK}")
 print("OK: Profil-Ausnahmen")

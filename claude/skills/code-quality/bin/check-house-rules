@@ -111,7 +111,7 @@ import os
 import re
 import subprocess
 import sys
-from lib.guard_profile import FileExclusions
+from lib.guard_profile import FileExclusions, Profile
 
 EXCLUSIONS = None
 
@@ -131,7 +131,8 @@ if yaml is not None:
 
     _R4Loader.add_multi_constructor("!", _r4_any_tag)
 
-findings = 0
+violations = 0
+waived = 0
 
 
 
@@ -154,11 +155,18 @@ def _rid() -> str:
             pass
     return f"[{rid}] "
 
-def finding(msg: str) -> None:
-    msg = _rid() + msg
-    global findings
-    findings += 1
-    print(f"BEFUND   {msg}")
+def finding(path: str, msg: str) -> None:
+    global violations, waived
+    violations += 1
+    rid = _rid()
+    reason, expired = profile.decide(RULE, path)
+    for note in expired:
+        print(f"Hinweis  {rid}{msg} — {note}")
+    if reason:
+        waived += 1
+        print(f"Hinweis  {rid}bewusst ausgenommen: {msg} — Grund: {reason}")
+    else:
+        print(f"BEFUND   {rid}{msg}")
 
 
 def ok(msg: str) -> None:
@@ -272,7 +280,7 @@ def part_r1_phpcs4(project_path: str) -> None:
         return
     text = _strip_xml_comments(text)
     rel = relative(project_path, config_path)
-    before = findings
+    before = violations
 
     # a) exclude-pattern type="relative" — wirkt unter phpcs 4 nicht
     for m in re.finditer(r"""<exclude-pattern\b(?:"[^"]*"|'[^']*'|[^>])*>""", text, re.DOTALL):
@@ -281,6 +289,7 @@ def part_r1_phpcs4(project_path: str) -> None:
             continue
         line = text.count("\n", 0, m.start()) + 1
         finding(
+            rel,
             rf'{rel}:{line}: exclude-pattern type="relative" greift unter phpcs 4 '
             r"nicht, der Ausschluss ist wirkungslos — type weglassen und als Regex am "
             r"Verzeichnis verankern, z. B. <exclude-pattern>/config/reference\.php</exclude-pattern>"
@@ -298,6 +307,7 @@ def part_r1_phpcs4(project_path: str) -> None:
         name = name_m.group(1) if name_m else ""
         line = text.count("\n", 0, m.start()) + 1
         finding(
+            rel,
             rf'{rel}:{line}: property "{name}" übergibt ein Array als Komma-String '
             '— phpcs 4 bricht damit ab, Werte als <element key="…" value="…"/> angeben'
         )
@@ -305,12 +315,13 @@ def part_r1_phpcs4(project_path: str) -> None:
     # c) Verweis auf Slevomat-Sniffs, aber Paket nicht installiert
     if re.search(r"""ref="SlevomatCodingStandard""", text) and not slevomat_installed:
         finding(
+            rel,
             f"{rel}: verweist auf SlevomatCodingStandard-Sniffs, aber "
             "slevomat/coding-standard ist nicht installiert — phpcs 4 bricht mit "
             "„Referenced sniff … does not exist“ ab"
         )
 
-    if findings == before:
+    if violations == before:
         ok(f"phpcs {version}: Regelwerk {rel} passt zu phpcs 4")
 
 
@@ -338,7 +349,7 @@ def part_r2_env_dollar(project_path: str) -> None:
         ok("keine .env-Dateien: Regel R2 entfällt")
         return
 
-    before = findings
+    before = violations
     for path in paths:
         rel = relative(project_path, path)
         text = _read_text(path)
@@ -360,13 +371,14 @@ def part_r2_env_dollar(project_path: str) -> None:
             cleaned = value.replace("$$", "")
             if re.search(r"\$[A-Za-z_]", cleaned):
                 finding(
+                    rel,
                     f"{rel}:{lineno}: {key} enthält $ vor einem Namen — Docker Compose "
                     r"setzt dort eine Variable ein und kürzt den Wert still; $$ schreiben, "
                     "den Wert in einfache Anführungszeichen setzen oder ${NAME}, falls eine "
                     "Referenz gewollt ist"
                 )
 
-    if findings == before:
+    if violations == before:
         ok(".env-Dateien: kein ungeschütztes $")
 
 
@@ -409,7 +421,7 @@ def _dockerfile_tz(text: str):
 def part_r3_timezone(project_path: str) -> None:
     global RULE
     RULE = "R3"
-    before = findings
+    before = violations
 
     # Kandidaten: Wurzel-Dockerfile und alle Dockerfile* unter docker/
     candidates = []
@@ -442,9 +454,9 @@ def part_r3_timezone(project_path: str) -> None:
     for rel, text in php_dockerfiles:
         tz = _dockerfile_tz(text)
         if tz is None:
-            finding(f"{rel}: ENV TZ fehlt — ENV TZ=Europe/Berlin setzen (Hausstandard)")
+            finding(rel, f"{rel}: ENV TZ fehlt — ENV TZ=Europe/Berlin setzen (Hausstandard)")
         elif tz != "Europe/Berlin":
-            finding(f"{rel}: ENV TZ={tz} — Hausstandard ist Europe/Berlin")
+            finding(rel, f"{rel}: ENV TZ={tz} — Hausstandard ist Europe/Berlin")
 
     # date.timezone: Dockerfile-Texte, *.ini unter docker/ und php.ini im Wurzel
     search_paths = list(php_dockerfiles)
@@ -482,18 +494,20 @@ def part_r3_timezone(project_path: str) -> None:
                 resolved = value
             if resolved != "Europe/Berlin":
                 finding(
+                    rel,
                     f"{rel}:{lineno}: date.timezone = {value} — "
                     "Hausstandard ist Europe/Berlin"
                 )
 
     if not matched:
         finding(
+            ref_rel,
             f"{ref_rel}: PHP hat keine date.timezone und rechnet in UTC, "
             "unabhängig von ENV TZ — date.timezone = Europe/Berlin "
             "in eine php.ini (z. B. docker/php/conf.d/timezone.ini) eintragen"
         )
 
-    if findings == before:
+    if violations == before:
         ok("Zeitzone: Container und PHP in Europe/Berlin")
 
 
@@ -679,7 +693,7 @@ def part_r4_trusted_proxies(project_path: str) -> None:
         return
 
     rel = relative(project_path, framework_path)
-    before = findings
+    before = violations
 
     if yaml is not None:
         tp, trusted_headers = _read_framework_trusted_yaml(framework_path)
@@ -691,6 +705,7 @@ def part_r4_trusted_proxies(project_path: str) -> None:
     # 1) leerer Default in %env(default::…)%
     if tp is not None and "default::" in tp:
         finding(
+            rel,
             f"{rel}: trusted_proxies nutzt %env(default::…)% — liefert ohne Variable "
             "null und bricht mit „Invalid type for path framework.trusted_proxies“ "
             "ab; Parameter-Default mit string:-Prozessor verwenden: "
@@ -700,6 +715,7 @@ def part_r4_trusted_proxies(project_path: str) -> None:
     # 2) trusted_proxies fehlt, obwohl nginx real_ip_header setzt
     if realip and tp is None:
         finding(
+            rel,
             f"{rel}: trusted_proxies fehlt, obwohl nginx real_ip_header setzt — "
             "Symfony erkennt https nicht (http:// in Canonical und Sitemap); "
             "'%env(TRUSTED_PROXIES)%' mit TRUSTED_PROXIES=REMOTE_ADDR"
@@ -717,6 +733,7 @@ def part_r4_trusted_proxies(project_path: str) -> None:
             and "REMOTE_ADDR" not in effective
         ):
             finding(
+                rel,
                 f"{rel}: trusted_proxies = {effective} greift hinter nginx mit "
                 "real_ip_header nie — REMOTE_ADDR verwenden"
             )
@@ -726,6 +743,7 @@ def part_r4_trusted_proxies(project_path: str) -> None:
         low = [str(h).lower() for h in trusted_headers]
         if "x-forwarded-host" in low or "x-forwarded-prefix" in low:
             finding(
+                rel,
                 f"{rel}: trusted_headers enthält x-forwarded-host — Einfallstor für "
                 "Host-Header-Injection (vergiftete Reset-Links, Cache-Poisoning); "
                 "nur x-forwarded-for, -proto, -port"
@@ -739,7 +757,7 @@ def part_r4_trusted_proxies(project_path: str) -> None:
             "es weglassen können"
         )
 
-    if findings == before:
+    if violations == before:
         if tp is None:
             ok("trusted_proxies nicht gesetzt, kein nginx real_ip_header — R4 passt")
         else:
@@ -881,7 +899,7 @@ def part_r5_deploy_needs(project_path: str) -> None:
                     "ein roter Lauf hält den Deploy nicht auf"
                 )
 
-    before = findings
+    before = violations
     for name in deploy_jobs:
         needs = jobs[name].get("needs")
         if not isinstance(needs, list):
@@ -898,12 +916,13 @@ def part_r5_deploy_needs(project_path: str) -> None:
         vorschlag = needs_names + check_jobs
         checks = ", ".join(check_jobs)
         finding(
+            rel,
             f"{rel}: Job \"{name}\" hat needs {_fmt_names(needs_names)} ohne "
             f"Prüf-Job — er deployt parallel zu {checks} und wartet nicht auf deren "
             f"Ergebnis; needs um die Prüf-Jobs ergänzen: {_fmt_names(vorschlag)}"
         )
 
-    if findings == before:
+    if violations == before:
         ok(f"{rel}: Deploy wartet auf die Prüf-Jobs")
 
 
@@ -997,6 +1016,7 @@ def _require_php_excludes(composer, container_version: str) -> None:
     container_tuple = tuple(int(x) for x in container_version.split("."))
     if constraint_tuple > container_tuple:
         finding(
+            "composer.json",
             f"composer.json require.php = {constraint.strip()} passt nicht zur "
             f"PHP-Version {container_version} im Dockerfile — Composer löst dann "
             "Pakete für die falsche Version auf"
@@ -1006,13 +1026,14 @@ def _require_php_excludes(composer, container_version: str) -> None:
 def part_r6_composer_platform(project_path: str) -> None:
     global RULE
     RULE = "R6"
-    before = findings
+    before = violations
 
     # 1) composer.lock vorhanden und versioniert? Kein Git-Repo: Teil überspringen.
     lock_path = os.path.join(project_path, "composer.lock")
     has_lock = os.path.isfile(lock_path)
     if has_lock and _is_git_repo(project_path) and not _composer_lock_tracked(project_path):
         finding(
+            "composer.lock",
             "composer.lock ist nicht versioniert; Anwendungen brauchen sie für "
             "reproduzierbare Installationen"
         )
@@ -1023,6 +1044,7 @@ def part_r6_composer_platform(project_path: str) -> None:
         require = composer.get("require") if isinstance(composer, dict) else None
         if isinstance(require, dict) and require:
             finding(
+                "composer.lock",
                 "composer.lock fehlt; Anwendungen brauchen sie für "
                 "reproduzierbare Installationen"
             )
@@ -1042,6 +1064,7 @@ def part_r6_composer_platform(project_path: str) -> None:
             plat_mm = re.match(r"(\d+\.\d+)", plat)
             if plat_mm and plat_mm.group(1) != container_version:
                 finding(
+                    "composer.json",
                     f"composer.json config.platform.php = {plat_mm.group(1)} passt "
                     f"nicht zur PHP-Version {container_version} im Dockerfile — "
                     "Composer löst dann Pakete für die falsche Version auf"
@@ -1049,7 +1072,7 @@ def part_r6_composer_platform(project_path: str) -> None:
         else:
             _require_php_excludes(composer, container_version)
 
-    if findings == before:
+    if violations == before:
         ok("Composer-Plattform und PHP-Version des Containers stimmen überein")
 
 
@@ -1122,7 +1145,7 @@ def part_r7_messenger(project_path: str) -> None:
         return
 
     rel = relative(project_path, messenger_path)
-    before = findings
+    before = violations
 
     if yaml is None:
         hint("PyYAML fehlt — Regel R7 nicht gemessen")
@@ -1170,6 +1193,7 @@ def part_r7_messenger(project_path: str) -> None:
         )
         if has_async and not failure_transport:
             finding(
+                rel,
                 f"{rel}: messenger ohne failure_transport — endgültig gescheiterte "
                 "Nachrichten verschwinden still"
             )
@@ -1194,7 +1218,7 @@ def part_r7_messenger(project_path: str) -> None:
                     "bewusst festlegen"
                 )
 
-    if findings == before and not had_hint:
+    if violations == before and not had_hint:
         ok("messenger: failure_transport, retry und Worker-Limits in Ordnung")
 
 
@@ -1266,7 +1290,7 @@ def _command_uses_lock(text: str) -> bool:
 def part_r8_cron_overlap(project_path: str) -> None:
     global RULE
     RULE = "R8"
-    before = findings
+    before = violations
 
     # Crontab-Dateien: `crontab` im Wurzelverzeichnis sowie jede Datei unter
     # docker/ mit „cron“ im Namen oder mit Zeilen im Crontab-Format.
@@ -1328,7 +1352,7 @@ def part_r8_cron_overlap(project_path: str) -> None:
                 )
                 had_hint = True
 
-    if findings == before and not had_hint:
+    if violations == before and not had_hint:
         ok("Crontab-Befehle laufen mit Sperre gegen Überlappung")
 
 
@@ -1373,7 +1397,7 @@ def _unquote(value: str) -> str:
 def part_r9_db_root(project_path: str) -> None:
     global RULE
     RULE = "R9"
-    before = findings
+    before = violations
     had_target = False
 
     # .env-Dateien: root in Produktionsdateien ist ein Befund, in der lokalen
@@ -1407,6 +1431,7 @@ def part_r9_db_root(project_path: str) -> None:
                 continue
             if in_prod:
                 finding(
+                    rel,
                     f"{rel}:{lineno}: DATABASE_URL verbindet als root — die "
                     "Anwendung braucht keine Admin-Rechte; eigenen Benutzer mit "
                     "Rechten nur auf die App-Datenbank"
@@ -1437,6 +1462,7 @@ def part_r9_db_root(project_path: str) -> None:
             if user != "root":
                 continue
             finding(
+                rel,
                 f"{rel}:{lineno}: DATABASE_URL verbindet als root — die "
                 "Anwendung braucht keine Admin-Rechte; eigenen Benutzer mit "
                 "Rechten nur auf die App-Datenbank"
@@ -1446,7 +1472,7 @@ def part_r9_db_root(project_path: str) -> None:
         ok("keine Produktions-DATABASE_URL — Regel R9 entfällt")
         return
 
-    if findings == before:
+    if violations == before:
         ok("DATABASE_URL verbindet nicht als root")
 
 
@@ -1539,7 +1565,7 @@ def _r10_source_persistent(source, project_path: str) -> bool:
 def part_r10_compose(project_path: str) -> None:
     global RULE
     RULE = "R10"
-    before = findings
+    before = violations
 
     # Nur die Basis-Compose-Dateien im Wurzelverzeichnis — kein override, kein
     # prod (siehe R9).
@@ -1623,14 +1649,14 @@ def part_r10_compose(project_path: str) -> None:
                 f"— bei neuem Container weg; eigenes Volume{suffix}"
             )
 
-    if findings == before and not had_hint:
+    if violations == before and not had_hint:
         ok("docker-compose: healthcheck und Volumes in Ordnung")
 
 
 # --- Hauptprogramm -----------------------------------------------------
 
 def main() -> int:
-    global EXCLUSIONS
+    global EXCLUSIONS, profile, violations, waived
     if len(sys.argv) > 2:
         print("Verwendung: check-house-rules [projektverzeichnis]", file=sys.stderr)
         return 2
@@ -1645,6 +1671,9 @@ def main() -> int:
         print("kein composer.json — nicht messbar.")
         return 77
 
+    profile = Profile(project_path, CHECK_ID)
+    violations = profile.initial()
+    waived = 0
     part_r1_phpcs4(project_path)
     part_r2_env_dollar(project_path)
     part_r3_timezone(project_path)
@@ -1658,6 +1687,7 @@ def main() -> int:
     EXCLUSIONS.announce()
 
     print()
+    findings = violations - waived
     if findings:
         print(f"{findings} Befund(e).")
         return 1

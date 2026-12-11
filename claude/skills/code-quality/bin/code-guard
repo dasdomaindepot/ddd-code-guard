@@ -889,6 +889,9 @@ for def in "${CHECK_DEFS[@]}"; do
         status="TIMEOUT"; note="nach ${this_timeout}s abgebrochen"
     elif [ $code -eq 0 ]; then
         status="PASS"; note=""
+        if [ "$id" = "house-rules" ]; then
+            note="$(sed -nE 's/^Hinweis  (\[house-rules\/[^]]+\] bewusst ausgenommen: .*)$/\1/p' "$log_file" | paste -sd ' ' -)"
+        fi
         # PHPUnit laeuft ohne Coverage-Treiber anstandslos durch und meldet Exit 0 --
         # gemessen hat es dabei nichts. Als PASS gezaehlt waere das ein Gate, das
         # gar nicht rot werden kann. Deshalb gilt es als nicht vorhanden.
