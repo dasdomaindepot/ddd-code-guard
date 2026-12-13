@@ -3,6 +3,7 @@
 import contextlib
 import importlib.machinery
 import io
+import json
 import subprocess
 import sys
 import tempfile
@@ -191,11 +192,29 @@ elif CHECK == "house-rules":
         finding = "BEFUND   [house-rules/R3] docker/php/timezone.ini:1: date.timezone = UTC"
         waived = "Hinweis  [house-rules/R3] bewusst ausgenommen: docker/php/timezone.ini:1:"
         reason = "Grund: " + entry["grund"]
+        guard = [str(BIN / "code-guard"), "--project", str(root), "--only", "house-rules", "--no-color"]
+        report_path = root / "docs/.guard/results.json"
+
+        def guard_result(exit_code, status):
+            result = subprocess.run(guard, capture_output=True, text=True)
+            assert result.returncode == exit_code, result
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+            house_rules = next(check for check in report["checks"] if check["id"] == "house-rules")
+            assert house_rules["status"] == status, house_rules
+            return result.stdout, house_rules["note"]
+
         check(1, finding, absent=("bewusst ausgenommen",))
         profile(root, [entry])
         check(0, waived, reason, absent=("BEFUND", "Container und PHP in Europe/Berlin"))
+        output, note = guard_result(0, "PASS")
+        for text in (output, note):
+            assert "[house-rules/R3] bewusst ausgenommen:" in text and reason in text, text
         profile(root, [{**entry, "ablaufdatum": "2000-01-01"}])
         check(1, finding, "Ausnahme abgelaufen seit 2000-01-01", absent=("bewusst ausgenommen",))
+        _, note = guard_result(1, "FAIL")
+        log = (report_path.parent / "logs/house-rules.log").read_text(encoding="utf-8")
+        assert finding in log and "Ausnahme abgelaufen seit 2000-01-01" in log, log
+        assert "bewusst ausgenommen" not in note, note
         profile(root, [{**entry, "ablaufdatum": "ungültig"}])
         check(1, finding, "Ausnahme mit ungültigem Ablaufdatum", absent=("bewusst ausgenommen",))
         for invalid in ({"regel": entry["regel"]}, {**entry, "grund": " "}):
