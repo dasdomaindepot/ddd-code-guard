@@ -1,6 +1,7 @@
 {
   "name": "ddd-code-guard",
   "gitlab": null,
+  "github": "dasdomaindepot/ddd-code-guard",
   "vikunja_projekt": 138,
   "push_branch": "develop",
   "stage": null,
@@ -12,7 +13,7 @@
     "e2e_stage": null
   },
   "seed": null,
-  "testkonten": null,
+  "testkonten": [],
   "e2e": null,
   "braucht": [],
   "bietet": []
