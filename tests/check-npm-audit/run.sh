@@ -107,4 +107,45 @@ run_guard 1
 test ! -s "$AUDIT_CALLS"
 jq -e '.verdict == "INCOMPLETE" and .counts.MISSING == 1' "$REPORT" >/dev/null
 
-echo 'OK: npm audit prüft Root und Unterordner, bewertet Schweregrade und schützt Audit-Fehlerausgaben'
+cat > "$TMP/bin/find" <<'STUB'
+#!/usr/bin/env bash
+if [[ "$1" == . && " $* " == *" -name package-lock.json "* ]]; then
+    if [ -f ./frontend/package-lock.json ]; then
+        printf '%s\0' ./frontend/package-lock.json
+    fi
+    echo 'fixture-secret-find' >&2
+    exit 1
+fi
+exec "$REAL_FIND" "$@"
+STUB
+REAL_FIND="$(command -v find)"
+export REAL_FIND
+chmod +x "$TMP/bin/find"
+
+assert_search_failure() {
+    run_guard 1
+    jq -e '.verdict == "FAIL" and .counts.MISSING == 0 and
+        (.checks[] | .id == "npm-audit" and .status == "FAIL" and
+            (.note | contains("FAIL Lockfile-Suche")))' "$REPORT" >/dev/null || {
+        cat "$TMP/output" >&2
+        exit 1
+    }
+}
+
+assert_search_failure
+test ! -s "$AUDIT_CALLS"
+
+put_lock frontend low
+assert_search_failure
+grep -qxF './frontend' "$AUDIT_CALLS"
+if grep -RFq 'fixture-secret-find' "$TMP/output" "$PROJECT/docs/.guard"; then
+    echo "Rohe find-Ausgabe ist im Bericht gelandet" >&2
+    exit 1
+fi
+
+rm "$TMP/bin/find"
+run_guard 0
+grep -qxF './frontend' "$AUDIT_CALLS"
+jq -e '.verdict == "PASS" and (.checks[] | .id == "npm-audit" and .status == "PASS")' "$REPORT" >/dev/null
+
+echo 'OK: npm audit prüft Lockfiles, Suchfehler und Audit-Ausgaben'

@@ -151,12 +151,19 @@ HAS_COMPOSER=0; [ -f composer.json ] && HAS_COMPOSER=1
 HAS_NPM=0;      [ -f package.json ] && HAS_NPM=1
 
 NPM_LOCKFILES=()
-NPM_LOCKFILE_SEARCH_FAILED=0
-mapfile -d '' -t NPM_LOCKFILES < <(
+NPM_LOCKFILE_SEARCH_FAILED=1
+# Ein leerer Eintrag bestätigt den Erfolg der gesamten Pipeline.
+while IFS= read -r -d '' lockfile; do
+    if [ -z "$lockfile" ]; then
+        NPM_LOCKFILE_SEARCH_FAILED=0
+        break
+    fi
+    NPM_LOCKFILES+=("$lockfile")
+done < <(
     find . \( -name .git -o -name node_modules \) -prune -o \
-        -name package-lock.json -type f -print0 2>/dev/null | sort -z
+        -name package-lock.json -type f -print0 2>/dev/null | sort -z &&
+        printf '\0'
 )
-wait "$!" || NPM_LOCKFILE_SEARCH_FAILED=1
 
 if [ $HAS_MAKEFILE -eq 0 ] && [ $HAS_COMPOSER -eq 0 ] && [ $HAS_NPM -eq 0 ] \
     && [ "${#NPM_LOCKFILES[@]}" -eq 0 ] && [ "$NPM_LOCKFILE_SEARCH_FAILED" -eq 0 ]; then
