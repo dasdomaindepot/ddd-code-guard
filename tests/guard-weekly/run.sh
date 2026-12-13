@@ -28,6 +28,8 @@ fixture_server_setup "$WORK"
 export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.org
 export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.org
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export NO_PROXY=127.0.0.1 no_proxy=127.0.0.1
+unset VIKUNJA_BASE_URL VIKUNJA_API_TOKEN GUARD_WEEKLY_FAILED_LOG_DIR
 
 fail=0
 RC=0
@@ -63,7 +65,7 @@ if [ "$security" -eq 1 ]; then
     exit "${STUB_SECURITY_EXIT:-0}"
 fi
 mkdir -p "$project/docs/.guard/logs"
-printf 'Zeile 1\nPHPStan: 3 Fehler <b>kaputt</b>\n' > "$project/docs/.guard/logs/phpstan.log"
+printf 'PHPStan: 3 Fehler <b>kaputt</b>\nWert aus der Umgebung: %s\n' "${STUB_LOG_VALUE:-}" > "$project/docs/.guard/logs/phpstan.log"
 cat > "$project/docs/.guard/results.json" <<'JSON'
 {"verdict":"FAIL","checks":[
  {"id":"phpstan","label":"Statische Analyse","status":"PHPSTAN_STATUS","command":"make phpstan","log":"docs/.guard/logs/phpstan.log","note":""},
@@ -71,6 +73,12 @@ cat > "$project/docs/.guard/results.json" <<'JSON'
 ]}
 JSON
 sed -i "s/PHPSTAN_STATUS/${STUB_PHPSTAN:-FAIL}/" "$project/docs/.guard/results.json"
+if [ -n "${STUB_NOTE:-}" ]; then
+    jq --arg note "$STUB_NOTE" --arg command "analyse $STUB_COMMAND_VALUE" \
+        '.checks[0] |= (.note = $note | .command = $command)' "$project/docs/.guard/results.json" \
+        > "$project/docs/.guard/results.tmp"
+    mv "$project/docs/.guard/results.tmp" "$project/docs/.guard/results.json"
+fi
 if [ -n "${STUB_SIDE_EFFECT:-}" ]; then
     echo "regeneriert" >> "$project/file.txt"
     exit 3
@@ -185,7 +193,7 @@ new_repo() {
         cd "$d/clone"
         git checkout -q -b main 2>/dev/null || true
         echo "a" > file.txt
-        printf 'docs/.guard/\n' > .gitignore
+        printf 'docs/.guard/\n/dateien/\n' > .gitignore
         git add . && git commit -q -m init && git push -q origin main
     ) >/dev/null 2>&1
     echo "$d/clone"
@@ -259,7 +267,7 @@ expect "Exit 0" '[ "$RC" -eq 0 ]'
 expect "1 angelegt" 'grep -q "1 Tasks angelegt, 0 kommentiert" <<<"$OUT"'
 expect "Titel ohne Status" 'grep -q "\"title\": \"\[Guard\] clone: Statische Analyse (phpstan)\"" "$WORK/vikunja.log"'
 expect "PASS-Check kein Task" '! grep -q "Code-Stil" "$WORK/vikunja.log"'
-expect "Log-Inhalt escaped" 'grep -q "&lt;b&gt;kaputt" "$WORK/vikunja.log"'
+expect "bisheriger Log-Pfad ohne Archivvorgabe" 'grep -qF "$R/docs/.guard/logs/phpstan.log" "$WORK/vikunja.log"'
 expect "an Projekt 81" 'grep -q "^PUT /projects/81/tasks" "$WORK/vikunja.log"'
 expect "Worktree sauber" 'clean "$R"'
 run_weekly "$R" --vikunja-project 81
@@ -275,6 +283,47 @@ expect "done gesetzt, Datensatz vollstaendig" 'grep -q "^POST /tasks/100 .*\"don
 STUB_PHPSTAN=FAIL run_weekly "$R" --vikunja-project 81
 expect "danach neuer Task" 'grep -q "1 Tasks angelegt, 0 kommentiert, 0 geschlossen" <<<"$OUT"'
 unset VIKUNJA_BASE_URL VIKUNJA_API_TOKEN
+
+echo "f1) Todo-Modus: kopiertes Log, lokales Archiv und bereinigter Inhalt"
+R="$(new_repo)"
+RUN_ID=20300102-030405-123
+ARCHIVE="$WORK/Archiv & Logs/$RUN_ID"
+COPY="dateien/guard-$RUN_ID-phpstan.log"
+mkdir -p "$ARCHIVE" "$R/dateien"
+printf 'Bereinigtes Check-Log\n' > "$ARCHIVE/phpstan.log"
+cp "$ARCHIVE/phpstan.log" "$R/$COPY"
+touch "$R/dateien/guard-20300101-030405-123-phpstan.log"
+touch "$R/dateien/guard-$RUN_ID-phpcs.log"
+touch "$WORK/vikunja.reset"
+: > "$WORK/vikunja.log"
+export VIKUNJA_BASE_URL="$VIKUNJA_URL" VIKUNJA_API_TOKEN=testtoken
+export STUB_LOG_VALUE='probe-raw-482' STUB_NOTE='probe-note-583' STUB_COMMAND_VALUE='probe-arg-684'
+GUARD_WEEKLY_FAILED_LOG_DIR="$ARCHIVE/" run_weekly "$R" --vikunja-project 81
+expect "Kopie: Task angelegt" '[ "$RC" -eq 0 ] && grep -q "^PUT /projects/81/tasks" "$WORK/vikunja.log"'
+expect "Kopie: bestätigter relativer Pfad" 'grep -qF "<code>$COPY</code>" "$WORK/vikunja.log"'
+expect "Kopie: kein lokaler Archivpfad im Task" '! grep -qF "$RUN_ID/phpstan.log" "$WORK/vikunja.log"'
+expect "Kopie: keine Rohwerte in Task oder Ausgabe" '! grep -Eq "probe-(raw|note|arg)-" "$WORK/vikunja.log" && ! grep -Eq "probe-(raw|note|arg)-" <<<"$OUT"'
+
+rm "$R/$COPY"
+mkdir "$R/$COPY"
+rm "$ARCHIVE/phpstan.log"
+rmdir "$ARCHIVE"
+touch "$WORK/vikunja.reset"
+: > "$WORK/vikunja.log"
+GUARD_WEEKLY_FAILED_LOG_DIR="$ARCHIVE" run_weekly "$R" --vikunja-project 81
+expect "Archiv: Task angelegt" '[ "$RC" -eq 0 ] && grep -q "^PUT /projects/81/tasks" "$WORK/vikunja.log"'
+expect "Archiv: passender Pfad HTML-bereinigt" 'grep -qF "Archiv &amp; Logs/$RUN_ID/phpstan.log</code>" "$WORK/vikunja.log"'
+expect "Archiv: keine älteren oder fremden Kopien" '! grep -qF "dateien/" "$WORK/vikunja.log"'
+expect "Archiv: keine Rohwerte im Task" '! grep -Eq "probe-(raw|note|arg)-" "$WORK/vikunja.log"'
+
+GUARD_WEEKLY_FAILED_LOG_DIR="$ARCHIVE" run_weekly "$R" --vikunja-project 81
+expect "Dublettenkommentar ohne Log-Zusammenfassung" 'grep -q "^PUT /tasks/100/comments" "$WORK/vikunja.log" && ! grep -Eq "probe-(raw|note|arg)-" "$WORK/vikunja.log"'
+touch "$WORK/vikunja.reset"
+: > "$WORK/vikunja.log"
+STUB_PHPSTAN=WARN GUARD_WEEKLY_FAILED_LOG_DIR="$ARCHIVE" run_weekly "$R" --vikunja-project 81
+expect "WARN bleibt beim bisherigen Log-Pfad" 'grep -qF "$R/docs/.guard/logs/phpstan.log" "$WORK/vikunja.log" && ! grep -qF "$RUN_ID/phpstan.log" "$WORK/vikunja.log"'
+expect "Arbeitsbaum nach Kopie und Rückfall sauber" 'clean "$R"'
+unset VIKUNJA_BASE_URL VIKUNJA_API_TOKEN STUB_LOG_VALUE STUB_NOTE STUB_COMMAND_VALUE
 
 echo "f2) alter Titel mit Status wird über die Check-ID erkannt"
 R="$(new_repo)"
@@ -331,7 +380,7 @@ touch "$WORK/vikunja.reset"
 FP_OFF="sha256:0000000000000000000000000000000000000000000000000000000000000001"
 FP_DIS="sha256:0000000000000000000000000000000000000000000000000000000000000002"
 printf '%s\n%s\n' \
-    "{\"fingerabdruck\":\"$FP_OFF\",\"status\":\"offen\",\"severity\":\"HIGH\",\"datei\":\"app.py\",\"zeile\":9,\"beschreibung\":\"Offener Fund\"}" \
+    "{\"fingerabdruck\":\"$FP_OFF\",\"status\":\"offen\",\"severity\":\"HIGH\",\"datei\":\"app.py\",\"zeile\":9,\"beschreibung\":\"probe-finding-785\"}" \
     "{\"fingerabdruck\":\"$FP_DIS\",\"status\":\"verworfen\",\"datei\":\"lib.py\",\"zeile\":3,\"beschreibung\":\"Verworfener Fund\"}" \
     > "$WORK/sec.jsonl"
 export VIKUNJA_BASE_URL="$VIKUNJA_URL" VIKUNJA_API_TOKEN=testtoken
@@ -340,6 +389,7 @@ STUB_FINDINGS_FILE="$WORK/sec.jsonl" STUB_LOG="$WORK/guard-stub.log" \
 expect "Exit 0" '[ "$RC" -eq 0 ]'
 expect "1 Task angelegt" 'grep -q "1 Tasks angelegt, 0 kommentiert, 0 geschlossen" <<<"$OUT"'
 expect "Task trägt Fingerabdruck" 'grep -qF "\"title\": \"[Guard] clone: Sicherheitsfund ($FP_OFF)\"" "$WORK/vikunja.log"'
+expect "Sicherheitsfund ohne Rohtext" '! grep -qF "probe-finding-785" "$WORK/vikunja.log"'
 expect "verworfener Fund kein Task" '! grep -q "$FP_DIS" "$WORK/vikunja.log"'
 expect "Agent übergeben, nie --deep" 'grep -q -- "--agent opencode" "$WORK/guard-stub.log" && ! grep -q -- "--deep" "$WORK/guard-stub.log"'
 expect "Sicherheitsreport als offen committed" 'git -C "$R" show develop:docs/security/audit-report.md | grep -q "guard_status: open"'
