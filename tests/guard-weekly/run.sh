@@ -29,7 +29,7 @@ export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.org
 export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.org
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export NO_PROXY=127.0.0.1 no_proxy=127.0.0.1
-unset VIKUNJA_BASE_URL VIKUNJA_API_TOKEN GUARD_WEEKLY_FAILED_LOG_DIR
+unset VIKUNJA_BASE_URL VIKUNJA_API_TOKEN GUARD_WEEKLY_FAILED_LOG_DIR GUARD_WEEKLY_COPIED_LOGS
 
 fail=0
 RC=0
@@ -298,14 +298,15 @@ touch "$WORK/vikunja.reset"
 : > "$WORK/vikunja.log"
 export VIKUNJA_BASE_URL="$VIKUNJA_URL" VIKUNJA_API_TOKEN=testtoken
 export STUB_LOG_VALUE='probe-raw-482' STUB_NOTE='probe-note-583' STUB_COMMAND_VALUE='probe-arg-684'
-GUARD_WEEKLY_FAILED_LOG_DIR="$ARCHIVE/" run_weekly "$R" --vikunja-project 81
+GUARD_WEEKLY_FAILED_LOG_DIR="$ARCHIVE/" \
+    GUARD_WEEKLY_COPIED_LOGS="$(jq -nc --arg path "$COPY" '{phpstan: $path}')" \
+    run_weekly "$R" --vikunja-project 81
 expect "Kopie: Task angelegt" '[ "$RC" -eq 0 ] && grep -q "^PUT /projects/81/tasks" "$WORK/vikunja.log"'
 expect "Kopie: bestätigter relativer Pfad" 'grep -qF "<code>$COPY</code>" "$WORK/vikunja.log"'
 expect "Kopie: kein lokaler Archivpfad im Task" '! grep -qF "$RUN_ID/phpstan.log" "$WORK/vikunja.log"'
 expect "Kopie: keine Rohwerte in Task oder Ausgabe" '! grep -Eq "probe-(raw|note|arg)-" "$WORK/vikunja.log" && ! grep -Eq "probe-(raw|note|arg)-" <<<"$OUT"'
 
 rm "$R/$COPY"
-mkdir "$R/$COPY"
 rm "$ARCHIVE/phpstan.log"
 rmdir "$ARCHIVE"
 touch "$WORK/vikunja.reset"
@@ -318,6 +319,21 @@ expect "Archiv: keine Rohwerte im Task" '! grep -Eq "probe-(raw|note|arg)-" "$WO
 
 GUARD_WEEKLY_FAILED_LOG_DIR="$ARCHIVE" run_weekly "$R" --vikunja-project 81
 expect "Dublettenkommentar ohne Log-Zusammenfassung" 'grep -q "^PUT /tasks/100/comments" "$WORK/vikunja.log" && ! grep -Eq "probe-(raw|note|arg)-" "$WORK/vikunja.log"'
+
+touch "$WORK/vikunja.reset"
+: > "$WORK/vikunja.log"
+GUARD_WEEKLY_COPIED_LOGS="$(jq -nc --arg path "$COPY" '{phpstan: $path}')" \
+    run_weekly "$R" --vikunja-project 81
+expect "Bestätigte Kopie funktioniert ohne lokales Archiv und ohne lokale Kopie" 'grep -qF "<code>$COPY</code>" "$WORK/vikunja.log"'
+
+touch "$WORK/vikunja.reset"
+: > "$WORK/vikunja.log"
+printf 'Datei ohne Kopiebestätigung\n' > "$R/$COPY"
+GUARD_WEEKLY_FAILED_LOG_DIR="$ARCHIVE/" \
+    GUARD_WEEKLY_COPIED_LOGS='{"phpcs":"dateien/guard-beispiel-phpcs.log","phpstan":"dateien/guard-../fremd-phpstan.log"}' \
+    run_weekly "$R" --vikunja-project 81
+expect "Nur der bestätigte Pfad für den passenden Check zählt" '! grep -qF "dateien/" "$WORK/vikunja.log" && grep -qF "$RUN_ID/phpstan.log</code>" "$WORK/vikunja.log"'
+
 touch "$WORK/vikunja.reset"
 : > "$WORK/vikunja.log"
 STUB_PHPSTAN=WARN GUARD_WEEKLY_FAILED_LOG_DIR="$ARCHIVE" run_weekly "$R" --vikunja-project 81

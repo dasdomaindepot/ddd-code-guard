@@ -126,6 +126,11 @@ Verwendung: guard-weekly --project DIR [OPTIONEN]
   --boot-timeout N  Sekunden auf den Docker-Stack warten (Vorgabe: 180)
   --agent-timeout N Sekunden fuer den Agentenlauf (Vorgabe: 1800)
   -h, --help        diese Hilfe
+
+Umgebung im Todo-Modus:
+  GUARD_WEEKLY_COPIED_LOGS        JSON-Objekt mit bestätigten Kopie-Pfaden je Check-ID
+                                 Beispiel {"phpstan":"dateien/guard-20300102-030405-123-phpstan.log"}
+  GUARD_WEEKLY_FAILED_LOG_DIR    lokales Archivverzeichnis des Laufs für rote Check-Logs
 USAGE
 }
 
@@ -888,25 +893,32 @@ comment_task() {
 }
 
 todo_log_path() {
-    local log_file="$1" status="$2" host="$3"
+    local id="$1" log_file="$2" status="$3" host="$4"
     local archive="${GUARD_WEEKLY_FAILED_LOG_DIR:-}"
-    local name="${log_file##*/}" run copy
+    local name="${log_file##*/}" copy run
     [ -n "$log_file" ] || return 0
 
-    archive="${archive%/}"
-    run="${archive##*/}"
-    if [[ "$status" =~ ^(FAIL|TIMEOUT)$ && "$run" =~ ^[a-zA-Z0-9_-]+$ \
+    if [[ "$status" =~ ^(FAIL|TIMEOUT)$ \
         && "$log_file" == "docs/.guard/logs/$name" && "$name" =~ ^[a-zA-Z0-9_-]+\.log$ ]]; then
-        copy="dateien/guard-$run-$name"
-        if [ -f "$copy" ]; then
-            printf '%s\n' "$copy"
-        else
-            # Der Aufrufer kann das lokale Archiv erst nach diesem Lauf befüllen.
-            printf '%s\n' "$host:$archive/$name"
+        # Der Aufrufer meldet nur erfolgreiche Kopien, auch auf anderen Rechnern.
+        if [ -n "${GUARD_WEEKLY_COPIED_LOGS:-}" ]; then
+            copy="$(jq -er --arg id "$id" 'objects | .[$id] | strings' \
+                2>/dev/null <<<"$GUARD_WEEKLY_COPIED_LOGS")" || copy=""
+            if [[ "$copy" == dateien/guard-*-"$name" ]]; then
+                run="${copy#dateien/guard-}"
+                run="${run%"-$name"}"
+                if [[ "$run" =~ ^[a-zA-Z0-9_-]+$ ]]; then
+                    printf '%s\n' "$copy"
+                    return
+                fi
+            fi
         fi
-    else
-        printf '%s\n' "$host:$PROJECT_DIR/$log_file"
+        if [ -n "$archive" ]; then
+            printf '%s\n' "$host:${archive%/}/$name"
+            return
+        fi
     fi
+    printf '%s\n' "$host:$PROJECT_DIR/$log_file"
 }
 
 create_todos() {
@@ -981,7 +993,7 @@ create_todos() {
             continue
         fi
 
-        log_path="$(todo_log_path "$logf" "$status" "$host")"
+        log_path="$(todo_log_path "$id" "$logf" "$status" "$host")"
         desc="<p><strong>Projekt:</strong> $(html_escape "$PROJECT_NAME")<br>"
         desc+="<strong>Lauf:</strong> $(html_escape "$today") auf $(html_escape "$host")<br>"
         desc+="<strong>Branch/Commit:</strong> $(html_escape "$branch") @ <code>$(html_escape "$commit")</code><br>"
