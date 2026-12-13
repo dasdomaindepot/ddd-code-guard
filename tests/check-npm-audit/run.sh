@@ -92,6 +92,15 @@ run_guard 0
 jq -e '.verdict == "PASS" and .counts.PASS == 1 and .counts.WARN == 0 and
     (.checks[] | .note | contains("PASS ./frontend: 1 low, 0 moderate"))' "$REPORT" >/dev/null
 
+: > "$AUDIT_CALLS"
+ln -s "$BASH" "$TMP/bin/bash"
+code=0
+(cd "$PROJECT" && PATH="$TMP/bin" "${GUARD%/*}/check-npm-audit" \
+    0 "$TMP/bin/npm" -- ./frontend/package-lock.json) > "$TMP/output" 2>&1 || code=$?
+test "$code" -eq 77
+grep -qxF 'MISSING npm-Audit: jq nicht im PATH.' "$TMP/output"
+test ! -s "$AUDIT_CALLS"
+
 touch "$PROJECT/Makefile"
 rm "$PROJECT/package-lock.json" "$PROJECT/frontend/package-lock.json" "$PROJECT/tools/worker jobs/runner/package-lock.json"
 run_guard 1

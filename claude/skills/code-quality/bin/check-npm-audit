@@ -2,6 +2,11 @@
 # Prüft die vom Guard gefundenen Lockfiles mit dem vorhandenen npm.
 set -uo pipefail
 
+if ! command -v jq >/dev/null 2>&1; then
+    echo "MISSING npm-Audit: jq nicht im PATH."
+    exit 77
+fi
+
 failed="$1"
 shift
 npm_command=()
