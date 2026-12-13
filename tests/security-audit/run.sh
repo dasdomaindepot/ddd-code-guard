@@ -34,7 +34,15 @@ case "$stage" in
     printf '%s\n' 'Ergebnis vorhanden' > "$output"
     ;;
   historie|plan) printf '%s\n' 'Ergebnis vorhanden' > "$output" ;;
-  suche|dubletten) printf '[]\n' > "$output" ;;
+  suche) printf '[]\n' > "$output" ;;
+  dubletten)
+    if [[ "${STUB_BAD_JSON:-}" == wiederholt ]] ||
+       [[ "${STUB_BAD_JSON:-}" == einmal && "$prompt" != *"Korrigiere ausschließlich die JSON-Syntax"* ]]; then
+      printf '%s\n' '[{"beschreibung":"Zitat "synthetischer-geheimwert""}]' > "$output"
+    else
+      printf '[]\n' > "$output"
+    fi
+    ;;
   gegenpruefung) printf '[{"fingerabdruck":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","status":"offen","datei":"app.py","zeile":1,"severity":"HIGH","beschreibung":"Vertrauliches Detail","angreifer":"Nutzer","grenze":"Zugriff","wirkung":"Offenlegung"}]\n' > "$output" ;;
 esac
 if [ -n "${STUB_FINDINGS:-}" ] && [ "$stage" = gegenpruefung ]; then printf '%s\n' "$STUB_FINDINGS" > "$output"; fi
@@ -82,7 +90,7 @@ PY
 
 run_audit() {
   set +e
-  GUARD_SECURITY_AGENT_STUB="$WORK/agent" STUB_MISSING="${STUB_MISSING:-}" STUB_INVALID="${STUB_INVALID:-}" STUB_MUTATE="${STUB_MUTATE:-}" STUB_FINDINGS="${STUB_FINDINGS:-}" STUB_FAIL="${STUB_FAIL:-}" \
+  GUARD_SECURITY_AGENT_STUB="$WORK/agent" STUB_MISSING="${STUB_MISSING:-}" STUB_INVALID="${STUB_INVALID:-}" STUB_MUTATE="${STUB_MUTATE:-}" STUB_FINDINGS="${STUB_FINDINGS:-}" STUB_FAIL="${STUB_FAIL:-}" STUB_BAD_JSON="${STUB_BAD_JSON:-}" \
     "$ROOT/claude/skills/code-quality/bin/code-guard" --security-audit --project "$WORK/project" "${@}" > "$WORK/output" 2>&1
   RC=$?
   set -e
@@ -150,6 +158,28 @@ cmp docs/security/findings.jsonl "$WORK/previous-findings"
 run_audit
 [ "$RC" -eq 0 ]
 grep -q 'Stufe gegenpruefung: vorhanden' "$WORK/output"
+
+: > docs/.guard/security-audit/calls
+STUB_BAD_JSON=einmal run_audit
+[ "$RC" -eq 0 ] || { cat "$WORK/output" >&2; exit 1; }
+[ "$(grep -c '^opencode:dubletten$' docs/.guard/security-audit/calls)" -eq 2 ]
+grep -q 'Stufe gegenpruefung: vorhanden' "$WORK/output"
+
+: > docs/.guard/security-audit/calls
+cp docs/security/findings.jsonl "$WORK/previous-findings"
+STUB_BAD_JSON=wiederholt run_audit
+[ "$RC" -eq 2 ]
+[ "$(grep -c '^opencode:dubletten$' docs/.guard/security-audit/calls)" -eq 2 ]
+if grep -q '^opencode:gegenpruefung$' docs/.guard/security-audit/calls; then
+    echo 'Gegenprüfung hat trotz ungültiger Dubletten-Datei begonnen' >&2
+    exit 1
+fi
+grep -q 'Ungültiges JSON in Stufe dubletten' "$WORK/output"
+if grep -q 'synthetischer-geheimwert' "$WORK/output"; then
+    echo 'JSON-Fehlerausgabe enthält Fundinhalte' >&2
+    exit 1
+fi
+cmp docs/security/findings.jsonl "$WORK/previous-findings"
 
 : > docs/.guard/security-audit/calls
 STUB_INVALID=gegenpruefung run_audit
