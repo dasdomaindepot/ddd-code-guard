@@ -16,15 +16,25 @@ helper = Path(sys.argv[1]).parent / "http-fixture.sh"
 script = """
     source "$1"
     fixture_server_setup "$2"
-    exec 3>"$2/lock3" 8>"$2/lock8"
+    exec 3>"$2/lock3" 8>"$2/lock8" {slot_fd}>"$2/lock-slot"
     flock -n 3
     flock -n 8
+    flock -n "$slot_fd"
     start_http_fixture "$2"
     start_http_fixture "$2"
-    exec 3>&- 8>&-
-    flock -n "$2/lock3" true
-    flock -n "$2/lock8" true
-    printf '%s\\n' "${fixture_server_pids[@]}" > "$3"
+    if flock -n "$2/lock-slot" true; then
+        echo "Testshell hat die Slot-Sperre vorzeitig freigegeben" >&2
+        exit 1
+    fi
+    exec 3>&- 8>&- {slot_fd}>&-
+    for lock in "$2"/lock*; do
+        if ! flock -n "$lock" true; then
+            echo "Fixture-Server hält noch die Sperre ${lock##*/}" >&2
+            exit 1
+        fi
+    done
+    printf '%s\\n' "${fixture_server_pids[@]}" > "$3.tmp"
+    mv -- "$3.tmp" "$3"
     read -r status
     [[ "$status" == ok ]]
 """

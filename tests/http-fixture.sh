@@ -36,8 +36,18 @@ fixture_server_setup() {
 }
 
 fixture_server_start() {
+    local fd_path fd
     fixture_server_starting=1
-    "$@" 3>&- 8>&- &
+    (
+        # Die Testshell behält ihre Sperren. Nur der Server startet ohne fremde FDs.
+        for fd_path in /dev/fd/[0-9]*; do
+            fd="${fd_path##*/}"
+            if (( fd > 2 )); then
+                exec {fd}>&-
+            fi
+        done
+        exec "$@"
+    ) &
     fixture_server_pids+=("$!")
     fixture_server_starting=0
     if (( fixture_server_signal )); then
