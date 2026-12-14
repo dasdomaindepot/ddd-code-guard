@@ -3,7 +3,6 @@
 from datetime import date
 from fnmatch import fnmatchcase
 from pathlib import Path
-import re
 import os
 import sys
 
@@ -127,19 +126,11 @@ class Profile:
                 continue
             target = entry.get("pfad")
             pattern = entry.get("muster")
-            if exact_path:
+            if exact_path or (self.check == "gate-integrity" and target):
                 if target != path:
                     continue
             elif target and not (path == target or path.startswith(str(target).rstrip("/") + "/")):
-                if self.check == "gate-integrity":
-                    try:
-                        re_match = re.search(path, str(target))
-                    except re.error:
-                        re_match = None
-                    if re_match is None:
-                        continue
-                else:
-                    continue
+                continue
             if pattern and not fnmatchcase(path, str(pattern)):
                 continue
             if entry.get("nur_umgebung") == "dev" and self.check != "gate-integrity" and not dev:

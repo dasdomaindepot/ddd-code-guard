@@ -87,12 +87,6 @@ with tempfile.TemporaryDirectory() as tmp:
     assert probe.decide("probe", "/kontakt")[0] is None
     profile(root, [{"check": CHECK, "befund": "probe", "grund": "Global"}])
     assert Profile(root, CHECK).decide("probe", "/beliebig")[0] == "Global"
-with tempfile.TemporaryDirectory() as tmp:
-    root = Path(tmp)
-    profile(root, [{"check": "gate-integrity", "befund": "G3", "pfad": "config/reference.php",
-                    "grund": "Generierte Symfony-Referenz"}])
-    probe = Profile(root, "gate-integrity")
-    assert probe.decide("G3", "(^|/)config/reference\\.php$")[0] == "Generierte Symfony-Referenz"
 if CHECK == "form-protection":
     m = run_web("check-form-protection", "honeypot", "/dev-login", "/dev-login: Formular ohne Honeypot")
     with tempfile.TemporaryDirectory() as tmp:
@@ -162,6 +156,20 @@ elif CHECK == "gate-integrity":
         profile(root, [entry])
         result = check()
         assert result.returncode == 0 and "bewusst ausgenommen" in result.stdout, result.stdout
+        for other_path in ("config/referenceXphp", "backup/config/reference.php.bak"):
+            profile(root, [{**entry, "pfad": other_path}])
+            result = check()
+            assert result.returncode == 1 and "BEFUND   [gate-integrity/G3]" in result.stdout, result.stdout
+            assert "bewusst ausgenommen" not in result.stdout, result.stdout
+        pattern = r"(^|/)config/reference\.php$"
+        (root / "phpcs.xml").write_text(f"<ruleset><exclude-pattern>{pattern}</exclude-pattern></ruleset>")
+        profile(root, [entry])
+        result = check()
+        assert result.returncode == 1 and "BEFUND   [gate-integrity/G3]" in result.stdout, result.stdout
+        profile(root, [{**entry, "pfad": pattern}])
+        result = check()
+        assert result.returncode == 0 and "bewusst ausgenommen" in result.stdout, result.stdout
+        (root / "phpcs.xml").write_text("<ruleset><exclude-pattern>config/reference.php</exclude-pattern></ruleset>")
         del entry["grund"]
         profile(root, [entry])
         result = check()
@@ -204,6 +212,8 @@ elif CHECK == "gate-integrity":
         check_g9([exact], both[1:], waived=both[:1])
         check_g9([{**entry, "pfad": filename}], both)
         assert Profile(root, "gate-integrity").decide("G9", filename)[0] == entry["grund"]
+        check_g9([{**entry, "pfad": ".ai/guard-profileXyml"}], both)
+        assert Profile(root, "gate-integrity").decide("G9", filename)[0] is None
         for broad in ({}, {"pfad": f"{filename}#checks_aus.*"},
                       {"muster": f"{filename}#checks_aus.*"}, {"muster": versions}):
             check_g9([{**entry, **broad}], both)

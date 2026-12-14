@@ -173,11 +173,13 @@ B2B-Projekte steht mit Pflicht-Begründung ebenfalls in dieser Datei.
 Für die Checks `form-protection`, `web-content`, `web-exposure` und `gate-integrity`
 verwendet derselbe Abschnitt `check:` und optional `befund:`. Ohne `befund`
 gilt der Eintrag für alle Befunde des Checks. `pfad:` bezeichnet bei Web-Checks
-den URL-Pfad und bei Gate Integrity einen Dateipfad oder ein Verzeichnispräfix;
-`muster:` ist alternativ ein Glob. Ohne beide Ziele gilt die Ausnahme für jeden
-passenden Befund. `grund:` ist Pflicht: Fehlt er, erscheint „Ausnahme ohne
-Begründung“ als eigener Befund. Unterdrückte Befunde erscheinen mit „bewusst
-ausgenommen“ und Grund als Hinweis und zählen nicht für den Exit-Code.
+den URL-Pfad. Bei `gate-integrity` muss `pfad:` wörtlich dem vollständigen Ziel
+des Befunds entsprechen. Ein Punkt oder Platzhalter in `pfad:` zählt dort als
+wörtliches Zeichen. `muster:` verwendet die Glob-Syntax. Ohne beide Ziele
+gilt die Ausnahme für jeden passenden Befund, außer bei G9 für neue
+Check-Abschaltungen (siehe unten). `grund:` ist Pflicht. Fehlt er, erscheint
+„Ausnahme ohne Begründung“ als eigener Befund. Unterdrückte Befunde erscheinen
+mit „bewusst ausgenommen“ und Grund als Hinweis und zählen nicht für den Exit-Code.
 
 `ablaufdatum: JJJJ-MM-TT` beendet die Ausnahme nach dem angegebenen Tag. Danach
 erscheint der ursprüngliche Befund wieder und ein Hinweis „Ausnahme abgelaufen
@@ -242,8 +244,10 @@ Anmeldung vor.
 | `web-exposure` | `secret-file`, `http-status`, `stacktrace`, `cookie-flags`, `https-redirect`, `cors` |
 | `gate-integrity` | `G1`, `G2`, `G3`, `G4`, `G5`, `G6`, `G7`, `G8`, `G9` |
 
-Für G3 verweist `pfad:` bei einem neuen `exclude-pattern` auf den ausgeschlossenen
-Dateipfad, etwa `config/reference.php`. Für andere G3-Befunde gilt die
+Bei einem neuen PHPCS-`exclude-pattern` verwendet G3 dessen Inhalt als Ziel.
+Für `<exclude-pattern>config/reference.php</exclude-pattern>` lautet
+`pfad:` daher `config/reference.php`. Enthält das PHPCS-Muster Regex-Zeichen,
+gehören diese zum wörtlichen Ziel. Für andere G3-Befunde gilt die
 Konfigurationsdatei als Ziel.
 
 G9 meldet jede neue Abschaltung unter dem Ziel
@@ -251,5 +255,5 @@ G9 meldet jede neue Abschaltung unter dem Ziel
 genau diesem Ziel entsprechen. Im Beispiel gilt die Ausnahme nur für
 `versions`. Eine Ausnahme für die ganze Datei `.ai/guard-profile.yml`, ein
 Glob in `muster:` oder ein Platzhalter in `pfad:` allein gibt keine neue
-Check-Abschaltung frei. Für andere G9-Befunde zur Profildatei bleibt das
-bisherige Verhalten von Ausnahmen für den Dateipfad erhalten.
+Check-Abschaltung frei. Bei anderen G9-Befunden zur Profildatei lautet das
+wörtliche Ziel `.ai/guard-profile.yml`.
