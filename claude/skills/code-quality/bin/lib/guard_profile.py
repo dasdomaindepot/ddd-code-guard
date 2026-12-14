@@ -119,7 +119,7 @@ class Profile:
                 return entry["grund"].strip()
         return None
 
-    def decide(self, key, path, dev=False):
+    def decide(self, key, path, dev=False, *, exact_path=False):
         """(Grund, Ablaufhinweise) für einen konkreten Befund."""
         expired = []
         for entry in self.exceptions:
@@ -127,7 +127,10 @@ class Profile:
                 continue
             target = entry.get("pfad")
             pattern = entry.get("muster")
-            if target and not (path == target or path.startswith(str(target).rstrip("/") + "/")):
+            if exact_path:
+                if target != path:
+                    continue
+            elif target and not (path == target or path.startswith(str(target).rstrip("/") + "/")):
                 if self.check == "gate-integrity":
                     try:
                         re_match = re.search(path, str(target))

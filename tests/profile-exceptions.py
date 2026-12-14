@@ -171,6 +171,44 @@ elif CHECK == "gate-integrity":
         profile(root, [entry])
         result = check()
         assert result.returncode == 1 and "Ausnahme abgelaufen seit" in result.stdout, result.stdout
+
+        git("restore", "phpcs.xml")
+        filename = ".ai/guard-profile.yml"
+        checks = ["versions", "composer-audit"]
+        versions, audit = (f"{filename}#checks_aus.{name}" for name in checks)
+        entry = {"check": "gate-integrity", "befund": "G9", "grund": "Vorübergehend freigegeben"}
+
+        def check_g9(entries, findings, waived=()):
+            (root / filename).write_text(yaml.safe_dump({
+                "version": 1,
+                "checks_aus": [{"check": name, "grund": "Test"} for name in checks],
+                "ausnahmen": entries,
+            }), encoding="utf-8")
+            result = check()
+            assert result.returncode == int(bool(findings)) and not result.stderr, result
+            lines = result.stdout.splitlines()
+            assert [line for line in lines if line.startswith("BEFUND")] == [
+                f"BEFUND   [gate-integrity/G9] {target}: neuer checks_aus-Eintrag für {name}"
+                for target, name in findings
+            ], result.stdout
+            assert [line for line in lines if "bewusst ausgenommen" in line] == [
+                f"Hinweis  bewusst ausgenommen: [gate-integrity/G9] {target}: "
+                f"neuer checks_aus-Eintrag für {name} — Grund: {entry['grund']}"
+                for target, name in waived
+            ], result.stdout
+            return result.stdout
+
+        both = [(versions, "versions"), (audit, "composer-audit")]
+        check_g9([], both)
+        exact = {**entry, "pfad": versions}
+        check_g9([exact], both[1:], waived=both[:1])
+        check_g9([{**entry, "pfad": filename}], both)
+        assert Profile(root, "gate-integrity").decide("G9", filename)[0] == entry["grund"]
+        for broad in ({}, {"pfad": f"{filename}#checks_aus.*"},
+                      {"muster": f"{filename}#checks_aus.*"}, {"muster": versions}):
+            check_g9([{**entry, **broad}], both)
+        out = check_g9([{**exact, "ablaufdatum": "2000-01-01"}], both)
+        assert "Ausnahme abgelaufen seit 2000-01-01" in out, out
 elif CHECK == "house-rules":
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)

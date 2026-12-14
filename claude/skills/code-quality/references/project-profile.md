@@ -201,6 +201,11 @@ ausnahmen:
     befund: G3
     pfad: config/reference.php
     grund: Von Symfony generierte Referenzdatei.
+  - check: gate-integrity
+    befund: G9
+    pfad: .ai/guard-profile.yml#checks_aus.versions
+    ablaufdatum: 2027-03-31
+    grund: Versionsprüfung vorübergehend ausgesetzt.
   - check: web-content
     befund: canonical
     muster: /hilfe/*
@@ -240,3 +245,11 @@ Anmeldung vor.
 Für G3 verweist `pfad:` bei einem neuen `exclude-pattern` auf den ausgeschlossenen
 Dateipfad, etwa `config/reference.php`. Für andere G3-Befunde gilt die
 Konfigurationsdatei als Ziel.
+
+G9 meldet jede neue Abschaltung unter dem Ziel
+`.ai/guard-profile.yml#checks_aus.<check>`. Für eine Ausnahme muss `pfad:`
+genau diesem Ziel entsprechen. Im Beispiel gilt die Ausnahme nur für
+`versions`. Eine Ausnahme für die ganze Datei `.ai/guard-profile.yml`, ein
+Glob in `muster:` oder ein Platzhalter in `pfad:` allein gibt keine neue
+Check-Abschaltung frei. Für andere G9-Befunde zur Profildatei bleibt das
+bisherige Verhalten von Ausnahmen für den Dateipfad erhalten.

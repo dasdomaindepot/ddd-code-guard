@@ -57,6 +57,8 @@ from guard_profile import Profile
 PHPS_CONFIGS = ("phpstan.neon", "phpstan.neon.dist", "phpstan.dist.neon")
 PHPCS_CONFIGS = (".phpcs.xml", "phpcs.xml", ".phpcs.xml.dist", "phpcs.xml.dist")
 PHPUNIT_CONFIGS = ("phpunit.xml", "phpunit.xml.dist", "phpunit.dist.xml")
+PROFILE_PATH = ".ai/guard-profile.yml"
+CHECKS_OUT_TARGET_PREFIX = f"{PROFILE_PATH}#checks_aus."
 
 EXCLUDED_PREFIXES = ("vendor/", "node_modules/", "var/", "docs/.guard/")
 
@@ -516,7 +518,7 @@ def part_g9(rel: str, before: str, after: str) -> None:
             continue
         check = entry.get("check")
         if check and check not in old:
-            message = f"{rel}: neuer checks_aus-Eintrag für {check}"
+            message = f"{CHECKS_OUT_TARGET_PREFIX}{check}: neuer checks_aus-Eintrag für {check}"
             if check in advisory:
                 hint(message + " (beratender Check)")
             else:
@@ -610,7 +612,7 @@ def main() -> int:
             part_g6(path, before, after, added)
         if name.lower() == "makefile":
             part_g7(path, after, added)
-        if path == ".ai/guard-profile.yml":
+        if path == PROFILE_PATH:
             part_g9(path, before, after)
 
     nfind = invalid
@@ -634,7 +636,8 @@ def main() -> int:
             reasons = []
             expired = []
             for target in targets:
-                reason, notes = profile.decide(key, target)
+                exact_path = key == "G9" and target.startswith(CHECKS_OUT_TARGET_PREFIX)
+                reason, notes = profile.decide(key, target, exact_path=exact_path)
                 if reason:
                     reasons.append(reason)
                 expired.extend(notes)
