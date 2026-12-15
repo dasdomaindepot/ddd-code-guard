@@ -150,6 +150,45 @@ HAS_MAKEFILE=0; [ -f Makefile ] && HAS_MAKEFILE=1
 HAS_COMPOSER=0; [ -f composer.json ] && HAS_COMPOSER=1
 HAS_NPM=0;      [ -f package.json ] && HAS_NPM=1
 
+# Listet package-lock.json unterhalb von $1 per Git, damit git-ignorierte
+# Ordner (etwa Datenordner von Containern) die Suche nicht stören. Git meldet
+# einen nicht lesbaren, nicht ignorierten Ordner nur als Warnung; jede Ausgabe
+# auf stderr gilt deshalb als gescheiterte Suche. Verschachtelte Repos und
+# Submodule listet Git nur als Ordner, sie werden wie bisher mit durchsucht.
+npm_lockfiles_from_git() {
+    local dir="$1" list errors entry path failed=0
+    list="$(mktemp)" || return 1
+    errors="$(mktemp)" || { rm -f "$list"; return 1; }
+    if ! git -C "$dir" ls-files -co --exclude-standard -x node_modules -z \
+        > "$list" 2> "$errors" || [ -s "$errors" ]; then
+        failed=1
+    fi
+    while IFS= read -r -d '' entry; do
+        path="$dir/${entry%/}"
+        case "/$entry" in */node_modules/*|*/.git/*) continue ;; esac
+        [ -L "$path" ] && continue
+        if [ -d "$path" ]; then
+            if [ -e "$path/.git" ]; then
+                npm_lockfiles_from_git "$path" || failed=1
+            fi
+        elif [ "${entry##*/}" = package-lock.json ] && [ -f "$path" ]; then
+            printf '%s\0' "$path"
+        fi
+    done < "$list"
+    rm -f "$list" "$errors"
+    return "$failed"
+}
+
+npm_lockfile_search() {
+    if command -v git >/dev/null 2>&1 \
+        && [ "$(git rev-parse --is-inside-work-tree 2>/dev/null)" = true ]; then
+        npm_lockfiles_from_git .
+    else
+        find . \( -name .git -o -name node_modules \) -prune -o \
+            -name package-lock.json -type f -print0 2>/dev/null
+    fi
+}
+
 NPM_LOCKFILES=()
 NPM_LOCKFILE_SEARCH_FAILED=1
 # Ein leerer Eintrag bestätigt den Erfolg der gesamten Pipeline.
@@ -160,8 +199,7 @@ while IFS= read -r -d '' lockfile; do
     fi
     NPM_LOCKFILES+=("$lockfile")
 done < <(
-    find . \( -name .git -o -name node_modules \) -prune -o \
-        -name package-lock.json -type f -print0 2>/dev/null | sort -z &&
+    npm_lockfile_search | sort -zu &&
         printf '\0'
 )
 

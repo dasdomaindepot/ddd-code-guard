@@ -41,7 +41,7 @@ rather than improvising:
 | `phpstan`, `phpcs`, `deptrac`, `lint` | Static analysis, coding standard, architecture rules, linters | `make` targets |
 | `test`, `coverage`, `infection`, `e2e` | Tests, coverage, mutation testing, end-to-end | `make` targets |
 | `versions` | PHP (Dockerfile) and Symfony (`composer.lock`) against endoflife.date: out of security support is a finding, end of support within 6 months a hint; cached for 7 days, no network is never red; `composer outdated --direct --major-only` in the running container as hints | `bin/check-versions` (blocking, python3) |
-| `npm-audit` | Dependency audit including dev dependencies. High and critical findings fail, moderate findings warn. | Every `package-lock.json` outside `node_modules/` |
+| `npm-audit` | Dependency audit including dev dependencies. High and critical findings fail, moderate findings warn. | Every `package-lock.json` outside `node_modules/`; in Git projects also outside git-ignored folders |
 | `npm-lint`, `npm-typecheck`, `npm-test`, `npm-build` | Frontend | `package.json` scripts |
 | `web-hardening` | Security headers including opt-in CSP guidance, robots.txt, sitemap, compression, cache headers of the running local instance | `bin/check-web-hardening` (blocking, with temporary host exceptions pending header rollout) |
 | `apple-design` | Statische Apple-HIG-Muster in Web- und App-Code; alle Befunde bleiben dauerhaft Hinweise. Optionaler Vertiefungs-Skill: [dickwu/apple-design-skill](https://github.com/dickwu/apple-design-skill). Das semantische Review prüft UI-Diffs ergänzend auf Achse 12. | `bin/check-apple-design` (advisory, python3) |
