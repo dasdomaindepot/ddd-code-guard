@@ -11,9 +11,10 @@ REPORT="$PROJECT/docs/.guard/results.json"
 
 mkdir -p "$TMP/bin" "$PROJECT/frontend" "$PROJECT/tools/worker jobs/runner" "$PROJECT/frontend/node_modules/ignored"
 export PATH="$TMP/bin:$PATH" GUARD_WEB_URL=
-# Die Attrappen müssen auch dort greifen, wo die Umgebung npm umleitet, etwa
-# ein netzloser Prüfraum per exportierter Shell-Funktion oder BASH_ENV. Beides
-# hat in Guard und check-npm-audit Vorrang vor PATH.
+# Test-Isolation: Der Test muss seine eigenen Attrappen für npm und find
+# aufrufen. Geerbte, exportierte Shell-Funktionen gleichen Namens und per
+# BASH_ENV/ENV nachgeladene Startdateien hätten in Guard und check-npm-audit
+# Vorrang vor PATH und würden die Attrappen überdecken. Entfernt wird nur das.
 unset -f npm find
 unset BASH_ENV ENV
 export AUDIT_CALLS="$TMP/calls"
