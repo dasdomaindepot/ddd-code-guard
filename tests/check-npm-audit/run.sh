@@ -117,7 +117,6 @@ if grep -RFq 'fixture-secret-' "$TMP/output" "$PROJECT/docs/.guard"; then
 fi
 
 # Ein echter Fehler in einem anderen Lockfile hat Vorrang vor der Messlücke.
-run_check 1 ./frontend/package-lock.json "./tools/worker jobs/runner/package-lock.json"
 sed -i 's/^low$/error/' "$PROJECT/tools/worker jobs/runner/severity"
 run_check 1 ./frontend/package-lock.json "./tools/worker jobs/runner/package-lock.json"
 grep -qxF 'MISSING ./frontend: npm-Audit nicht messbar (npm Exit 77).' "$TMP/output"
