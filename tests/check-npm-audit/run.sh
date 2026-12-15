@@ -11,6 +11,11 @@ REPORT="$PROJECT/docs/.guard/results.json"
 
 mkdir -p "$TMP/bin" "$PROJECT/frontend" "$PROJECT/tools/worker jobs/runner" "$PROJECT/frontend/node_modules/ignored"
 export PATH="$TMP/bin:$PATH" GUARD_WEB_URL=
+# Die Attrappen müssen auch dort greifen, wo die Umgebung npm umleitet, etwa
+# ein netzloser Prüfraum per exportierter Shell-Funktion oder BASH_ENV. Beides
+# hat in Guard und check-npm-audit Vorrang vor PATH.
+unset -f npm find
+unset BASH_ENV ENV
 export AUDIT_CALLS="$TMP/calls"
 cat > "$TMP/bin/npm" <<'STUB'
 #!/usr/bin/env bash
@@ -60,7 +65,10 @@ put_lock frontend high
 put_lock "tools/worker jobs/runner" low
 put_lock frontend/node_modules/ignored critical
 run_guard 1
-diff -u <(printf '%s\n' './frontend' './tools/worker jobs/runner') <(sort "$AUDIT_CALLS")
+diff -u <(printf '%s\n' './frontend' './tools/worker jobs/runner') <(sort "$AUDIT_CALLS") || {
+    cat "$TMP/output" >&2
+    exit 1
+}
 jq -e '.verdict == "FAIL" and .counts.MISSING == 0 and
     (.checks[] | .id == "npm-audit" and .status == "FAIL" and
         (.note | contains("FAIL ./frontend: 0 low, 0 moderate, 1 high") and contains("PASS ./tools/")))' "$REPORT" >/dev/null
