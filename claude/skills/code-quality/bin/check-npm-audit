@@ -8,6 +8,7 @@ if ! command -v jq >/dev/null 2>&1; then
 fi
 
 failed="$1"
+missing=0
 shift
 npm_command=()
 while [ "$1" != "--" ]; do
@@ -46,6 +47,13 @@ for lockfile in "$@"; do
             | @tsv
         else empty end
     ' <<< "$response" 2>/dev/null)"; then
+        # Exit 77 heißt „nicht messbar“, etwa ohne Netz zur Registry. Das ist
+        # eine Lücke, kein Verstoß; mit JSON zählt weiter die Befundbewertung.
+        if [ "$code" -eq 77 ]; then
+            printf 'MISSING %q: npm-Audit nicht messbar (npm Exit 77).\n' "$directory"
+            missing=1
+            continue
+        fi
         printf 'FAIL %q: kein auswertbarer npm-Audit-Bericht (npm Exit %s).\n' "$directory" "$code"
         failed=1
         continue
@@ -66,4 +74,7 @@ for lockfile in "$@"; do
         printf 'WARN %q: %s moderate Befunde\n' "$directory" "$moderate"
     fi
 done
+if [ "$failed" -eq 0 ] && [ "$missing" -ne 0 ]; then
+    exit 77
+fi
 exit "$failed"

@@ -25,10 +25,17 @@ if [ "$severity" = error ]; then
     echo 'fixture-secret-stderr' >&2
     exit 1
 fi
+if [ "$severity" = unmeasurable ]; then
+    echo 'fixture-secret-stderr' >&2
+    exit 77
+fi
 jq -nc --arg severity "$severity" '
     def count($level): if $severity == $level then 1 else 0 end;
     {metadata:{vulnerabilities:{low:count("low"),moderate:count("moderate"),
         high:count("high"),critical:count("critical")}}}'
+if [ -f "$directory/npm-exit" ]; then
+    exit "$(cat "$directory/npm-exit")"
+fi
 case "$severity" in high|critical) exit 1 ;; esac
 STUB
 chmod +x "$TMP/bin/npm"
@@ -78,6 +85,59 @@ if grep -RFq 'fixture-secret-' "$TMP/output" "$PROJECT/docs/.guard"; then
     echo "Rohe npm-Ausgabe ist im Bericht gelandet" >&2
     exit 1
 fi
+
+run_check() {
+    local expected="$1" code=0
+    shift
+    (cd "$PROJECT" && "${GUARD%/*}/check-npm-audit" 0 "$TMP/bin/npm" -- "$@") > "$TMP/output" 2>&1 || code=$?
+    if [ "$code" -ne "$expected" ]; then
+        cat "$TMP/output" >&2
+        echo "check-npm-audit: Exit $code statt $expected" >&2
+        exit 1
+    fi
+}
+
+# npm Exit 77 ohne JSON: nicht messbar, also MISSING statt FAIL.
+put_lock frontend unmeasurable
+run_check 77 ./frontend/package-lock.json
+grep -qxF 'MISSING ./frontend: npm-Audit nicht messbar (npm Exit 77).' "$TMP/output"
+if grep -q '^FAIL' "$TMP/output"; then
+    echo "Exit 77 ohne JSON darf nicht FAIL sein" >&2
+    exit 1
+fi
+run_check 77 ./frontend/package-lock.json ./package-lock.json
+grep -qF 'PASS .: 0 low' "$TMP/output"
+run_guard 1
+jq -e '.counts.FAIL == 0 and .counts.MISSING == 1 and
+    (.checks[] | .id == "npm-audit" and .status == "MISSING" and
+        (.note | contains("nicht messbar")))' "$REPORT" >/dev/null
+if grep -RFq 'fixture-secret-' "$TMP/output" "$PROJECT/docs/.guard"; then
+    echo "Rohe npm-Ausgabe ist im Bericht gelandet" >&2
+    exit 1
+fi
+
+# Ein echter Fehler in einem anderen Lockfile hat Vorrang vor der Messlücke.
+run_check 1 ./frontend/package-lock.json "./tools/worker jobs/runner/package-lock.json"
+sed -i 's/^low$/error/' "$PROJECT/tools/worker jobs/runner/severity"
+run_check 1 ./frontend/package-lock.json "./tools/worker jobs/runner/package-lock.json"
+grep -qxF 'MISSING ./frontend: npm-Audit nicht messbar (npm Exit 77).' "$TMP/output"
+grep -qF 'FAIL ./tools/worker\ jobs/runner: kein auswertbarer npm-Audit-Bericht (npm Exit 1).' "$TMP/output"
+printf 'low\n' > "$PROJECT/tools/worker jobs/runner/severity"
+
+# Jeder andere Exit ohne JSON bleibt FAIL.
+put_lock frontend error
+run_check 1 ./frontend/package-lock.json
+grep -qxF 'FAIL ./frontend: kein auswertbarer npm-Audit-Bericht (npm Exit 1).' "$TMP/output"
+
+# npm Exit 77 mit JSON: Befunde werden wie bisher bewertet.
+put_lock frontend high
+printf '77\n' > "$PROJECT/frontend/npm-exit"
+run_check 1 ./frontend/package-lock.json
+grep -qxF 'FAIL ./frontend: 0 low, 0 moderate, 1 high, 0 critical' "$TMP/output"
+put_lock frontend clean
+run_check 1 ./frontend/package-lock.json
+grep -qxF 'FAIL ./frontend: npm-Audit fehlgeschlagen (npm Exit 77).' "$TMP/output"
+rm "$PROJECT/frontend/npm-exit"
 
 put_lock frontend low
 touch "$PROJECT/frontend/npm-shrinkwrap.json"
