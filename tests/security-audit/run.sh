@@ -45,6 +45,14 @@ case "$stage" in
     ;;
   gegenpruefung) printf '[{"fingerabdruck":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","status":"offen","datei":"app.py","zeile":1,"severity":"HIGH","beschreibung":"Vertrauliches Detail","angreifer":"Nutzer","grenze":"Zugriff","wirkung":"Offenlegung"}]\n' > "$output" ;;
 esac
+conflicts="${output%.*}-widersprueche.md"
+if [[ "$prompt" == *"aufrufende Script"*"widersprechen"*"${conflicts#"$project"/}"* ]]; then
+  case "$stage" in
+    plan) printf '%s\n' 'Auftrag nennt Markdown, Script erwartet JSON' > "$conflicts" ;;
+    gegenpruefung) ;;
+    *) printf '%s\n' 'Keine Widersprüche' > "$conflicts" ;;
+  esac
+fi
 if [ -n "${STUB_FINDINGS:-}" ] && [ "$stage" = gegenpruefung ]; then printf '%s\n' "$STUB_FINDINGS" > "$output"; fi
 if [ "${STUB_MISSING:-}" = "$stage" ]; then rm -f "$output"; fi
 if [ "${STUB_INVALID:-}" = "$stage" ]; then printf '[{"fingerabdruck":42,"status":"offen","datei":"app.py","zeile":1,"beschreibung":"Prüfung"}]\n' > "$output"; fi
@@ -105,6 +113,12 @@ grep -q 'Fachreferenzen: ATTACK-CLASSES.md, WEB-PROTOCOL-AND-AUTH.md, DATA-ISOLA
 grep -q 'WEB-PROTOCOL-AND-AUTH.md' docs/.guard/security-audit/prompt-plan
 ! grep -q 'CLIENT-SIDE.md' docs/.guard/security-audit/prompt-plan
 ! grep -q 'Vertrauliches Detail' docs/quality-report.md
+grep -q '^## Widersprüche zwischen Script und Anweisungen$' docs/quality-report.md
+grep -Fq -- '- historie: keine (`docs/.guard/security-audit/01-historie-widersprueche.md`)' docs/quality-report.md
+grep -Fq -- '- plan: gemeldet (`docs/.guard/security-audit/03-plan-widersprueche.md`)' docs/quality-report.md
+grep -Fq -- '- gegenpruefung: keine Antwort' docs/quality-report.md
+! grep -q 'Script erwartet JSON' docs/quality-report.md
+grep -Fq 'Ändere keine Projektdatei außer den angegebenen Ausgabedateien.' docs/.guard/security-audit/prompt-suche
 [ "$(cat app.py)" = 'print("unverändert")' ]
 python3 - "$ROOT/claude/skills/code-quality/bin/guard-security-audit" <<'PY'
 import importlib.machinery
