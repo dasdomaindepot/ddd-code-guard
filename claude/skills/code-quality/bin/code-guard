@@ -289,9 +289,9 @@ done < <(
         printf '\0'
 )
 
-if [ $HAS_MAKEFILE -eq 0 ] && [ $HAS_COMPOSER -eq 0 ] && [ $HAS_NPM -eq 0 ] \
+if [ $HAS_MAKEFILE -eq 0 ] && [ $HAS_COMPOSER -eq 0 ] && [ $HAS_NPM -eq 0 ] && [ ! -f .gitlab-ci.yml ] \
     && [ "${#NPM_LOCKFILES[@]}" -eq 0 ] && [ "$NPM_LOCKFILE_SEARCH_FAILED" -eq 0 ]; then
-    echo "Kein erkennbares Projekt in $PROJECT_DIR (Makefile, composer.json, package.json und package-lock.json fehlen)." >&2
+    echo "Kein erkennbares Projekt in $PROJECT_DIR (Makefile, composer.json, package.json, package-lock.json und .gitlab-ci.yml fehlen)." >&2
     exit 2
 fi
 
@@ -570,6 +570,7 @@ CHECK_DEFS=(
   "apple-design|Apple-Design (HIG)|frontend|cheap|$SCRIPT_DIR/check-apple-design .|bin:python3"
   "verbraucherschutz|Verbraucherschutz-Beschriftungen|legal|cheap|$SCRIPT_DIR/check-verbraucherschutz .|bin:python3"
   "house-rules|Hausregeln|config|cheap|$SCRIPT_DIR/check-house-rules .|file:composer.json,bin:python3"
+  "ci-config|GitLab-CI-Konfiguration|config|cheap|\"$SCRIPT_DIR/check-ci-config\" .|bin:python3"
   "commit-message|Commit-Nachricht|process|cheap|$SCRIPT_DIR/check-commit-message . --nur-mit-profil|bin:python3,bin:git"
   "secrets|Geheimnisse im Repo|security|normal|$SCRIPT_DIR/check-secrets . \"$BASE_REF\"|bin:python3,bin:git"
   "symfony-lint|Symfony-Selbstpruefung|static|normal|$SCRIPT_DIR/check-symfony-lint .|file:bin/console,bin:python3"

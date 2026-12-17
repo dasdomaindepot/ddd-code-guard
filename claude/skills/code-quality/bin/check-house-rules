@@ -111,6 +111,7 @@ import os
 import re
 import subprocess
 import sys
+from lib.gitlab_ci import extends_names
 from lib.guard_profile import FileExclusions, Profile
 
 EXCLUSIONS = None
@@ -779,19 +780,6 @@ R5_CHECK_JOB_PREFIXES = ("test", "phpstan", "phpcs")
 R5_CHECK_EXTENDS_PREFIXES = (".test", ".phpstan", ".phpcs")
 
 
-def _normalize_extends(job: dict):
-    """`extends` als Liste von Strings; string oder Liste, sonst leer."""
-
-    ex = job.get("extends")
-    if ex is None:
-        return []
-    if isinstance(ex, str):
-        return [ex]
-    if isinstance(ex, list):
-        return [str(x) for x in ex]
-    return []
-
-
 def _needs_names(needs):
     """Namen aus einer `needs`-Liste; Einträge sind Strings oder Dicts mit `job`."""
 
@@ -869,7 +857,7 @@ def part_r5_deploy_needs(project_path: str) -> None:
     deploy_jobs = []
     check_job_set = set()
     for name, job in jobs.items():
-        exts = _normalize_extends(job)
+        exts = extends_names(job)
         stage = job.get("stage")
         if (
             stage == "test"

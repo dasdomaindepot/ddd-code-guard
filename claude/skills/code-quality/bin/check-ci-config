@@ -1,0 +1,337 @@
+#!/usr/bin/env python3
+"""Prüft lokal erreichbare GitLab-CI-Dateien und zeigt die before_script-Schritte."""
+
+import argparse
+import json
+from pathlib import Path
+
+from lib.gitlab_ci import extends_names
+
+try:
+    import yaml
+except ImportError:
+    yaml = None
+
+
+GLOBAL_KEYS = {
+    "after_script", "before_script", "cache", "default", "image",
+    "include", "services", "stages", "variables", "workflow",
+}
+EXTERNAL_INCLUDES = {"component", "project", "remote", "template"}
+MAX_EXTENDS = 11
+MAX_SCRIPT_DEPTH = 10
+
+
+class Reference(tuple):
+    """Pfad eines GitLab-!reference-Tags innerhalb der geladenen Konfiguration."""
+
+
+class MeasurementGap(ValueError):
+    """Die Pipeline-Konfiguration hängt von fehlendem GitLab-Kontext ab."""
+
+
+if yaml is not None:
+    class GitLabLoader(yaml.SafeLoader):
+        depth = 0
+
+        def compose_node(self, parent, index):
+            self.depth += 1
+            try:
+                return super().compose_node(parent, index)
+            except yaml.YAMLError as error:
+                # Der Composer kennt beim Lesen eines Job-Werts den YAML-Schlüssel.
+                if self.depth == 2 and isinstance(index, yaml.ScalarNode):
+                    error.job = index.value
+                raise
+            finally:
+                self.depth -= 1
+
+
+def make_reference(loader, node):
+    return Reference(loader.construct_sequence(node))
+
+
+if yaml is not None:
+    GitLabLoader.add_constructor("!reference", make_reference)
+
+
+def merge(base, override):
+    """GitLab führt Maps rekursiv zusammen, spätere Werte ersetzen Listen."""
+    result = base.copy()
+    for key, value in override.items():
+        previous = result.get(key)
+        if isinstance(previous, dict) and isinstance(value, dict):
+            value = merge(previous, value)
+        result[key] = value
+    return result
+
+
+class Check:
+    def __init__(self, root):
+        self.root = root
+        self.findings = []
+        self.gaps = []
+        self.sources = {}
+        self.extends_sources = {}
+
+    def read_yaml(self, path):
+        try:
+            with (self.root / path).open(encoding="utf-8") as stream:
+                loader = GitLabLoader(stream)
+                try:
+                    documents = []
+                    while loader.check_data():
+                        documents.append(loader.get_data())
+                        if len(documents) > 2:
+                            raise ValueError("zu viele YAML-Dokumente")
+                finally:
+                    loader.dispose()
+        except (yaml.YAMLError, UnicodeError, ValueError, RecursionError) as error:
+            mark = getattr(error, "problem_mark", None)
+            position = f":{mark.line + 1}:{mark.column + 1}" if mark else ""
+            name = getattr(error, "job", None)
+            job = f" Job {json.dumps(name)}:" if name and name not in GLOBAL_KEYS else ""
+            self.findings.append(f"{path}{position}:{job} ungültiges YAML")
+            return {}
+        except OSError:
+            self.findings.append(f"{path}: YAML-Datei nicht lesbar")
+            return {}
+
+        if documents and isinstance(documents[0], dict) and set(documents[0]) == {"spec"}:
+            if documents[0]["spec"]:
+                self.gaps.append(f"{path}: GitLab-Spezifikation (spec) benötigt GitLab-Kontext")
+                return {}
+            documents.pop(0)
+        if not documents or documents == [None]:
+            return {}
+        if len(documents) == 1 and isinstance(documents[0], dict):
+            return documents[0]
+        self.findings.append(f"{path}: CI-Konfiguration erwartet ein YAML-Objekt")
+        return {}
+
+    def include_paths(self, spec):
+        if isinstance(spec, str):
+            spec = {"remote" if "://" in spec else "local": spec}
+        if not isinstance(spec, dict):
+            raise ValueError("include erwartet einen Pfad oder ein Objekt")
+        kinds = spec.keys() & (EXTERNAL_INCLUDES | {"local"})
+        if len(kinds) != 1:
+            raise ValueError("include erwartet genau eine Quelle (local, project, remote, template, component)")
+        kind = next(iter(kinds))
+        if kind != "local":
+            raise MeasurementGap(f"externes Include ({kind}) lokal nicht verfügbar")
+        pattern = spec[kind]
+        if not isinstance(pattern, str) or not pattern.strip("/"):
+            raise ValueError("include:local erwartet einen Dateipfad")
+        if "rules" in spec or "inputs" in spec or "$" in pattern:
+            raise MeasurementGap("lokales Include benötigt GitLab-Kontext (rules, inputs oder Variablen)")
+        relative = Path(pattern.lstrip("/"))
+        if ".." in relative.parts or relative.suffix not in {".yml", ".yaml"}:
+            raise ValueError("include:local erwartet eine YAML-Datei innerhalb des Projekts")
+        if "*" in pattern:
+            paths = [path for path in sorted(self.root.glob(str(relative))) if path.is_file()]
+        else:
+            paths = [self.root / relative] if (self.root / relative).is_file() else []
+        if not paths:
+            raise ValueError(f"lokales Include {json.dumps(pattern)} fehlt")
+        return [path.relative_to(self.root) for path in paths]
+
+    def load(self, path, ancestors=()):
+        absolute = self.root / path
+        if not absolute.resolve().is_relative_to(self.root):
+            self.findings.append(f"{path}: CI-Datei liegt außerhalb des Projekts")
+            return {}
+        if path in ancestors:
+            self.findings.append(f"{path}: zyklisches lokales Include")
+            return {}
+        if len(ancestors) >= 150:
+            self.findings.append(f"{path}: zu tief verschachteltes lokales Include")
+            return {}
+
+        data = self.read_yaml(path)
+        includes = data.pop("include", None)
+        if includes is None:
+            includes = []
+        elif not isinstance(includes, list):
+            includes = [includes]
+        config = {}
+        for spec in includes:
+            try:
+                paths = self.include_paths(spec)
+            except MeasurementGap as error:
+                self.gaps.append(f"{path}: {error}")
+                continue
+            except ValueError as error:
+                self.findings.append(f"{path}: {error}")
+                continue
+            for included in paths:
+                config = merge(config, self.load(included, (*ancestors, path)))
+        for name, value in data.items():
+            self.sources[name] = path
+            if isinstance(value, dict) and "extends" in value:
+                self.extends_sources[name] = path
+        return merge(config, data)
+
+    def reference(self, value):
+        target = self.config
+        if not value or any(not isinstance(key, str) for key in value):
+            raise ValueError("!reference erwartet einen Pfad aus YAML-Schlüsseln")
+        for key in value:
+            if not isinstance(target, dict) or key not in target:
+                if self.incomplete:
+                    raise MeasurementGap("!reference lokal nicht auflösbar")
+                raise ValueError("!reference verweist auf einen unbekannten YAML-Schlüssel")
+            target = target[key]
+        return target
+
+    def commands(self, value, depth=0):
+        if depth > MAX_SCRIPT_DEPTH:
+            raise ValueError("before_script ist zyklisch oder zu tief verschachtelt")
+        if isinstance(value, Reference):
+            return self.commands(self.reference(value), depth + 1)
+        if isinstance(value, str):
+            return [value]
+        if isinstance(value, list):
+            return [command for item in value for command in self.commands(item, depth + 1)]
+        raise ValueError("before_script erwartet einen Befehl oder eine Liste von Befehlen")
+
+    def resolve(self, name, ancestors):
+        path = self.extends_sources.get(name, self.sources[name])
+        label = f"{path}: Job {json.dumps(name)}"
+        if name in ancestors:
+            cycle = " -> ".join(json.dumps(job) for job in (*ancestors, name))
+            raise ValueError(f"{label}: Zyklus in extends ({cycle})")
+        if len(ancestors) > MAX_EXTENDS:
+            raise ValueError(f"{label}: extends überschreitet {MAX_EXTENDS} Vererbungsebenen")
+        job = self.config[name]
+        parents = job.get("extends")
+        if isinstance(parents, Reference):
+            try:
+                parents = self.reference(parents)
+            except MeasurementGap as error:
+                self.gaps.append(f"{label}: extends: {error}")
+                return None
+            except ValueError as error:
+                raise ValueError(f"{label}: extends: {error}") from None
+        try:
+            names = extends_names({"extends": parents}, strict=True)
+        except ValueError as error:
+            raise ValueError(f"{label}: {error}") from None
+
+        effective = {}
+        complete = True
+        for parent in names:
+            if parent not in self.config and self.incomplete:
+                self.gaps.append(f"{label}: Elternjob {json.dumps(parent)} lokal nicht verfügbar")
+                complete = False
+                continue
+            if not isinstance(self.config.get(parent), dict) or parent in GLOBAL_KEYS:
+                raise ValueError(f"{label}: ungültiger oder unbekannter Elternjob {json.dumps(parent)}")
+            settings = self.resolve(parent, (*ancestors, name))
+            if settings is None:
+                complete = False
+            else:
+                effective = merge(effective, settings)
+
+        # Für die Startschritte zählen nur diese beiden Job-Schlüssel.
+        own = {key: job[key] for key in ("before_script", "inherit", "trigger") if key in job}
+        return merge(effective, own) if complete else None
+
+    def before_script(self, settings, default):
+        if settings.get("trigger") is not None:
+            if settings.get("before_script") is not None:
+                raise ValueError("before_script ist in Trigger-Jobs nicht erlaubt")
+            return []
+        if "before_script" in settings:
+            script = settings["before_script"]
+            return self.commands(script) if script is not None else []
+        inherit = settings.get("inherit")
+        if isinstance(inherit, Reference):
+            inherit = self.reference(inherit)
+        if inherit is None:
+            inherit = {}
+        if not isinstance(inherit, dict):
+            raise ValueError("inherit erwartet ein YAML-Objekt")
+        selection = inherit.get("default", True)
+        if isinstance(selection, Reference):
+            selection = self.reference(selection)
+        if not isinstance(selection, (bool, list)) or (
+            isinstance(selection, list) and any(not isinstance(key, str) for key in selection)
+        ):
+            raise ValueError("inherit:default erwartet true, false oder eine Schlüsselliste")
+        if selection is True or (isinstance(selection, list) and "before_script" in selection):
+            return self.commands(default) if default is not None else []
+        return []
+
+    def run(self, entry):
+        self.config = self.load(entry)
+        self.incomplete = bool(self.gaps or self.findings)
+        defaults = self.config.get("default", {})
+        if not isinstance(defaults, dict):
+            self.findings.append(f"{self.sources['default']}: default erwartet ein YAML-Objekt")
+            defaults = {}
+        default_script = defaults.get("before_script", self.config.get("before_script"))
+        output = []
+        for name, job in self.config.items():
+            if name in GLOBAL_KEYS:
+                continue
+            path = self.sources[name]
+            if not isinstance(name, str):
+                self.findings.append(f"{path}: Jobname muss ein String sein")
+                continue
+            label = f"{path}: Job {json.dumps(name)}"
+            if not isinstance(job, dict):
+                if not name.startswith("."):
+                    self.findings.append(f"{label}: YAML-Objekt erwartet")
+                continue
+            try:
+                settings = self.resolve(name, ())
+            except ValueError as error:
+                self.findings.append(str(error))
+                continue
+            if settings is None or name.startswith("."):
+                continue
+            try:
+                output.append((label, self.before_script(settings, default_script)))
+            except MeasurementGap as error:
+                self.gaps.append(f"{label}: before_script: {error}")
+            except ValueError as error:
+                self.findings.append(f"{label}: {error}")
+
+        for finding in dict.fromkeys(self.findings):
+            print(f"BEFUND  {finding}")
+        for gap in dict.fromkeys(self.gaps):
+            print(f"MISSING  {gap}")
+        script_label = "before_script (lokaler Stand)" if self.gaps or self.findings else "before_script"
+        for label, script in output:
+            print(f"{label}: {script_label} = {json.dumps(script, ensure_ascii=False)}")
+        if self.findings:
+            return 1
+        if self.gaps:
+            return 77
+        print("OK  Lokale GitLab-CI-Konfiguration geprüft")
+        return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("project", nargs="?", default=".", type=Path)
+    root = parser.parse_args().project.resolve()
+    if not root.is_dir():
+        parser.error("Projektverzeichnis fehlt")
+    entry = Path(".gitlab-ci.yml")
+    if not (root / entry).is_file():
+        print(f"MISSING  {entry} fehlt")
+        return 77
+    if yaml is None:
+        print("MISSING  PyYAML fehlt")
+        return 77
+    try:
+        return Check(root).run(entry)
+    except RecursionError:
+        print(f"BEFUND  {entry}: zyklische oder zu tief verschachtelte YAML-Struktur")
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

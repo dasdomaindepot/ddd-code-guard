@@ -149,6 +149,18 @@ R10: `php`/`nginx` in docker-compose ohne Healthcheck, Upload-Verzeichnisse ohne
 Volume (Hinweise).
 Einzeln fahrbar: `bin/check-house-rules .`.
 
+**GitLab-CI-Konfiguration** (`ci-config`, **blockierend bei lokalen Befunden**):
+`bin/check-ci-config .` prüft `.gitlab-ci.yml` und ihre statisch erreichbaren
+lokalen Includes mit Python 3 und PyYAML, auch in Projekten ohne Composer.
+Der Check meldet YAML- und `extends`-Fehler und zeigt je sichtbarem Job
+das wirksame `before_script`, einschließlich `default` und `inherit:default`.
+Die Ausgabe enthält die Schritte aus dem YAML als Text. Sie führt keine
+Kommandos aus und expandiert keine Shell-Variablen.
+Externe Includes und Includes, die GitLab-Kontext benötigen, bleiben
+`MISSING`. Die Schritte sind dann als lokaler Stand markiert. Fehlendes
+PyYAML ergibt ebenfalls `MISSING`. Im Guard steht die Ausgabe in
+`docs/.guard/logs/ci-config.log`.
+
 **Geheimnisse im Repo** (`secrets`, seit 27.09.2026, **blockierend**): Liest nur die
 versionierten Dateien (`git ls-files`). Befunde sind eine versionierte `.env.local` bzw.
 `.env.*.local` und jeder gitleaks-Treffer außer `generic-api-key` (gitleaks lokal oder
