@@ -41,6 +41,7 @@ findings = 0
 # BEFUND- und Hinweis-Zeile, damit Befunde über Läufe vergleichbar sind und
 # Ausnahmen gezielt auf eine Regel zeigen können.
 CHECK_ID = "versions"
+UNLIMITED_FINDINGS = os.environ.get("GUARD_COMPARE_FINDINGS") == "1"
 RULE = ""
 
 
@@ -409,10 +410,10 @@ def part_v2_outdated(project_path: str) -> None:
         if _major(latest) is not None and _major(version) is not None and _major(latest) > _major(version):
             items.append((name, version, latest))
 
-    for name, version, latest in items[:10]:
+    for name, version, latest in (items if UNLIMITED_FINDINGS else items[:10]):
         hint(f"{name} {version} → {latest} (neue Hauptversion)")
     remaining = len(items) - 10
-    if remaining > 0:
+    if not UNLIMITED_FINDINGS and remaining > 0:
         hint(f"… und {remaining} weitere")
 
 

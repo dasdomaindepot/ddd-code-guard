@@ -17,7 +17,8 @@ ADDRESS_STYLES = ("formell", "informell")
 
 
 def load_profile(project):
-    file = Path(project) / ".ai" / "guard-profile.yml"
+    override = os.environ.get("GUARD_PROFILE_OVERRIDE")
+    file = Path(override) if override else Path(project) / ".ai" / "guard-profile.yml"
     try:
         content = file.read_text(encoding="utf-8")
     except FileNotFoundError:

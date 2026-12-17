@@ -39,6 +39,8 @@ done
 
 PROJECT_DIR="$PWD"
 BASE_REF=""
+BASELINE_REF=""
+BASELINE_WORK=""
 RUN_EXPENSIVE=0
 QUIET=0
 LIST_ONLY=0
@@ -74,7 +76,9 @@ Verwendung: code-guard [OPTIONEN]
   --profile NAME   quick | standard | deep (nur mit --security-audit)
   --engine NAME    guard | cf (nur mit --security-audit)
   --agent NAME     Agent für --security-audit: opencode | claude | codex
-  --base REF       Vergleichsbasis fuer den Diff (Vorgabe: automatisch)
+  --base REF       nur Diff-Basis für geänderte Dateien (Vorgabe: automatisch)
+  --baseline REF   Befunde mit einem temporären Checkout von REF vergleichen
+                   kombinierbar mit --base; Basis ohne laufenden Web-/Docker-Stack
   --full           teure Checks mitfahren (coverage, infection, e2e, build)
   --boot           Docker-Stack vor dem Lauf starten und danach wieder stoppen
                    (nur wenn er nicht ohnehin schon laeuft)
@@ -100,6 +104,12 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --project)  PROJECT_DIR="${2:-}"; shift 2 ;;
         --base)     BASE_REF="${2:-}"; shift 2 ;;
+        --baseline)
+            if [[ -z "${2:-}" || "$2" == -* ]]; then
+                echo "--baseline erwartet einen Git-Ref." >&2
+                exit 2
+            fi
+            BASELINE_REF="$2"; shift 2 ;;
         --full)     RUN_EXPENSIVE=1; shift ;;
         --boot)     BOOT_STACK=1; shift ;;
         --boot-timeout) BOOT_TIMEOUT="${2:-180}"; shift 2 ;;
@@ -115,6 +125,18 @@ while [ $# -gt 0 ]; do
         *) echo "Unbekannte Option: $1" >&2; usage >&2; exit 2 ;;
     esac
 done
+
+if [[ -n "$BASELINE_REF" && ( "$LIST_ONLY" -eq 1 || "$INSTALL_MAKE" -eq 1 ) ]]; then
+    echo "--baseline erfordert einen Prüflauf und ist mit --list oder --install-make nicht kombinierbar." >&2
+    exit 2
+fi
+
+if [ -n "$BASELINE_REF" ]; then
+    export GUARD_COMPARE_FINDINGS=1
+fi
+
+BASELINE_CHECKOUT="${GUARD_BASELINE_CHECKOUT:-0}"
+unset GUARD_BASELINE_CHECKOUT
 
 [ -t 1 ] || USE_COLOR=0
 
@@ -220,6 +242,9 @@ cleanup() {
     [ "$BOOTED_BY_US" -eq 0 ] || shutdown_stack
     rm -f "${RESULTS_TMP:-}" "${RESULTS_OUTPUT_TMP:-}" "${CHANGED_LIST:-}" \
         "${SIDE_EFFECT_LIST:-}" "${RUNNING_TMP:-}" 2>/dev/null || true
+    if [ -n "$BASELINE_WORK" ]; then
+        rm -rf -- "$BASELINE_WORK"
+    fi
     if [[ -n "${RUNNING_CONTENT:-}" && -f "$RUNNING_MARKER" && ! -L "$RUNNING_MARKER" ]] &&
         [ "$(cat "$RUNNING_MARKER" 2>/dev/null)" = "$RUNNING_CONTENT" ]; then
         rm -f "$RUNNING_MARKER"
@@ -340,7 +365,10 @@ fi
 # GUARD_WEB_URL, sonst DOMAIN_NAME aus .env.local bzw. .env — so tragen es die
 # Projekte fuer den lokalen Reverse-Proxy ein (z. B. DOMAIN_NAME=test.de).
 WEB_URL="${GUARD_WEB_URL:-}"
-if [ -z "$WEB_URL" ]; then
+if [ "$BASELINE_CHECKOUT" = 1 ]; then
+    WEB_URL=""
+    HAS_COMPOSE=0
+elif [ -z "$WEB_URL" ]; then
     for envfile in .env.local .env; do
         [ -f "$envfile" ] || continue
         dn="$(grep -E '^DOMAIN_NAME=' "$envfile" | tail -1 | cut -d= -f2- | tr -d "\"' \r")"
@@ -531,7 +559,7 @@ if GIT_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)"; then
     GIT_BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null)"
     GIT_COMMIT="$(git rev-parse --short HEAD 2>/dev/null)"
 
-    if [ -z "$BASE_REF" ]; then
+    if [[ -z "$BASE_REF" && "$BASELINE_CHECKOUT" != 1 ]]; then
         for cand in origin/HEAD origin/main origin/master main master; do
             if git rev-parse --verify --quiet "$cand" >/dev/null 2>&1; then BASE_REF="$cand"; break; fi
         done
@@ -1068,6 +1096,8 @@ for def in "${CHECK_DEFS[@]}"; do
     check_command=(bash -c "$cmd")
     if [ "$id" = "npm-audit" ]; then
         check_command=("$cmd" "$NPM_LOCKFILE_SEARCH_FAILED" "${NPM_AUDIT_BIN[@]}" -- "${NPM_LOCKFILES[@]}")
+    elif [[ "${GUARD_COMPARE_FINDINGS:-}" == 1 && ( "$cmd" == make\ * || "$cmd" == npm\ run\ * ) ]]; then
+        check_command=(env -u GUARD_PROFILE_OVERRIDE -u GUARD_COMPARE_FINDINGS "${check_command[@]}")
     fi
     # stdin von /dev/null: kein Check darf auf eine Eingabe warten und haengen.
     timeout --signal=TERM --kill-after=30 "$this_timeout" \
@@ -1128,6 +1158,14 @@ for def in "${CHECK_DEFS[@]}"; do
     emit "$id" "$label" "$area" "$status" "$cmd" "docs/.guard/logs/$id.log" "$note" "$code" "$duration"
     print_row "$status" "$label" "${duration}s${note:+ · $note}"
 done
+
+if [ -n "$BASELINE_REF" ]; then
+    source "$SCRIPT_DIR/lib/guard_baseline.sh"
+    if ! measure_baseline; then
+        echo "Kann den Basisvergleich nicht vorbereiten." >&2
+        exit 2
+    fi
+fi
 
 RUN_DURATION=$(( $(date +%s) - RUN_START ))
 
@@ -1227,6 +1265,17 @@ if ! jq -en \
     echo "Kann Ergebnis-JSON nicht erzeugen; bisheriges Ergebnis bleibt erhalten." >&2
     exit 2
 fi
+
+BASELINE_STATUS=""
+if [ -n "$BASELINE_REF" ]; then
+    # Der Vergleich ergänzt das Ergebnis atomar vor der Veröffentlichung.
+    # Die Basis (inklusive ihrer Logs) bleibt im privaten temporären Checkout.
+    if ! compare_baseline; then
+        echo "Kann den Basisvergleich nicht in den Bericht schreiben." >&2
+        exit 2
+    fi
+fi
+
 if ! mv -fT -- "$RESULTS_OUTPUT_TMP" "$RESULTS_JSON"; then
     echo "Kann Ergebnis-JSON nicht veröffentlichen; bisheriges Ergebnis bleibt erhalten." >&2
     exit 2
@@ -1254,9 +1303,19 @@ else
     echo "$VERDICT"
 fi
 
+if [ -n "$BASELINE_STATUS" ]; then
+    printf 'BASISVERGLEICH: %s · %s @ %s · %s\n' \
+        "$BASELINE_STATUS" "$BASELINE_REF" "${BASELINE_COMMIT:-—}" "$BASELINE_COUNTS"
+fi
+
 case "$VERDICT" in
     UNSAFE)                     exit 3 ;;
     WORKTREE_CHANGED_DURING_RUN) exit 5 ;;
+esac
+if [ "$BASELINE_STATUS" = MISSING ]; then
+    exit 2
+fi
+case "$VERDICT" in
     FAIL|INCOMPLETE)            exit 1 ;;
     PASS|PASS_WITH_GAPS)        exit 0 ;;
 esac

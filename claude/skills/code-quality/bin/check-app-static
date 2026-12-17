@@ -89,6 +89,7 @@ findings = 0
 # BEFUND- und Hinweis-Zeile, damit Befunde über Läufe vergleichbar sind und
 # Ausnahmen gezielt auf eine Regel zeigen können.
 CHECK_ID = "app-static"
+UNLIMITED_FINDINGS = os.environ.get("GUARD_COMPARE_FINDINGS") == "1"
 RULE = ""
 
 
@@ -636,7 +637,7 @@ def part_s6_money_float(project_path: str) -> None:
             if not is_float:
                 continue
             total += 1
-            if shown < 10:
+            if UNLIMITED_FINDINGS or shown < 10:
                 here.append(
                     f"{rel}:{idx + 1}: Geldbetrag {name} als float — "
                     f"Rundungsfehler; decimal (string) oder Ganzzahl in Cent verwenden"
@@ -645,7 +646,7 @@ def part_s6_money_float(project_path: str) -> None:
     if here:
         for msg in here:
             finding(msg)
-        if total > 10:
+        if not UNLIMITED_FINDINGS and total > 10:
             hint(f"… und {total - 10} weitere Geldbeträge als float")
     else:
         ok("Geldbeträge in Entity-Properties: keine als float")
@@ -825,7 +826,7 @@ def part_s10_translation_placeholders(project_path: str) -> None:
                 all_findings.append(msg)
 
     if all_findings:
-        for msg in all_findings[:15]:
+        for msg in (all_findings if UNLIMITED_FINDINGS else all_findings[:15]):
             finding(msg)
         if len(all_findings) > 15:
             hint(f"… und {len(all_findings) - 15} weitere")
@@ -1170,11 +1171,11 @@ def part_h1_sql(project_path: str) -> None:
             if not SQL_TAINT_RE.search(call):
                 continue
             total += 1
-            if shown < 10:
+            if UNLIMITED_FINDINGS or shown < 10:
                 line = text.count("\n", 0, m.start()) + 1
                 hint(f"{rel}:{line}: SQL mit eingesetzter Variable — Parameter verwenden")
                 shown += 1
-    if total > 10:
+    if not UNLIMITED_FINDINGS and total > 10:
         hint(f"… und {total - 10} weitere")
 
 
@@ -1294,7 +1295,7 @@ def part_h2_raw_twig(project_path: str) -> None:
             f"{total}× |raw in {templ_count} Templates — jede Stelle braucht "
             f"bereinigtes HTML (z. B. html_sanitizer)"
         )
-        for rel, i, _ in hits[:5]:
+        for rel, i, _ in (hits if UNLIMITED_FINDINGS else hits[:5]):
             hint(f"{rel}:{i}: |raw — unsicheres HTML, bereinigtes verwenden (z. B. html_sanitizer)")
 
     extra = []
@@ -1315,9 +1316,9 @@ def part_h2_raw_twig(project_path: str) -> None:
         text = _read_text(path) or ""
         for m in re.finditer(r"\b(?:new\s+)?Markup\s*\(", text):
             extra.append((path, text.count("\n", 0, m.start()) + 1, "Markup"))
-    for path, line, kind in extra[:5]:
+    for path, line, kind in (extra if UNLIMITED_FINDINGS else extra[:5]):
         hint(f"{relative(project_path, path)}:{line}: {kind} — Ausgabe kontextgerecht escapen")
-    if len(extra) > 5:
+    if not UNLIMITED_FINDINGS and len(extra) > 5:
         hint(f"… und {len(extra) - 5} weitere unsichere Ausgaben")
 
 
@@ -1433,10 +1434,10 @@ def part_h6_typescript(project_path: str) -> None:
         for i, line in enumerate(text.splitlines(), 1):
             if re.search(r"\beval\s*\(", line) or "new Function(" in line:
                 total += 1
-                if shown < 5:
+                if UNLIMITED_FINDINGS or shown < 5:
                     hint(f"{relative(project_path, path)}:{i}: eval/new Function — unsichere Code-Ausführung")
                     shown += 1
-    if total > 5:
+    if not UNLIMITED_FINDINGS and total > 5:
         hint(f"… und {total - 5} weitere")
 
 
@@ -1512,7 +1513,7 @@ def part_h7_http_timeouts(project_path: str) -> None:
             if "timeout" in _split_call(text, m.end() - 1):
                 continue
             total_client += 1
-            if shown_client < 10:
+            if UNLIMITED_FINDINGS or shown_client < 10:
                 line = text.count("\n", 0, m.start()) + 1
                 here.append(
                     f"{rel}:{line}: HTTP-Client ohne timeout — Timeouts "
@@ -1521,7 +1522,7 @@ def part_h7_http_timeouts(project_path: str) -> None:
                 shown_client += 1
         for m in FILE_GET_HTTP_RE.finditer(text):
             total_fileget += 1
-            if shown_fileget < 10:
+            if UNLIMITED_FINDINGS or shown_fileget < 10:
                 line = text.count("\n", 0, m.start()) + 1
                 here.append(
                     f"{rel}:{line}: ohne Timeout und Fehlerbehandlung — "
@@ -1574,7 +1575,7 @@ def part_h8_php_hints(project_path: str) -> None:
 
             for _ in AT_SUPPRESS_RE.finditer(code):
                 suppress_total += 1
-                if suppress_shown < 5:
+                if UNLIMITED_FINDINGS or suppress_shown < 5:
                     hint(f"{rel}:{i}: @-Fehlerunterdrückung versteckt Fehler")
                     suppress_shown += 1
 
@@ -1582,7 +1583,7 @@ def part_h8_php_hints(project_path: str) -> None:
                 call = _split_call(code, m.end() - 1)
                 if "JSON_THROW_ON_ERROR" not in call:
                     json_total += 1
-                    if json_shown < 5:
+                    if UNLIMITED_FINDINGS or json_shown < 5:
                         hint(
                             f"{rel}:{i}: json_decode ohne JSON_THROW_ON_ERROR "
                             f"— Fehler und gültiges null sind nicht "
@@ -1592,18 +1593,18 @@ def part_h8_php_hints(project_path: str) -> None:
 
             for _ in REQUEST_CAST_RE.finditer(code):
                 cast_total += 1
-                if cast_shown < 5:
+                if UNLIMITED_FINDINGS or cast_shown < 5:
                     hint(
                         f"{rel}:{i}: fehlende Eingabe wird still zu "
                         f"0/''/false — validieren statt casten"
                     )
                     cast_shown += 1
 
-    if suppress_total > 5:
+    if not UNLIMITED_FINDINGS and suppress_total > 5:
         hint(f"… und {suppress_total - 5} weitere @-Fehlerunterdrückungen")
-    if json_total > 5:
+    if not UNLIMITED_FINDINGS and json_total > 5:
         hint(f"… und {json_total - 5} weitere json_decode ohne JSON_THROW_ON_ERROR")
-    if cast_total > 5:
+    if not UNLIMITED_FINDINGS and cast_total > 5:
         hint(f"… und {cast_total - 5} weitere gecastete Eingaben")
 
 
@@ -1656,10 +1657,10 @@ def part_h9_raw_request(project_path: str) -> None:
                 kind = "zahl" if NUMERIC_LIST_RE.fullmatch(name) else "allgemein"
                 hits[kind].append((relative(project_path, path), i, name))
     for kind, entries in hits.items():
-        for rel, line, name in entries[:5]:
+        for rel, line, name in (entries if UNLIMITED_FINDINGS else entries[:5]):
             detail = "Zahl-/Listenparameter: Positivliste oder Typvalidierung" if kind == "zahl" else "Eingabe validieren"
             hint(f"{rel}:{line}: rohe Request-Eingabe {name} — {detail}")
-        if len(entries) > 5:
+        if not UNLIMITED_FINDINGS and len(entries) > 5:
             hint(f"… und {len(entries) - 5} weitere rohe Request-Eingaben ({kind})")
 
 
@@ -1730,9 +1731,9 @@ def part_h11_frontend_html(project_path: str) -> None:
                                     "HTML-Sink mit data-*-Wert — Eingabe vor Ausgabe bereinigen")
                 else:
                     hits.append((rel, i, m.group().split("=")[0].strip()))
-    for rel, line, kind in hits[:5]:
+    for rel, line, kind in (hits if UNLIMITED_FINDINGS else hits[:5]):
         hint(f"{rel}:{line}: {kind} — HTML aus Eingaben vor Ausgabe bereinigen")
-    if len(hits) > 5:
+    if not UNLIMITED_FINDINGS and len(hits) > 5:
         hint(f"… und {len(hits) - 5} weitere HTML-Sinks im Frontend")
 
 
@@ -1799,9 +1800,9 @@ def part_h12_php_output(project_path: str) -> None:
             call = _split_call(text, m.end() - 1)
             if re.search(r"['\"][^'\"]*<[^'\"]*>[^'\"]*['\"]\s*\.\s*\$\w+", call) or re.search(r"\$\w+\s*\.\s*['\"][^'\"]*<[^'\"]*>[^'\"]*['\"]", call):
                 hits.append((relative(project_path, path), text.count("\n", 0, m.start()) + 1, "HTML-String in Response"))
-    for rel, line, kind in hits[:5]:
+    for rel, line, kind in (hits if UNLIMITED_FINDINGS else hits[:5]):
         hint(f"{rel}:{line}: {kind} mit Variable — Ausgabe kontextgerecht escapen")
-    if len(hits) > 5:
+    if not UNLIMITED_FINDINGS and len(hits) > 5:
         hint(f"… und {len(hits) - 5} weitere PHP-Ausgaben")
 
 

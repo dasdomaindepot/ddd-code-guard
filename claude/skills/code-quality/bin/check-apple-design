@@ -28,6 +28,7 @@ from collections import defaultdict
 from lib.guard_profile import FileExclusions
 
 CHECK_ID = "apple-design"
+UNLIMITED_FINDINGS = os.environ.get("GUARD_COMPARE_FINDINGS") == "1"
 RULE = ""
 HITS = defaultdict(list)
 SEEN = set()
@@ -265,9 +266,10 @@ def main() -> int:
     global RULE
     for rule in ("AD1", "AD2", "AD3", "AD4", "AD5", "AD6", "AD7", "AD9", "AD10"):
         RULE = rule
-        for rel, line, detail in HITS[rule][:10]:
+        hits = HITS[rule]
+        for rel, line, detail in (hits if UNLIMITED_FINDINGS else hits[:10]):
             finding(f"{rel}:{line}: {detail} — HIG: {HIG[rule]}. Vertiefung: /apple-design")
-        if len(HITS[rule]) > 10:
+        if not UNLIMITED_FINDINGS and len(hits) > 10:
             hint(f"… und {len(HITS[rule]) - 10} weitere — HIG: {HIG[rule]}. Vertiefung: /apple-design")
     if any(HITS.values()):
         print(f"{sum(map(len, HITS.values()))} Befund(e).")

@@ -170,6 +170,11 @@ update. Existing files are never deleted but moved to
 In Claude Code, `/guard` runs the full review through the `code-quality`
 subagent and writes `docs/quality-report.md`.
 
+Use `code-guard --baseline origin/develop` to compare findings with a local Git
+ref. `--base REF` still selects the diff used for changed-file checks and can
+be supplied alongside `--baseline`. See [the comparison report](#befunde-mit-einem-git-stand-vergleichen)
+for the fields and exit behavior.
+
 | Exit code | Meaning |
 |---|---|
 | `0` | Policy met (`PASS` or `PASS_WITH_GAPS`) |
@@ -430,6 +435,44 @@ Exit-Codes: `0` Policy erfüllt · `1` Policy verletzt oder kein Check ausführb
 `4` Umgebung ließ sich nicht starten (`--boot`) ·
 `5` eine bereits geänderte versionierte Datei änderte sich während der Checks
 (`WORKTREE_CHANGED_DURING_RUN`).
+
+#### Befunde mit einem Git-Stand vergleichen
+
+```bash
+code-guard --baseline origin/develop
+code-guard --baseline origin/develop --base origin/main
+```
+
+`--baseline REF` misst den angegebenen lokalen Git-Commit in einem temporären
+Checkout. Der normale Lauf prüft den aktuellen Arbeitsstand. `--base REF`
+bestimmt weiterhin die Diff-Basis für Prüfungen geänderter Dateien. Beide
+Optionen sind kombinierbar.
+
+Die Basismessung verwendet das aktuelle Projektprofil, einschließlich
+`ausnahmen`, sowie dieselbe Check-Auswahl und dieselben expliziten Zeitlimits.
+Sie verwendet den Host und lässt Web-Checks und den laufenden Docker-Stack
+aus. Vorhandene lokale Abhängigkeiten und unversionierte Dateien werden nicht
+in den Checkout kopiert. Projekt- und Paket-Skripte können auf dem Host laufen.
+Verwende dafür vertrauenswürdige Refs.
+
+`docs/.guard/results.json` enthält zusätzlich `baseline` mit Ref, vollem
+Commit-Hash, Zählungen und Befunden. Der Fingerabdruck enthält Check, Regel,
+projektbezogene Datei und normalisierte Fundstelle. Zeilennummern dienen
+der Anzeige und gehen nicht in den Fingerabdruck ein. `new` steht für neue
+Befunde, `worsened` für einen höheren Schweregrad an derselben Fundstelle,
+`existing` für „schon in der Basis“ und `resolved` für behobene Befunde.
+Mehrfache gleiche Fundstellen werden einzeln gezählt. Der Bericht erfasst
+strukturierte Diagnosen aus den Check-Logs. Meldet ein Werkzeug nur einen
+Fehler ohne auswertbaren Einzelbefund, bleibt der Check als Vergleichslücke
+sichtbar.
+
+Bei fehlender Basis oder fehlender Vergleichsmessung lautet
+`baseline.status` `MISSING`. Messbare Checks bleiben im Vergleich sichtbar.
+Befunde ohne Gegenmessung stehen als `uncompared` oder `baseline_only` im
+Bericht. Das aktuelle Gesamtverdikt steht weiterhin in `verdict`. Ein
+vollständiger Vergleich übernimmt den normalen Exit-Code, auch bei
+unverändertem Altbestand. `MISSING` ergibt Exit 2. Die Seiteneffekt-Exits
+3 und 5 haben Vorrang.
 
 Für erwartete Regeneration wie bei `config/reference.php` gibt es im
 Projektprofil die Option `generierte_dateien`. Git zeigt den erzeugten Diff

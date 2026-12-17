@@ -85,6 +85,7 @@ output = []
 
 # Stabile Regel-ID der gerade gemeldeten Prüfung (#1957), siehe _rid().
 CHECK_ID = "error-visibility"
+UNLIMITED_FINDINGS = os.environ.get("GUARD_COMPARE_FINDINGS") == "1"
 RULE = ""
 
 
@@ -542,7 +543,7 @@ def render_events(path: str, events):
         by_type.setdefault(ev[0], []).append(ev)
     for _t in sorted(by_type):
         evs = sorted(by_type[_t], key=lambda e: e[3])
-        shown = evs[:5]
+        shown = evs if UNLIMITED_FINDINGS else evs[:5]
         rest = len(evs) - len(shown)
         global RULE
         RULE = f"E{_t}"
