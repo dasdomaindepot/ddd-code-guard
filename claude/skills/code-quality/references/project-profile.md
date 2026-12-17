@@ -203,7 +203,7 @@ im Commit macht einen G9-Befund zum Hinweis.
 ein Dateipfad oder Verzeichnispräfix. Jeder Eintrag braucht `grund`; fehlende
 Gründe und abgelaufene Einträge gelten nicht. Die dateibasierten Checks
 (`apple-design`, `app-static`, `error-visibility`, `migrations`,
-`house-rules`) überspringen betroffene Dateien und melden einmal die Anzahl.
+`house-rules`, `url-sinks`) überspringen betroffene Dateien und melden einmal die Anzahl.
 `secrets`, `gate-integrity`, `auth-policy` und `versions` berücksichtigen
 `dateien_aus` ausdrücklich nicht, damit Geheimnisse, Abschwächungen von Gates,
 Login-Regeln und Supportende sichtbar bleiben. Wer einen davon nicht will,

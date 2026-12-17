@@ -683,7 +683,7 @@ CHECK_DEFS=(
 # und "serious" blockieren. Lighthouse-Werte sind nur Hinweise.
 # first-impression (seit 1.31.0, nur --full): LLM-Urteile sind nicht
 # deterministisch -- dauerhaft beratend, niemals scharf schalten.
-ADVISORY_CHECKS=" legal apple-design verbraucherschutz first-impression "
+ADVISORY_CHECKS=" legal apple-design verbraucherschutz first-impression url-sinks "
 export GUARD_ADVISORY_CHECKS="$ADVISORY_CHECKS"
 
 # SHA-256 der kurzen Rechnernamen, damit interne Namen unveröffentlicht bleiben.

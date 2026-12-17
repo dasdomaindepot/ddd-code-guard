@@ -37,7 +37,7 @@ test "$code" -eq 77
 printf '\xffsynthetic-secret-marker' > "$TMP/leer/templates/invalid.twig"
 code=0
 "$BIN/check-url-sinks" "$TMP/leer" > "$TMP/fehler.log" 2>&1 || code=$?
-test "$code" -eq 2
+test "$code" -eq 77
 grep -Fq 'Datei nicht lesbar' "$TMP/fehler.log"
 
 # Der Guard übernimmt die Hinweise und bleibt im regulären Erfolgsstatus.

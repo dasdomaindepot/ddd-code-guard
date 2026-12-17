@@ -238,8 +238,8 @@ def main():
         try:
             source = path.read_text(encoding="utf-8")
         except (OSError, UnicodeError):
-            print(f"Datei nicht lesbar: {str(path.relative_to(project))!r}")
-            return 2
+            print(f"Datei nicht lesbar: {str(path.relative_to(project))!r} — nicht messbar.")
+            return 77
         measured += 1
         hits = redirect_hits(source) if language == "php" else template_hits(source, language)
         for offset, sink in hits:

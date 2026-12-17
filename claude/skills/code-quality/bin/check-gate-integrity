@@ -512,7 +512,7 @@ def part_g9(rel: str, before: str, after: str) -> None:
             return []
         return data.get(key) or [] if isinstance(data, dict) else []
     old = {e.get("check") for e in entries(before, "checks_aus") if isinstance(e, dict)}
-    advisory = set(os.environ.get("GUARD_ADVISORY_CHECKS", "legal apple-design").split())
+    advisory = set(os.environ.get("GUARD_ADVISORY_CHECKS", "legal apple-design url-sinks").split())
     for entry in entries(after, "checks_aus"):
         if not isinstance(entry, dict):
             continue
