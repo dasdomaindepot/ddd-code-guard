@@ -160,6 +160,10 @@ edits that were reverted between observations.
 
 `docs/.guard/` hides itself from Git.
 
+For expected regeneration, such as Symfony writing `config/reference.php`, set
+`generierte_dateien` in the [project profile](claude/skills/code-quality/references/project-profile.md#erwartete-regeneration-generierte_dateien).
+The option applies to the side-effect snapshots. Git still shows the generated diff.
+
 #### Statischer Sicherheits-Audit
 
 Die Stufen orientieren sich methodisch an
@@ -390,9 +394,16 @@ Aktualisieren. Vorhandene Dateien werden nie gelöscht, sondern nach
 In Claude Code startet `/guard` das volle Review über den
 `code-quality`-Subagenten und schreibt `docs/quality-report.md`.
 
-Exit-Codes: `0` Policy erfüllt · `1` Policy verletzt · `2` Nutzungsfehler /
-kein Projekt · `3` unerwartete Nebenwirkung im Worktree (anhalten und
-nachsehen) · `4` Umgebung ließ sich nicht starten (`--boot`).
+Exit-Codes: `0` Policy erfüllt · `1` Policy verletzt oder kein Check ausführbar ·
+`2` Fehler bei Aufruf, Einrichtung, Messung oder Ergebnisausgabe ·
+`3` unerwartete Nebenwirkung im Worktree (anhalten und nachsehen) ·
+`4` Umgebung ließ sich nicht starten (`--boot`) ·
+`5` eine bereits geänderte versionierte Datei änderte sich während der Checks
+(`WORKTREE_CHANGED_DURING_RUN`).
+
+Für erwartete Regeneration wie bei `config/reference.php` gibt es im
+Projektprofil die Option `generierte_dateien`. Git zeigt den erzeugten Diff
+weiterhin an.
 
 Für den wöchentlichen Turnus per Cron gibt es `bin/guard-weekly` — Details im
 englischen Teil und in `guard-weekly --help`. Mit `--full` wird daraus ein

@@ -94,6 +94,11 @@ dateien_aus:
     grund: Eingekauftes Theme.
   - pfad: src/Generated/
     grund: Generierter Code.
+
+# Erwartete Regeneration bei der Nebenwirkungsprüfung berücksichtigen.
+generierte_dateien:
+  - pfad: config/reference.php
+    grund: Symfony erzeugt die Referenz beim Aufwärmen des Caches.
 ```
 
 Alle Schlüssel sind optional. Ein Projekt ohne Profil ist erlaubt — dann ist
@@ -159,6 +164,23 @@ Fehlt ein Wert, bestimme ihn — und nenne im Report die Quelle:
 Findest du Hinweise auf Mandanten, aber kein Profil, prüfe Achse 6 — im Zweifel
 lieber prüfen als eine Lücke übersehen. Im Report steht dann: „Profil fehlt,
 Mandantentrennung aus `src/Entity/…` abgeleitet“.
+
+## Erwartete Regeneration: `generierte_dateien`
+
+Jeder Eintrag braucht einen wörtlichen, projektrelativen Dateipfad mit
+Schrägstrichen als Trenner und einen nichtleeren `grund`. Der Guard meldet
+ungültige Einträge als Profilbefund. Metazeichen im Pfad gelten wörtlich.
+
+Bei der Nebenwirkungsprüfung vergleicht der Guard Git-Status und Prüfsummen
+ohne die erwarteten Änderungen an den angegebenen regulären Dateien.
+Das umfasst ungestagte Änderungen an Dateien mit unverändertem Index und
+neu erzeugte ungetrackte Dateien. Andere Pfade, gestagte Änderungen,
+Löschungen versionierter Dateien und Dateitypwechsel bleiben in der Prüfung.
+Die regulären Checks, einschließlich `gate-integrity`, laufen weiterhin.
+
+Die Symfony-Referenz kann versioniert bleiben. Der Guard lässt die
+regenerierte Datei im Worktree und der Diff bleibt mit
+`git diff -- config/reference.php` sichtbar.
 
 ## Ganze Checks abschalten: `checks_aus`
 

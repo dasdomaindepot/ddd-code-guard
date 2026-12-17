@@ -59,6 +59,27 @@ dateien_aus:
 
 print("OK: Projektprofil")
 
+with tempfile.TemporaryDirectory() as tmp:
+    project = Path(tmp)
+    (project / ".ai").mkdir()
+    (project / ".ai/guard-profile.yml").write_text("""generierte_dateien:
+  - pfad: 'config/reference[1].php'
+    grund: Generiert.
+  - pfad: config/reference.php
+  - pfad: /config/absolute.php
+    grund: Generiert.
+  - pfad: config/../outside.php
+    grund: Generiert.
+  - pfad: config/
+    grund: Generiert.
+  - muster: 'config/*.php'
+    grund: Generiert.
+""", encoding="utf-8")
+    profile = Profile(project, "app-static")
+    assert profile.generated_files == ["config/reference[1].php"]
+    assert len(profile.problems) == 5
+    assert profile.file_excluded("config/reference[1].php") is None
+
 
 def git(project, *args):
     subprocess.run(["git", "-C", str(project), *args], check=True, capture_output=True)

@@ -49,6 +49,7 @@ class Profile:
         self.exceptions = []
         self.checks_out = []
         self.files_out = []
+        self.generated_files = []
         self.problems = []
         self.hints = []
         if not project:
@@ -62,6 +63,7 @@ class Profile:
             return
         self.art = data.get("projekt_art")
         self.angebot = data.get("angebot") if isinstance(data.get("angebot"), str) and data["angebot"].strip() else None
+        self.read_generated_files(data.get("generierte_dateien", []))
         for field, target in (("checks_aus", self.checks_out), ("dateien_aus", self.files_out)):
             for entry in data.get(field) or []:
                 if not isinstance(entry, dict):
@@ -103,6 +105,24 @@ class Profile:
                 self.problems.append(f"Ausnahme ohne Begründung ({check}/{entry.get('befund', '*')})")
                 continue
             self.exceptions.append(entry)
+
+    def read_generated_files(self, entries):
+        if not isinstance(entries, list):
+            self.problems.append("generierte_dateien erwartet eine Liste")
+            return
+        for entry in entries:
+            if not isinstance(entry, dict) or set(entry) != {"pfad", "grund"}:
+                self.problems.append("generierte_dateien-Eintrag erwartet pfad und grund")
+                continue
+            path, reason = entry["pfad"], entry["grund"]
+            if (not isinstance(path, str) or not path.isprintable()
+                    or any(part in {"", ".", ".."} for part in path.split("/"))):
+                self.problems.append("generierte_dateien-Eintrag ohne gültigen projektrelativen Dateipfad")
+                continue
+            if not isinstance(reason, str) or not reason.strip():
+                self.problems.append("generierte_dateien-Eintrag ohne Begründung")
+                continue
+            self.generated_files.append(path)
 
     def initial(self):
         for message in self.hints:
@@ -195,6 +215,8 @@ if __name__ == "__main__":
     profile = Profile(sys.argv[2], "")
     for check, reason in profile.disabled_checks().items():
         print(f"{check}\t{reason}")
+    for path in profile.generated_files:
+        print(f"GENERATED\t{path}")
     for message in profile.problems:
         print(f"PROBLEM\t{message}")
     for message in profile.hints:

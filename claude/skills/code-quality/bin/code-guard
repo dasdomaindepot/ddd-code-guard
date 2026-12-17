@@ -706,10 +706,19 @@ GUARD_CHECK_IDS=""
 for def in "${CHECK_DEFS[@]}"; do GUARD_CHECK_IDS+=" ${def%%|*}"; done
 export GUARD_CHECK_IDS
 declare -A DISABLED_CHECKS=()
+declare -A GENERATED_FILES=()
+GENERATED_PREFIX=""
+if [ "$IS_GIT" -eq 1 ]; then
+    PROJECT_PHYSICAL="$(pwd -P)"
+    if [[ "$PROJECT_PHYSICAL" == "$GIT_ROOT/"* ]]; then
+        GENERATED_PREFIX="${PROJECT_PHYSICAL#"$GIT_ROOT"/}/"
+    fi
+fi
 PROFILE_PROBLEMS=()
 PROFILE_HINTS=()
 while IFS=$'\t' read -r key value; do
     case "$key" in
+        GENERATED) GENERATED_FILES["$GENERATED_PREFIX$value"]=1 ;;
         PROBLEM) PROFILE_PROBLEMS+=("$value") ;;
         HINWEIS) PROFILE_HINTS+=("$value") ;;
         '') ;;
@@ -864,12 +873,41 @@ worktree_status() {
     git -C "$GIT_ROOT" status --porcelain=v1 "$@" -- . ':(glob,exclude)**/docs/.guard/**' 2>/dev/null
 }
 
+# Exclude only the exact path of a regular generated file. Keep staged
+# changes, tracked deletions and type changes in the snapshots.
+filtered_worktree_status() (
+    cd "$GIT_ROOT" || return 1
+    local entry path
+    worktree_status -z --no-renames "$@" | while IFS= read -r -d '' entry; do
+        path="${entry:3}"
+        case "$entry" in
+            " M "*|"?? "*)
+                if [[ -n "${GENERATED_FILES[$path]:-}" && -f "$path" && ! -L "$path" ]]; then
+                    continue
+                fi
+                ;;
+        esac
+        printf '%s\0' "$entry"
+    done
+)
+
+worktree_status_summary() {
+    if [ "${#GENERATED_FILES[@]}" -eq 0 ]; then
+        worktree_status -uall
+    else
+        local entry
+        filtered_worktree_status -uall | while IFS= read -r -d '' entry; do
+            printf '%s%q\n' "${entry:0:3}" "${entry:3}"
+        done
+    fi
+}
+
 # NUL-getrennte Pfade erlauben auch Zeilenumbrüche in Dateinamen.
 # Nur Prüfsummen gehen in den Vergleich ein. Symlinks werden nicht verfolgt.
 tracked_worktree_fingerprint() (
     cd "$GIT_ROOT" || return 1
     local entry path
-    worktree_status -z -uno --no-renames | while IFS= read -r -d '' entry; do
+    filtered_worktree_status -uno | while IFS= read -r -d '' entry; do
         path="${entry:3}"
         printf '%s\0' "$entry"
         if [ -L "$path" ]; then
@@ -884,7 +922,7 @@ tracked_worktree_fingerprint() (
 
 if [ "$IS_GIT" -eq 1 ]; then
     # -uall erfasst jede neue Datei, auch in bereits ungetrackten Ordnern.
-    if ! BASELINE="$(worktree_status -uall | sort)" ||
+    if ! BASELINE="$(worktree_status_summary | sort)" ||
        ! BASELINE_FINGERPRINT="$(tracked_worktree_fingerprint 2>/dev/null)"; then
         echo "Kann Worktree-Zustand vor den Checks nicht erfassen." >&2
         exit 2
@@ -1092,7 +1130,7 @@ RUN_DURATION=$(( $(date +%s) - RUN_START ))
 SIDE_EFFECT=false
 WORKTREE_CHANGED=false
 if [ $IS_GIT -eq 1 ]; then
-    if ! AFTER="$(worktree_status -uall | sort)"; then
+    if ! AFTER="$(worktree_status_summary | sort)"; then
         echo "Kann Git-Status nach den Checks nicht erfassen." >&2
         exit 2
     fi

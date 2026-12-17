@@ -50,6 +50,13 @@ test:
 	    restore) git restore -- "$$EDITED_FILE" ;; \
 	    symlink) ln -sfn missing-target-b tracked-link ;; \
 	    fail-fingerprint) touch docs/.guard/fail-fingerprint ;; \
+	    regenerate) printf '%s\n' generated > config/reference.php ;; \
+	    regenerate-and-write) printf '%s\n' generated > config/reference.php; touch config/reference.php.extra ;; \
+	    regenerate-and-edit) printf '%s\n' generated-again > config/reference.php; printf '%s\n' fixture-secret-after > "$$EDITED_FILE" ;; \
+	    restore-reference) git restore -- config/reference.php ;; \
+	    stage-reference) printf '%s\n' generated > config/reference.php; git add -- config/reference.php ;; \
+	    reference-directory) rm config/reference.php; mkdir config/reference.php; touch config/reference.php/other ;; \
+	    brackets) touch 'config/reference[1].php' config/reference1.php ;; \
 	esac
 MAKE
 printf '%s\n' original > "$EDITED_FILE"
@@ -120,3 +127,44 @@ compose ps --services --filter status=running
 compose up -d
 compose down
 EXPECTED
+
+mkdir -p .ai config
+printf '%s\n' original > config/reference.php
+git add -- config/reference.php
+git -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm Reference
+
+# The same regeneration is unsafe by default and passes with the profile.
+assert_verdict regenerate 3 UNSAFE true
+jq -e '.side_effect.files | any(contains("config/reference.php"))' docs/.guard/results.json >/dev/null
+git restore -- config/reference.php
+cat > .ai/guard-profile.yml <<'YAML'
+generierte_dateien:
+  - pfad: config/reference.php
+    grund: Regeneration beim Aufwärmen des Symfony-Caches.
+  - pfad: 'config/reference[1].php'
+    grund: Generierte Testdatei.
+YAML
+assert_verdict regenerate 0 PASS false
+git diff -- config/reference.php > reference.diff
+grep -Fxq -- '-original' reference.diff
+grep -Fxq -- '+generated' reference.diff
+git diff --cached --quiet -- config/reference.php
+assert_verdict restore-reference 0 PASS false
+
+# A neighboring file still yields UNSAFE and an already dirty file still
+# yields WORKTREE_CHANGED_DURING_RUN, even during regeneration.
+assert_verdict regenerate-and-write 3 UNSAFE true
+jq -e '.side_effect.files | length == 1 and any(endswith("config/reference.php.extra"))' docs/.guard/results.json >/dev/null
+rm config/reference.php.extra
+printf '%s\n' fixture-secret-before > "$EDITED_FILE"
+assert_verdict regenerate-and-edit 5 WORKTREE_CHANGED_DURING_RUN false
+git restore -- "$EDITED_FILE"
+assert_verdict stage-reference 3 UNSAFE true
+git restore --staged --worktree -- config/reference.php
+assert_verdict reference-directory 3 UNSAFE true
+jq -e '.side_effect.files | any(endswith("config/reference.php/other"))' docs/.guard/results.json >/dev/null
+rm config/reference.php/other
+rmdir config/reference.php
+git restore -- config/reference.php
+assert_verdict brackets 3 UNSAFE true
+jq -e '.side_effect.files | length == 1 and any(endswith("config/reference1.php"))' docs/.guard/results.json >/dev/null
