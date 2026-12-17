@@ -3,7 +3,8 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-python3 - "$HERE" <<'PY'
+# Auch beim Start aus einer normalen Shell muss der Kindprozess SIG_IGN überwinden.
+env --ignore-signal=HUP,INT,TERM python3 - "$HERE" <<'PY'
 import os
 from pathlib import Path
 import signal

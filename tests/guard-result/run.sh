@@ -78,7 +78,8 @@ for fault in fail empty term; do
     expected=2
     [ "$fault" != term ] || expected=143
     PATH="$TMP/bin:$PATH" REAL_JQ="$REAL_JQ" WRITER_FAULT="$fault" \
-        "$WRITER" --project "$PROJECT" --only test --quiet > "$TMP/writer-output" 2>&1 || writer_exit=$?
+        env --default-signal=TERM -- "$WRITER" --project "$PROJECT" --only test --quiet \
+        > "$TMP/writer-output" 2>&1 || writer_exit=$?
     if [ "$writer_exit" -ne "$expected" ] || ! cmp -s "$RESULT" "$TMP/previous" ||
             compgen -G "$PROJECT/docs/.guard/.results.json.*" > /dev/null; then
         printf 'Writer failed to preserve the previous result or clean up (%s, exit %s)\n' "$fault" "$writer_exit" >&2

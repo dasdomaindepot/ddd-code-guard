@@ -34,6 +34,8 @@ def wait_until(ready, description, seconds, process=None):
 
 @contextmanager
 def process_group(command, **kwargs):
+    # Bash kann beim Start ignorierte Signale später nicht per trap fangen.
+    command = ["env", "--default-signal=HUP,INT,TERM", "--", *command]
     with subprocess.Popen(command, start_new_session=True, **kwargs) as process:
         try:
             yield process

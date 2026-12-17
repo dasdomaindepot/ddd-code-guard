@@ -46,7 +46,8 @@ fixture_server_start() {
                 exec {fd}>&-
             fi
         done
-        exec "$@"
+        # Der EXIT-Trap beendet den Server mit TERM.
+        exec env --default-signal=TERM -- "$@"
     ) &
     fixture_server_pids+=("$!")
     fixture_server_starting=0
