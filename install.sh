@@ -24,6 +24,7 @@ set -uo pipefail
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DRY_RUN=0
 FORCE=0
+COMMIT_MSG=0
 STAMP="$(date +%Y%m%d-%H%M%S)"
 # Sicherungen liegen bewusst ausserhalb von ~/.claude und ~/.config/opencode.
 BACKUP_DIR="$HOME/.claude-config-backups/$STAMP"
@@ -36,6 +37,7 @@ Verwendung: ./install.sh [OPTIONEN]
 
   --dry-run   nur zeigen, was passieren wuerde
   --force     fremde Symlinks ohne Rueckfrage ersetzen
+  --commit-msg  nur den Commit-Nachrichten-Hook im aktuellen Git-Worktree installieren
   -h, --help  diese Hilfe
 
 Echte Dateien am Zielort werden nie geloescht, sondern nach
@@ -47,10 +49,45 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --dry-run) DRY_RUN=1; shift ;;
         --force)   FORCE=1; shift ;;
+        --commit-msg) COMMIT_MSG=1; shift ;;
         -h|--help) usage; exit 0 ;;
         *) echo "Unbekannte Option: $1" >&2; usage >&2; exit 2 ;;
     esac
 done
+
+install_commit_msg() {
+    local worktree hooks source dest
+    worktree="$(git rev-parse --show-toplevel 2>/dev/null)" || {
+        echo 'Für --commit-msg zuerst in den gewünschten Git-Worktree wechseln.' >&2
+        return 2
+    }
+    hooks="$(git -C "$worktree" rev-parse --path-format=absolute --git-path hooks)" || return 1
+    source="$REPO_DIR/.githooks/commit-msg"
+    dest="$hooks/commit-msg"
+    if [ ! -x "$source" ]; then
+        echo 'Die ausführbare Vorlage für commit-msg fehlt.' >&2
+        return 1
+    fi
+    if [ "$dest" -ef "$source" ]; then
+        printf 'commit-msg ist bereits installiert: %s\n' "$dest"
+        return 0
+    fi
+    if [ -e "$dest" ] || [ -L "$dest" ]; then
+        printf 'Vorhandener commit-msg-Hook bleibt bestehen: %s\n' "$dest" >&2
+        return 1
+    fi
+    if [ "$DRY_RUN" -eq 1 ]; then
+        printf 'Würde commit-msg installieren: %s\n' "$dest"
+        return 0
+    fi
+    mkdir -p -- "$hooks" && ln -sT -- "$source" "$dest" || return 1
+    printf 'commit-msg installiert: %s\n' "$dest"
+}
+
+if [ "$COMMIT_MSG" -eq 1 ]; then
+    install_commit_msg
+    exit "$?"
+fi
 
 if [ -t 1 ]; then
     C_RESET=$'\033[0m'; C_DIM=$'\033[2m'

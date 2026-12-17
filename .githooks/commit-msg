@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+hook="$(readlink -f -- "${BASH_SOURCE[0]}")" || exit 1
+check="${hook%/*}/../claude/skills/code-quality/bin/check-commit-message"
+if [ ! -x "$check" ]; then
+    echo 'commit-msg: Die Commit-Nachrichtenprüfung fehlt oder ist nicht ausführbar.' >&2
+    exit 1
+fi
+
+# Die Hook-Version kennt ihr eigenes Inventar, auch wenn ein älterer Guard
+# im selben Prozessbaum läuft.
+unset GUARD_CHECK_IDS
+status=0
+"$check" --git-hook "$1" --nur-mit-profil || status=$?
+[ "$status" -ne 78 ] || exit 0
+exit "$status"

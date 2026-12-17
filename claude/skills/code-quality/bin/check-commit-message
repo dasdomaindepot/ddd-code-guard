@@ -2,6 +2,7 @@
 """Commit-Nachricht anhand des Projektprofils prüfen."""
 
 import argparse
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -9,35 +10,71 @@ import sys
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 from commit_message import CHECK_ID, findings, ticket_mode
-from guard_profile import ProfileReadError
+from guard_profile import Profile, ProfileReadError
+
+
+def git_output(project, *args, data=None):
+    return subprocess.check_output(
+        ["git", "-C", project, *args], input=data, stderr=subprocess.DEVNULL,
+    )
+
+
+def read_hook_message(project, filename):
+    raw = Path(filename).read_bytes()
+    cleanup = git_output(project, "config", "--default", "default", "--get", "commit.cleanup").strip()
+    editing = os.environ.get("GIT_EDITOR") != ":"
+    if cleanup == b"default":
+        cleanup = b"strip" if editing else b"whitespace"
+
+    # Git fügt bei scissors und bei ausführlichen Editor-Vorlagen eine Schnittlinie ein.
+    marker = b"------------------------ >8 ------------------------\n"
+    if marker in raw:
+        scissors = git_output(project, "stripspace", "--comment-lines", data=marker)
+        before, boundary, after = (b"\n" + raw).partition(b"\n" + scissors)
+        if boundary and (
+            (editing and cleanup == b"scissors")
+            or git_output(project, "stripspace", "--strip-comments", data=after).startswith(b"diff --git ")
+        ):
+            raw = before[1:]
+    if cleanup == b"verbatim":
+        return raw
+    strip_args = ["--strip-comments"] if cleanup == b"strip" else []
+    return git_output(project, "stripspace", *strip_args, data=raw)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("projekt", nargs="?", default=".")
-    parser.add_argument("--datei", help="Bereinigte Nachricht aus Datei oder von stdin (-); sonst Git HEAD")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--datei", help="Bereinigte Nachricht aus Datei oder von stdin (-); sonst Git HEAD")
+    source.add_argument("--git-hook", metavar="DATEI", help="Nachricht aus dem commit-msg-Hook")
     parser.add_argument("--nur-mit-profil", action="store_true", help="Ohne commit_ticketnummer überspringen")
     args = parser.parse_args()
 
     try:
+        if args.git_hook is not None and CHECK_ID in Profile(args.projekt, "").disabled_checks():
+            return 78
         mode = ticket_mode(args.projekt)
     except ProfileReadError as error:
         print(f"BEFUND   [{CHECK_ID}/profil] {error}", file=sys.stderr)
         return 2
+    except TypeError:
+        print(f"BEFUND   [{CHECK_ID}/profil] Ungültiger Eintrag im Projektprofil", file=sys.stderr)
+        return 2
     if mode is None and args.nur_mit_profil:
-        print("Commit-Prüfung im Projektprofil nicht aktiviert (commit_ticketnummer fehlt)")
+        if args.git_hook is None:
+            print("Commit-Prüfung im Projektprofil nicht aktiviert (commit_ticketnummer fehlt)")
         return 78
 
     try:
-        if args.datei == "-":
+        if args.git_hook is not None:
+            raw = read_hook_message(args.projekt, args.git_hook)
+        elif args.datei == "-":
             raw = sys.stdin.buffer.read()
         elif args.datei is not None:
             raw = Path(args.datei).read_bytes()
         else:
-            raw = subprocess.check_output(
-                ["git", "-C", args.projekt, "log", "-1", "--encoding=UTF-8", "--format=%B", "HEAD", "--"],
-                stderr=subprocess.DEVNULL,
-            )
+            raw = git_output(args.projekt, "log", "-1", "--encoding=UTF-8", "--format=%B", "HEAD", "--")
         message = raw.decode("utf-8")
     except (OSError, UnicodeError, subprocess.CalledProcessError):
         print(f"BEFUND   [{CHECK_ID}/eingabe] Commit-Nachricht nicht als UTF-8 lesbar", file=sys.stderr)

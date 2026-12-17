@@ -260,6 +260,31 @@ guarded by gate-integrity rule G9.
 
 Thresholds live in `claude/skills/code-quality/guard-policy.yml`.
 
+### Commit-message hook
+
+Set `commit_ticketnummer` to `pflicht`, `aus` or `verboten` in the target
+repository's `.ai/guard-profile.yml`. These values require, ignore or forbid
+ticket references. All three enable the German-language and umlaut checks.
+Run the following command from the target worktree, using the path to your
+ddd-code-guard checkout:
+
+```bash
+/path/to/ddd-code-guard/install.sh --commit-msg
+```
+
+The installer adds a symlink in Git's active hooks directory. It preserves
+`core.hooksPath`, `pre-commit` and any existing `commit-msg` hook. If
+`commit-msg` is already occupied, installation exits with an explanation.
+Worktrees sharing that directory also share the hook. To uninstall, remove
+the symlink created by the installer. Keep the Guard checkout at the path
+used during installation.
+
+The hook uses the same `commit-message` check as the Guard and skips it when
+the profile leaves it inactive. It uses Python 3 and PyYAML and expects UTF-8
+commit messages. To customize Git's message cleanup, set `commit.cleanup` in
+Git configuration. Per-command `git commit --cleanup=…` overrides are invisible
+to the hook.
+
 ### Contributing
 
 Enable the pre-commit hook once per clone:
@@ -372,6 +397,30 @@ nachsehen) · `4` Umgebung ließ sich nicht starten (`--boot`).
 Für den wöchentlichen Turnus per Cron gibt es `bin/guard-weekly` — Details im
 englischen Teil und in `guard-weekly --help`. Mit `--full` wird daraus ein
 Komplett-Lauf mit allen teuren Checks (bis 4 Stunden je Check, einstellbar).
+
+### Commit-Nachrichten vor dem Commit prüfen
+
+Im Zielrepository `commit_ticketnummer` in `.ai/guard-profile.yml` auf
+`pflicht`, `aus` oder `verboten` setzen. Das Feld steuert die Prüfung von
+Ticketverweisen. Alle drei Werte aktivieren die Sprach- und Umlautprüfung.
+Im Ziel-Worktree mit dem Pfad zum ddd-code-guard-Klon ausführen:
+
+```bash
+/pfad/zu/ddd-code-guard/install.sh --commit-msg
+```
+
+Der Installer legt einen Symlink im aktiven Hook-Verzeichnis an. Er erhält
+`core.hooksPath`, den `pre-commit`-Hook und einen vorhandenen `commit-msg`-Hook.
+Ist `commit-msg` bereits belegt, bricht die Installation mit einem Hinweis ab.
+Worktrees mit gemeinsamem Hook-Verzeichnis teilen sich den Hook. Zum Rückbau
+den angelegten Symlink entfernen. Der Guard-Klon muss am Installationspfad
+verfügbar bleiben.
+
+Der Hook verwendet denselben Check `commit-message` wie der Guard und
+überspringt ihn bei inaktivem Profil. Er benötigt Python 3 und PyYAML und
+erwartet UTF-8-Nachrichten. Abweichende Bereinigungsregeln in Git über
+`commit.cleanup` konfigurieren. Einmalige Optionen wie `git commit --cleanup=…`
+sind für den Hook unsichtbar.
 
 ### Mitentwickeln
 
