@@ -1,0 +1,477 @@
+#!/usr/bin/env python3
+"""Baut und startet lokale Compose-Dienste in einem eigenen Testprojekt."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import signal
+import stat
+import subprocess
+import tempfile
+import time
+import uuid
+
+from diff_lines import base_commit, git
+
+COMPOSE_FILES = ("compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml")
+OVERRIDE_FILES = (
+    "compose.override.yml", "compose.override.yaml",
+    "docker-compose.override.yml", "docker-compose.override.yaml",
+)
+SERVICE_KEYS = set("""
+    build image command entrypoint environment working_dir user hostname init
+    depends_on healthcheck networks volumes expose stop_grace_period stop_signal
+    ports container_name restart pull_policy labels profiles platform env_file read_only
+""".split())
+BUILD_KEYS = {"context", "dockerfile", "args", "target", "platforms"}
+NETWORK_ERROR = re.compile(
+    rb"network is unreachable|no route to host|temporary failure (?:in name resolution|resolving)|"
+    rb"could not resolve|no such host|i/o timeout|unable to connect|connection (?:timed out|refused|reset)|"
+    rb"proxyconnect|tls handshake timeout|certificate signed by unknown authority|"
+    rb"403 Forbidden|network access (?:is )?(?:blocked|disabled)",
+    re.IGNORECASE,
+)
+CHECK_ID = "compose-runtime"
+
+
+class Missing(Exception):
+    pass
+
+
+class Failed(Exception):
+    pass
+
+
+class Skipped(Exception):
+    pass
+
+
+class Cancelled(Exception):
+    pass
+
+
+def cancel(_signal, _frame):
+    raise Cancelled
+
+
+def git_paths(root, *args):
+    result = subprocess.run(["git", *args], cwd=root, capture_output=True, check=True)
+    return {Path(os.fsdecode(path)) for path in result.stdout.split(b"\0") if path}
+
+
+def cron_file(path):
+    name = path.name.lower()
+    return (
+        name == "crontab" or path.suffix == ".cron" or "cron.d" in path.parts[:-1]
+        or ("docker" in path.parts[:-1] and "cron" in name and not path.suffix)
+    )
+
+
+def triggers(path):
+    name = path.name.lower()
+    return (
+        bool(re.fullmatch(r"(?:docker-)?compose(?:[.-].+)?\.ya?ml", name))
+        or name in {"makefile", "gnumakefile"} or path.suffix == ".mk"
+        or name.startswith("dockerfile") or name.endswith(".dockerfile")
+        or cron_file(path)
+    )
+
+
+def changed_paths(root, ref):
+    if git(root, "rev-parse", "--is-inside-work-tree").strip() != "true":
+        raise Missing("Git-Arbeitsbaum für Änderungserkennung fehlt")
+    base = base_commit(root, ref) or git(root, "rev-parse", "--verify", "HEAD").strip()
+    diff = ("diff", "--relative", "--no-renames", "--name-only", "-z")
+    changed = git_paths(root, *diff, *([base] if base else []), "--", ".")
+    if not base:
+        changed |= git_paths(root, *diff, "--cached", "--", ".")
+    return changed | git_paths(root, "ls-files", "--others", "--exclude-standard", "-z", "--", ".")
+
+
+def docker_call(root, args, deadline, env, phase):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise Failed(f"{phase}: Zeitlimit überschritten")
+    try:
+        # Eine eigene Prozessgruppe schließt das Compose-Plugin beim Abbruch ein.
+        with subprocess.Popen(
+            ["docker", *args], cwd=root, env=env, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
+        ) as process:
+            try:
+                stdout, stderr = process.communicate(timeout=remaining)
+            except BaseException as error:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                if isinstance(error, subprocess.TimeoutExpired):
+                    raise Failed(f"{phase}: Zeitlimit überschritten") from None
+                raise
+            return process.returncode, stdout, stderr
+    except FileNotFoundError:
+        raise Missing("Docker fehlt") from None
+
+
+def docker_checked(root, args, deadline, env, phase):
+    code, stdout, stderr = docker_call(root, args, deadline, env, phase)
+    if code == 0:
+        return stdout
+    # Docker-Ausgaben können Konfiguration, URLs mit Zugangsdaten und Build-Args enthalten.
+    if NETWORK_ERROR.search(stdout) or NETWORK_ERROR.search(stderr):
+        raise Missing(f"{phase}: Netzwerkzugriff nicht verfügbar")
+    if phase == "Compose-Konfiguration" and b"unknown flag: --format" in stderr:
+        raise Missing("Docker Compose unterstützt keine JSON-Konfiguration")
+    if phase == "Dienststart":
+        if b"invalid gateway mode" in stderr.lower():
+            raise Missing("Docker unterstützt kein isoliertes Bridge-Netz")
+        if b"unknown flag: --wait" in stderr:
+            raise Missing("Docker Compose unterstützt kein Warten auf Dienstbereitschaft")
+    raise Failed(f"{phase} fehlgeschlagen (Exit {code})")
+
+
+def local_engine(root, deadline, env):
+    code, endpoint, _ = docker_call(
+        root, ["context", "inspect", "--format", "{{.Endpoints.docker.Host}}"],
+        deadline, env, "Docker-Kontext",
+    )
+    if env.get("DOCKER_CONTEXT") or not env.get("DOCKER_HOST"):
+        endpoint = endpoint.strip().decode("utf-8", errors="replace")
+        if code:
+            raise Missing("Lokaler Docker-Kontext nicht verfügbar")
+    else:
+        endpoint = env["DOCKER_HOST"]
+    if not endpoint.startswith("unix://"):
+        raise Missing("Lokaler Docker-Daemon erforderlich")
+
+    code, version, _ = docker_call(
+        root, ["info", "--format", "{{.ServerVersion}}"], deadline, env, "Docker-Daemon",
+    )
+    if code:
+        raise Missing("Docker-Daemon nicht erreichbar")
+    if not re.match(rb"(?:2[89]|[3-9]\d|\d{3,})\.", version.strip()):
+        raise Missing("Isoliertes Bridge-Netz benötigt Docker Engine ab Version 28")
+    code, _, _ = docker_call(root, ["compose", "version"], deadline, env, "Docker Compose")
+    if code:
+        raise Missing("Docker Compose fehlt")
+
+
+def project_path(root, value):
+    path = (root / value).resolve()
+    if not path.is_relative_to(root) or ".git" in path.relative_to(root).parts:
+        raise Missing("Dateiquelle liegt außerhalb des Testprojekts")
+    return path
+
+
+def compose_path(root, value):
+    return project_path(root, value.replace("$$", "$"))
+
+
+def snapshot(root, source, scratch, deadline, copies):
+    path = compose_path(root, source)
+    if path in copies:
+        return copies[path]
+    target = scratch / "mounts" / str(len(copies)) / "data"
+    target.parent.mkdir(parents=True, exist_ok=True)
+
+    def check_deadline():
+        if time.monotonic() >= deadline:
+            raise Failed("Bind-Mount-Kopie: Zeitlimit überschritten")
+
+    def copy_file(source, destination):
+        with open(source, "rb") as input_file, open(destination, "wb") as output_file:
+            while chunk := input_file.read(1024 * 1024):
+                check_deadline()
+                output_file.write(chunk)
+        shutil.copystat(source, destination)
+
+    def ignore(directory, names):
+        check_deadline()
+        return {
+            name for name in names
+            if name in {".git", ".guard", ".worktree.env"}
+            or (Path(directory) / name) == scratch
+            or not (stat.S_ISDIR(mode := (Path(directory) / name).lstat().st_mode)
+                    or stat.S_ISREG(mode) or stat.S_ISLNK(mode))
+        }
+
+    if path.is_dir():
+        shutil.copytree(path, target, symlinks=True, ignore=ignore, copy_function=copy_file)
+    elif path.is_file():
+        copy_file(path, target)
+    else:
+        raise Missing("Bind-Mount-Quelle ist keine vorhandene Projektdatei")
+    copies[path] = str(target).replace("$", "$$")
+    return copies[path]
+
+
+def isolated_config(config, root, scratch, deadline):
+    # Nur die hier freigegebenen Optionen gelangen in einen mutierenden Docker-Aufruf.
+    # Netze und Volumes werden vollständig aus eigenen Definitionen aufgebaut.
+    services = {name: service for name, service in config["services"].items()
+                if not service.get("profiles")}
+    if not services:
+        raise Missing("Keine lokalen Compose-Dienste ohne Profil")
+    networks = {}
+    volumes = {}
+    copies = {}
+    for service in services.values():
+        if service.keys() - SERVICE_KEYS:
+            raise Missing("Compose-Dienst enthält nicht isolierbare Optionen")
+        # config hat env_file bereits in environment aufgelöst.
+        for key in ("ports", "container_name", "labels", "restart", "env_file"):
+            service.pop(key, None)
+        service["logging"] = {"driver": "local"}
+        service["cap_drop"] = ["NET_RAW"]
+        service["security_opt"] = ["no-new-privileges:true"]
+
+        build = service.get("build")
+        if build is not None:
+            if build.keys() - BUILD_KEYS:
+                raise Missing("Compose-Build enthält nicht isolierbare Optionen")
+            context = compose_path(root, build["context"])
+            if not context.is_dir():
+                raise Missing("Compose-Build benötigt einen lokalen Projektkontext")
+            dockerfile = project_path(root, context / build.get("dockerfile", "Dockerfile").replace("$$", "$"))
+            build["context"] = str(context).replace("$", "$$")
+            build["dockerfile"] = str(dockerfile).replace("$", "$$")
+            build["network"] = "none"
+            service.pop("image", None)
+            service.pop("pull_policy", None)
+
+        attachments = service.setdefault("networks", {"default": None})
+        for name, options in attachments.items():
+            settings = config.get("networks", {}).get(name, {})
+            if settings.get("external") or settings.get("driver", "bridge") != "bridge":
+                raise Missing("Compose-Dienst verwendet ein externes oder fremdes Netz")
+            if options and options.keys() - {"aliases"}:
+                raise Missing("Compose-Dienst verwendet feste Netzwerkparameter")
+            networks[name] = {
+                "internal": True,
+                "driver": "bridge",
+                "driver_opts": {"com.docker.network.bridge.gateway_mode_ipv4": "isolated"},
+            }
+
+        for mount in service.get("volumes", []):
+            kind = mount["type"]
+            if kind == "bind":
+                mount["source"] = snapshot(root, mount["source"], scratch, deadline, copies)
+                mount["bind"] = {"create_host_path": False}
+            elif kind == "volume":
+                if name := mount.get("source"):
+                    settings = config.get("volumes", {}).get(name, {})
+                    if (settings.get("external") or settings.get("driver_opts")
+                            or settings.get("driver", "local") != "local"):
+                        raise Missing("Compose-Dienst verwendet ein externes oder fremdes Volume")
+                    volumes[name] = {}
+            elif kind != "tmpfs":
+                raise Missing("Compose-Dienst verwendet einen nicht isolierbaren Mount")
+    # Ohne explizite Ausgabe weiterer Top-Level-Schlüssel bleiben etwa externe
+    # Configs, Secrets und Compose-Erweiterungen außerhalb des Testprojekts.
+    return {"services": services, "networks": networks, "volumes": volumes}
+
+
+SCHEDULE = re.compile(r"(?:@[a-z]+\s+|(?:[\w*/,-]+\s+){5})(.+)", re.IGNORECASE)
+ASSIGNMENT = re.compile(r"([A-Za-z_]\w*)\s*=\s*(.*)")
+PROGRAM = re.compile(r"[A-Za-z0-9_./+-]+")
+
+
+def cron_probes(command):
+    """Liest das Arbeitsverzeichnis und direkte Befehle ohne Shell-Auswertung."""
+    command = re.split(r"(?<!\\)%", command, maxsplit=1)[0]
+    if re.search(r"`|\$\(", command):
+        raise ValueError
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    words = list(lexer)
+    cwd = ""
+    if len(words) >= 4 and words[0] == "cd" and words[2] == "&&" and PROGRAM.fullmatch(words[1]):
+        cwd = words[1]
+        words = words[3:]
+    if not words or set(words) & {"&&", "||", ";", "|", "(", ")", "&"}:
+        raise ValueError
+    while words and (assignment := ASSIGNMENT.fullmatch(words[0])):
+        if assignment[1] == "PATH":
+            raise ValueError
+        words.pop(0)
+    if not words:
+        raise ValueError
+    programs = words[:1]
+    if words[0] == "flock":
+        # Übliche Cron-Sperre: flock [-n] /pfad/zur/sperre befehl [argumente].
+        args = words[2:] if len(words) > 1 and words[1] in {"-n", "--nonblock"} else words[1:]
+        if len(args) < 2 or not args[0].startswith("/"):
+            raise ValueError
+        programs.append(args[1])
+    for program in programs:
+        if not PROGRAM.fullmatch(program) or program.startswith("-") or program in {
+            "cd", "if", "for", "while", "exec", "env", "command", "sh", "bash",
+        }:
+            raise ValueError
+    return cwd, programs
+
+
+def check_cron(root, services, call):
+    paths = git_paths(root, "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", ".")
+    gaps = failed = False
+    for path in sorted(paths):
+        if not cron_file(path) or not (root / path).is_file():
+            continue
+        system = "cron.d" in path.parts or path.suffix == ".cron"
+        service = next((part for part in path.parts[:-1] if part in services), None)
+        if service is None:
+            service = "php" if "php" in services else next(iter(services)) if len(services) == 1 else None
+        env = {"PATH": "/usr/bin:/bin", "HOME": "", "SHELL": "/bin/sh"}
+        for number, line in enumerate(project_path(root, path).read_text().splitlines(), 1):
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if assignment := ASSIGNMENT.fullmatch(line):
+                key, value = assignment.groups()
+                env[key] = value[1:-1] if value[:1] in {"'", '"'} and value[:1] == value[-1:] else value
+                continue
+            label = f"{json.dumps(str(path), ensure_ascii=False)}:{number}"
+            schedule = SCHEDULE.fullmatch(line)
+            user_args = []
+            try:
+                if not schedule or service is None or env["SHELL"] not in {"/bin/sh", "/bin/bash"}:
+                    raise ValueError
+                command = schedule[1]
+                if system:
+                    user, command = command.split(maxsplit=1)
+                    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", user):
+                        raise ValueError
+                    user_args = ["--user", user]
+                cwd, programs = cron_probes(command)
+            except ValueError:
+                print(f"MISSING  {label}: Cron-Job nicht eindeutig prüfbar")
+                gaps = True
+                continue
+            for program in programs:
+                code, _, _ = call(
+                    ["exec", "-T", *user_args, service, "/bin/sh", "-c",
+                     'cd "${2:-$HOME}" && { [ -z "$3" ] || cd "$3"; } || exit 43; '
+                     'PATH=$1; command -v -- "$4" >/dev/null || exit 42',
+                     "cron-path", env["PATH"], env["HOME"], cwd, program],
+                    "Cron-PATH-Prüfung",
+                )
+                if code == 42:
+                    print(f"BEFUND  {label}: Cron-Job findet einen Befehl über seinen PATH nicht")
+                    RULE = "cron-path"
+                    if log := os.environ.get("GUARD_RULE_LOG"):
+                        with open(log, "a", encoding="utf-8") as stream:
+                            print(f"{CHECK_ID}/{RULE}", file=stream)
+                    failed = True
+                    break
+                if code != 0:
+                    print(f"MISSING  {label}: Cron-Laufzeitumgebung nicht verfügbar")
+                    gaps = True
+                    break
+    if failed:
+        raise Failed("Cron-PATH-Prüfung fehlgeschlagen")
+    if gaps:
+        raise Missing("Cron-PATH nicht für alle Jobs messbar")
+
+
+def cleanup(scratch, compose, project, env):
+    label = f"label=com.docker.compose.project={project}"
+    for _ in range(2):
+        deadline = time.monotonic() + 10
+        try:
+            code, _, _ = docker_call(
+                scratch, [*compose, "down", "--volumes", "--rmi", "local", "--timeout", "2"],
+                deadline, env, "Abbau",
+            )
+            if code:
+                continue
+            for args in (["ps", "-aq"], ["network", "ls", "-q"]):
+                code, remaining, _ = docker_call(
+                    scratch, [*args, "--filter", label], deadline, env, "Abbaukontrolle",
+                )
+                if code or remaining.strip():
+                    break
+            else:
+                return
+        except (Failed, Missing):
+            continue
+    raise Failed("Eigener Compose-Testlauf konnte nicht vollständig abgebaut werden")
+
+
+def run(root, ref):
+    files = [name for name in COMPOSE_FILES if (root / name).is_file()]
+    if not files:
+        raise Skipped("Keine lokale Compose-Datei")
+    if not any(map(triggers, changed_paths(root, ref))):
+        raise Skipped("Keine Compose-, Make-, Dockerfile- oder Cron-Änderung")
+
+    raw_limit = os.environ.get("GUARD_COMPOSE_RUNTIME_TIMEOUT", "180")
+    if not re.fullmatch(r"[0-9]{1,4}", raw_limit) or not 1 <= int(raw_limit) <= 3500:
+        raise Failed("GUARD_COMPOSE_RUNTIME_TIMEOUT erwartet 1 bis 3500 Sekunden")
+    deadline = time.monotonic() + int(raw_limit)
+    project = f"guard-runtime-{uuid.uuid4().hex}"
+    env = {key: value for key, value in os.environ.items() if not key.startswith("COMPOSE_")}
+    local_engine(root, deadline, env)
+
+    source = ["compose", "-p", project, "-f", files[0]]
+    overrides = OVERRIDE_FILES[:2] if files[0].startswith("compose.") else OVERRIDE_FILES[2:]
+    if override := next((name for name in overrides if (root / name).is_file()), None):
+        source += ["-f", override]
+    raw = docker_checked(root, [*source, "config", "--format", "json"], deadline, env,
+                         "Compose-Konfiguration")
+
+    with tempfile.TemporaryDirectory(prefix="guard-runtime-") as directory:
+        scratch = Path(directory)
+        config = isolated_config(json.loads(raw), root, scratch, deadline)
+        compose_file = scratch / "compose.json"
+        # Compose config gibt Dollarzeichen bereits für erneutes Einlesen maskiert aus.
+        compose_file.write_text(json.dumps(config), encoding="utf-8")
+        compose = ["compose", "-p", project, "--env-file", "/dev/null", "-f", str(compose_file)]
+        try:
+            if any("build" in service for service in config["services"].values()):
+                docker_checked(scratch, [*compose, "build"], deadline, env, "Compose-Build")
+            docker_checked(scratch, [*compose, "up", "--wait", "--no-build"], deadline, env, "Dienststart")
+            check_cron(root, config["services"], lambda args, phase: docker_call(
+                scratch, [*compose, *args], deadline, env, phase,
+            ))
+        finally:
+            # Auch nach SIGTERM und teilweise gelungenem Start bleibt die bereinigte
+            # Datei verfügbar. Der Abbau erhält unabhängig vom Lauf eine eigene Frist.
+            for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+                signal.signal(sig, signal.SIG_IGN)
+            cleanup(scratch, compose, project, env)
+    print("OK  Isolierte Compose-Dienste und Cron-PATH geprüft")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("project", nargs="?", type=Path, default=Path("."))
+    parser.add_argument("--base", default="")
+    args = parser.parse_args()
+    for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, cancel)
+    try:
+        run(args.project.resolve(), args.base)
+    except Skipped as error:
+        print(f"SKIPPED  {error}")
+        return 78
+    except Missing as error:
+        print(f"MISSING  {error}")
+        return 77
+    except Cancelled:
+        print("BEFUND  Compose-Testlauf abgebrochen")
+        return 1
+    except Failed as error:
+        print(f"BEFUND  {error}")
+        return 1
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        print("BEFUND  Projektdateien oder Compose-Modell konnten nicht verarbeitet werden")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

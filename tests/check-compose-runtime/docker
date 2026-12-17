@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""Docker-Attrappe mit einem fremden und einem für den Aufruf eigenen Stack."""
+
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+
+args = sys.argv[1:]
+work = Path(os.environ["MOCK_DIR"])
+root = work / "project"
+state = work / "own"
+phase_log = work / "phases"
+mode = os.environ.get("MOCK_MODE", "")
+assert (work / "foreign").read_text() == "fremder Container und fremdes Netz"
+
+
+def log(phase):
+    with phase_log.open("a") as out:
+        print(phase, file=out)
+
+
+if args == ["compose", "ps", "--services", "--filter", "status=running"]:
+    # Die bestehende Guard-Erkennung fragt den Projektstack nur lesend ab.
+    sys.exit(0)
+if args[:2] == ["context", "inspect"]:
+    log("context")
+    print("ssh://fixture" if mode == "remote" else "unix:///fixture.sock")
+    sys.exit(0)
+if args[0] == "info":
+    log("info")
+    print("30.0.0" if mode != "old" else "27.0.0")
+    sys.exit(1 if mode == "offline" else 0)
+if args == ["compose", "version"]:
+    sys.exit(0)
+if args[:2] in (["ps", "-aq"], ["network", "ls"]):
+    project = (work / "project-name").read_text()
+    assert args[-2:] == ["--filter", f"label=com.docker.compose.project={project}"]
+    log("check-container" if args[0] == "ps" else "check-network")
+    if state.exists():
+        print("own-id")
+    sys.exit(0)
+
+assert args[:2] == ["compose", "-p"]
+project = args[2]
+assert re.fullmatch(r"guard-runtime-[a-f0-9]{32}", project)
+assert "COMPOSE_PROJECT_NAME" not in os.environ
+if args[-3:] == ["config", "--format", "json"]:
+    assert args[3:5] == ["-f", "compose.yaml"]
+    prior = work / "project-name"
+    assert not prior.exists() or prior.read_text() != project
+    prior.write_text(project)
+    log("config")
+    php = {
+        "build": {"context": str(root), "dockerfile": "Dockerfile"},
+        "image": "fixture-app",
+        "container_name": "foreign",
+        "labels": {"proxy.enable": "true"},
+        "ports": [{"target": 8080, "published": "8080"}],
+        "environment": {"VALUE": "$$fixture-value"},
+        "volumes": [{"type": "bind", "source": str(root / "app"), "target": "/app"}],
+        "networks": {"default": None},
+    }
+    config = {
+        "services": {
+            "php": php,
+            "db": {"image": "fixture-db", "volumes": [
+                {"type": "volume", "source": "data", "target": "/data"},
+            ]},
+        },
+        "networks": {"default": {"name": "foreign-net"}},
+        "volumes": {"data": {"name": "foreign-data"}},
+    }
+    if mode == "external":
+        config["networks"]["default"]["external"] = True
+    if mode == "namespace":
+        php["network_mode"] = "container:foreign"
+    if mode == "outside-bind":
+        php["volumes"][0]["source"] = str(work)
+    if mode == "driver-volume":
+        config["volumes"]["data"]["driver_opts"] = {"device": str(work)}
+    if mode == "config-failure":
+        print("ungültiges YAML fixture-secret", file=sys.stderr)
+        sys.exit(1)
+    print(json.dumps(config))
+    sys.exit(0)
+
+assert args[3:6] == ["--env-file", "/dev/null", "-f"]
+assert project == (work / "project-name").read_text()
+config_path = Path(args[6])
+assert config_path.parent != root
+config = json.loads(config_path.read_text())
+assert config["networks"] == {"default": {
+    "internal": True, "driver": "bridge",
+    "driver_opts": {"com.docker.network.bridge.gateway_mode_ipv4": "isolated"},
+}}
+assert config["volumes"] == {"data": {}}
+assert config["services"]["db"]["image"] == "fixture-db"
+php = config["services"]["php"]
+assert not {"image", "container_name", "ports", "labels"} & php.keys()
+assert php["environment"] == {"VALUE": "$$fixture-value"}
+assert php["build"]["network"] == "none"
+assert Path(php["volumes"][0]["source"]).is_relative_to(config_path.parent)
+assert (Path(php["volumes"][0]["source"]) / "payload").read_text() == "Test"
+phase, *options = args[7:]
+log(phase)
+if phase == "build":
+    assert not options
+    if mode == "network":
+        print("dial tcp: network is unreachable fixture-secret", file=sys.stderr)
+        sys.exit(1)
+    if mode == "build-failure":
+        print("Ungültiges Dockerfile fixture-secret", file=sys.stderr)
+        sys.exit(1)
+elif phase == "up":
+    assert options == ["--wait", "--no-build"]
+    state.write_text(project)
+    (work / "started").touch()
+    if mode in {"timeout", "interrupt"}:
+        time.sleep(20)
+    if mode == "start-failure":
+        print("Healthcheck fehlgeschlagen fixture-secret", file=sys.stderr)
+        sys.exit(1)
+elif phase == "exec":
+    assert options[:6] == ["-T", "--user", "worker", "php", "/bin/sh", "-c"]
+    lookup, arg0, path, home, cwd, program = options[6:]
+    assert arg0 == "cron-path"
+    assert cwd == ""
+    assert program in {"app-job", "next-job"}
+    # Führt die Auflösung in einer lokalen Ersatzumgebung aus. Die Programme
+    # existieren als Dateien, und schon ein versehentlich ausgeführter Job wäre rot.
+    result = subprocess.run(
+        ["/bin/sh", "-c", lookup, arg0, path, home, cwd, program],
+        env={"PATH": "", "HOME": str(root)}, check=False,
+    )
+    sys.exit(result.returncode)
+elif phase == "down":
+    assert options == ["--volumes", "--rmi", "local", "--timeout", "2"]
+    if state.exists():
+        assert state.read_text() == project
+        if mode == "cleanup-retry" and not (work / "retry").exists():
+            (work / "retry").touch()
+        elif mode != "cleanup-failure":
+            state.unlink()
+else:
+    raise AssertionError(phase)

@@ -66,6 +66,7 @@ rather than improvising:
 | (all web checks) | Before any web check the guard probes the local URL once; no 200 or a redirect to another host (a catch-all for stopped projects) marks all web checks `MISSING` with that reason | `bin/code-guard` |
 | `browser-audit` | `--full` only: axe-core against WCAG 2.2 A/AA in real Chrome (contrast, ARIA, JavaScript-rendered content); critical/serious block, the rest and all Lighthouse numbers (LCP, CLS, TBT, page weight) are hints | `bin/check-browser-audit` (blocking, node ≥ 22.19 + Chrome) |
 | `first-impression` | `--full` only: blind vision review of the home page above the fold on desktop and mobile; checks whether visitors can identify the offer, audience and next action within 5–10 seconds. If the profile contains `angebot:`, compares the readings with the intended offer and suggests headline, subline and CTA. Screenshots: `docs/.guard/first-impression/`. Requires Chrome, Node and a configured vision API. | `bin/check-first-impression` (permanently advisory, python3) |
+| `compose-runtime` | `--full` only: Compose build, service startup and Cron PATH checks after Compose, Dockerfile, Make or crontab changes | `bin/check-compose-runtime` (blocking, Python 3, Git, local Docker Engine ≥ 28 and Compose) |
 
 Configure the vision API with `GUARD_VISION_URL` (base URL including `/v1`),
 `GUARD_VISION_MODEL` (any vision-capable model), and `GUARD_VISION_KEY` if needed.
@@ -105,6 +106,32 @@ Laufzeitsemantik von URL-Parsern bleiben Gegenstand des Reviews. Aliasse von
 `RedirectResponse`, dynamische Attributnamen und statische URL-Literale
 liegen außerhalb der Prüfung. Die Hinweise gelten gleichermaßen für
 Bestand und neue Stellen und lassen den Guard weiterlaufen.
+
+### Compose runtime
+
+To run only the Compose check, use `make guard GUARD_ARGS='--full --only compose-runtime --base <ref>'`.
+The check also includes staged, unstaged and unignored new files. It uses the
+standard root Compose file and its local override, with the default services.
+Makefile and `*.mk` changes trigger the same Compose run without executing Make recipes.
+`GUARD_COMPOSE_RUNTIME_TIMEOUT` sets the shared build, startup and probe budget in
+seconds (1–3500, default 180). Cleanup has its own time budget.
+
+Each run builds under a fresh Compose project name and waits for running or
+healthy services. Its bridges are internal and isolated from the host, host
+ports are omitted, and project bind mounts use temporary copies. External
+networks, shared volumes, remote build contexts and unsupported configuration
+options report `MISSING`. Build steps run without network access. Docker can
+fetch images already specified by the project. Missing Docker access or
+recognized network restrictions also report `MISSING`.
+
+The check reads `crontab`, `*.cron`, files under `cron.d/` and extensionless
+Cron-named files under `docker/`. Files under `cron.d/` and `*.cron` use the
+system crontab format with a user field. A directory named after a service
+selects that service, otherwise the check uses `php` or the sole service.
+It resolves direct commands and common `flock` wrappers with the job's PATH
+(default `/usr/bin:/bin`) and reports missing executables by file and line.
+The jobs themselves are never run. Unsupported shell constructs report
+`MISSING`.
 
 The **Tests** check (`test`, runs `make test` or `make phpunit`) defaults to
 600 seconds. To raise the limit for a project, create `.ai/guard-test-timeout`
