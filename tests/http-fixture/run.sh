@@ -10,7 +10,9 @@ import signal
 import subprocess
 import sys
 import tempfile
-import time
+
+sys.path.insert(0, str(Path(sys.argv[1]).parent))
+from test_wait import process_group, wait_limit, wait_until
 
 helper = Path(sys.argv[1]).parent / "http-fixture.sh"
 script = """
@@ -39,42 +41,33 @@ script = """
     [[ "$status" == ok ]]
 """
 
+limit = wait_limit()
 for action, expected in (("ok", 0), ("fail", 1), ("HUP", 129), ("INT", 130), ("TERM", 143)):
     with tempfile.TemporaryDirectory() as tmp:
         fixture = Path(tmp) / "fixture"
         fixture.mkdir()
         ready = Path(tmp) / "pids"
-        with subprocess.Popen(
+        with process_group(
             ["bash", "-euc", script, "http-fixture-test", helper, fixture, ready],
-            stdin=subprocess.PIPE, text=True, start_new_session=True,
+            stdin=subprocess.PIPE, text=True,
         ) as child:
-            try:
-                deadline = time.monotonic() + 15
-                while not ready.is_file() and child.poll() is None and time.monotonic() < deadline:
-                    time.sleep(0.01)
-                if action in ("ok", "fail"):
-                    child.communicate(action + "\n", timeout=10)
-                else:
-                    child.send_signal(getattr(signal, "SIG" + action))
-                    child.wait(timeout=10)
+            wait_until(ready.is_file, f"{action}: Startmarke der HTTP-Fixtures", limit, child)
+            if action in ("ok", "fail"):
+                child.communicate(action + "\n", timeout=limit)
+            else:
+                child.send_signal(getattr(signal, "SIG" + action))
+                child.wait(timeout=limit)
 
-                assert ready.is_file(), f"{action}: Start oder Sperrenprüfung fehlgeschlagen"
-                pids = [int(pid) for pid in ready.read_text().splitlines()]
-                assert len(pids) == 2, f"{action}: HTTP-Fixtures fehlen"
-                assert child.returncode == expected, f"{action}: Exit {child.returncode} statt {expected}"
-                assert not fixture.exists(), f"{action}: Fixture-Verzeichnis übrig"
-                for pid in pids:
-                    try:
-                        os.kill(pid, 0)
-                    except ProcessLookupError:
-                        continue
-                    raise AssertionError(f"{action}: Fixture-Server {pid} läuft noch")
-            finally:
-                # Bei einer Regression nur die eigens gestartete Prozessgruppe aufräumen.
+            pids = [int(pid) for pid in ready.read_text().splitlines()]
+            assert len(pids) == 2, f"{action}: HTTP-Fixtures fehlen"
+            assert child.returncode == expected, f"{action}: Exit {child.returncode} statt {expected}"
+            assert not fixture.exists(), f"{action}: Fixture-Verzeichnis übrig"
+            for pid in pids:
                 try:
-                    os.killpg(child.pid, signal.SIGKILL)
+                    os.kill(pid, 0)
                 except ProcessLookupError:
-                    pass
+                    continue
+                raise AssertionError(f"{action}: Fixture-Server {pid} läuft noch")
 
 print("OK: HTTP-Fixtures bei Erfolg, Fehler, HUP, INT und TERM beendet; Sperren freigegeben")
 PY

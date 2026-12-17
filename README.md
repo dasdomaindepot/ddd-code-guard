@@ -447,6 +447,10 @@ Fehler zeigen sich nur außerhalb des Repos. `bash tests/rule-coverage.sh` fähr
 alle Selbsttests und listet jede Regel-ID, die nie ausgelöst hat – also eine
 Regel ohne Verstoß-Fall (`--strict` macht daraus einen Fehler).
 
+Selbsttests warten bis zu 60 Sekunden je nach Startmarke, Port oder
+Prozessende. Mit `SELFTEST_WAIT_SECONDS` lässt sich diese Obergrenze ändern,
+zum Beispiel mit `SELFTEST_WAIT_SECONDS=120 make test`.
+
 ### Lizenz
 
 MIT — siehe [LICENSE](LICENSE).

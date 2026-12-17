@@ -174,11 +174,13 @@ class H(BaseHTTPRequestHandler):
         t = {"id": len(tasks) + 100, "title": data["title"], "done": False}
         tasks.append(t); self._send(201, t)
 s = HTTPServer(("127.0.0.1", 0), H)
-open(port_path, "w").write(str(s.server_address[1]))
+with open(port_path + ".tmp", "w") as port_file:
+    port_file.write(str(s.server_address[1]))
+os.replace(port_path + ".tmp", port_path)
 s.serve_forever()
 PY
 fixture_server_start python3 "$WORK/vikunja-stub.py" "$WORK/vikunja.log" "$WORK/vikunja.port" "$WORK/vikunja.seed"
-for _ in $(seq 50); do [ -s "$WORK/vikunja.port" ] && break; sleep 0.1; done
+python3 "$HERE/../test_wait.py" file "$WORK/vikunja.port"
 VIKUNJA_URL="http://127.0.0.1:$(cat "$WORK/vikunja.port")"
 
 # ------------------------------------------------------------- Helfer --------

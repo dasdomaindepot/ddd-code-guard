@@ -60,15 +60,7 @@ free_port() {
 }
 
 wait_port() {
-    local port="$1" i
-    for ((i = 0; i < 50; i++)); do
-        if python3 -c 'import socket, sys; s=socket.socket(); s.settimeout(0.2); sys.exit(s.connect_ex(("127.0.0.1", int(sys.argv[1]))) != 0)' "$port"; then
-            return 0
-        fi
-        sleep 0.1
-    done
-    echo "FEHLER: Fixture-Server auf Port $port antwortet nicht" >&2
-    return 1
+    python3 "${BASH_SOURCE[0]%/*}/test_wait.py" port "$1"
 }
 
 start_http_fixture() {
