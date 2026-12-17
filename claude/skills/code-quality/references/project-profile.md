@@ -27,6 +27,10 @@ commit_ticketnummer: pflicht
 # webseite | webanwendung | intern | api | cli
 projekt_art: webanwendung
 
+# Anrede für deutsche Oberflächentexte: formell | informell
+anrede:
+  de: informell
+
 # formular | oidc | api_token | http_basic | keine — mehrere möglich
 auth: [formular]
 
@@ -129,6 +133,36 @@ Umlautersatzformen als ganze Wörter in Betreff und Text. Unbekannte Beugungen
 und Zusammensetzungen können passieren. URLs, Code in Backticks und ein
 abschließender Absatz aus üblichen Git-Trailern werden bei der Sprach- und
 Wortprüfung übersprungen. Die Ticketregel betrachtet die ganze Nachricht.
+
+## Anrede in Oberflächentexten
+
+Mit `anrede.de: formell` oder `anrede.de: informell` aktiviert das Projekt
+die Hausregel `house-rules/R11`. Die Kurzform `anrede: informell` gilt ebenfalls
+für Deutsch. Aktuell prüft die Regel Deutsch (`de`, einschließlich regionaler
+Varianten wie `de-CH`). Ohne gültige deutsche Vorgabe entsteht kein Anredebefund.
+R11 läuft auch in Projekten ohne Composer.
+
+Die Regel liest statischen Text und die Textattribute `alt`, `aria-label`,
+`label`, `placeholder` und `title` in Twig-, Vue- und HTML-Dateien. Sie
+überspringt Kommentare, Template-Ausdrücke sowie Inhalte von `script`, `style`,
+`pre`, `code` und Vue-`i18n`-Blöcken. In `translations/`-Verzeichnissen
+prüft sie YAML- und JSON-Werte und XLIFF-`target`-Texte. Die Fundstelle eines
+Katalogeintrags oder Textattributs zeigt auf dessen Beginn beziehungsweise
+auf den Beginn des Tags.
+
+Die Sprache stammt aus `lang` am HTML-Wurzelelement, der Zielsprache im XLIFF
+oder der Dateiendung vor dem Format, etwa in `kontakt.de.html.twig` oder
+`messages.de_CH.yaml`. Kataloge können auch direkt nach dem Sprachcode benannt
+sein, etwa `de.json`. Ohne Sprachangabe gilt Deutsch. Abhängigkeiten,
+Build-Ausgaben, Tests, Dokumentation und versteckte Verzeichnisse werden bei
+der Dateisuche übersprungen. `dateien_aus` und Ausnahmen für
+`house-rules/R11` gelten wie bei anderen Hausregeln.
+
+Die Heuristik erkennt etwa „Melden Sie sich an“, „Ihre Bestellung“ und
+„Prüfe deine Angaben“. Ein alleinstehendes „Sie“ bleibt wegen der möglichen
+dritten Person unbeurteilt. Formulierungen ohne Anredepronomen, weitere
+mehrdeutige Formulierungen und zur Laufzeit erzeugte Texte können außerhalb
+der Erkennung liegen.
 
 ## Welche Achse wann läuft
 

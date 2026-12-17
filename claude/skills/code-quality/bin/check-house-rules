@@ -98,11 +98,13 @@ Container-Neuanlegen weg; R10 meldet das als Hinweis. Liegt das Projekt lokal ü
 `.:/var/www/html` gemountet, ergänzt der Hinweis, dass das nur die lokale
 Entwicklung ist und in Produktion geprüft werden muss.
 
+R11: Statische Oberflächentexte gegen die Anrede aus dem Projektprofil prüfen.
+
 Exit-Codes:
     0  keine Befunde
     1  Befunde
     2  Nutzungsfehler (mehr als ein Argument, Verzeichnis existiert nicht)
-   77  nicht messbar (kein composer.json im Projekt)
+   77  nicht messbar (weder Composer-Projekt noch unterstützte Anredevorgabe)
 """
 
 import glob
@@ -111,10 +113,14 @@ import os
 import re
 import subprocess
 import sys
+from xml.parsers.expat import ExpatError
+
 from lib.gitlab_ci import extends_names
 from lib.guard_profile import FileExclusions, Profile
+from lib.ui_address import ADDRESS, TEMPLATE_SUFFIXES, candidate_paths, file_texts
 
 EXCLUSIONS = None
+UI_READ_ERRORS = (ValueError, ExpatError, RecursionError)
 
 try:
     import yaml
@@ -122,6 +128,8 @@ except ImportError:
     yaml = None
 
 if yaml is not None:
+    UI_READ_ERRORS += (yaml.YAMLError,)
+
     # Tags wie !php/const oder !tagged_iterator in Symfony-YAML sind für uns
     # irrelevant; wir ersetzen sie durch None, damit safe_load nicht abstürzt.
     class _R4Loader(yaml.SafeLoader):
@@ -1641,6 +1649,38 @@ def part_r10_compose(project_path: str) -> None:
         ok("docker-compose: healthcheck und Volumes in Ordnung")
 
 
+# --- R11: Anrede in Oberflächentexten -----------------------------------
+
+def part_r11_ui_address(project_path: str) -> None:
+    global RULE
+    RULE = "R11"
+    expected = profile.anrede.get("de")
+    if not expected:
+        return
+    opposite = "informell" if expected == "formell" else "formell"
+    for path in candidate_paths(project_path):
+        content = _read_text(path)
+        if content is None:
+            continue
+        rel = relative(project_path, path)
+        try:
+            entries = list(file_texts(path, content, yaml))
+        except UI_READ_ERRORS:
+            hint(f"{rel}: Oberflächentexte konnten nicht gelesen werden")
+            continue
+        lines = set()
+        for start, language, value in entries:
+            if language != "de":
+                continue
+            for match in ADDRESS[opposite].finditer(value):
+                line = start
+                if path.suffix.lower() in TEMPLATE_SUFFIXES:
+                    line += value.count("\n", 0, match.start())
+                lines.add(line)
+        for line in sorted(lines):
+            finding(rel, f"{rel}:{line}: Anrede (de) ist {opposite}, Projektvorgabe: {expected}")
+
+
 # --- Hauptprogramm -----------------------------------------------------
 
 def main() -> int:
@@ -1655,23 +1695,26 @@ def main() -> int:
         print(f"{project_path}: Verzeichnis existiert nicht", file=sys.stderr)
         return 2
 
-    if not os.path.isfile(os.path.join(project_path, "composer.json")):
-        print("kein composer.json — nicht messbar.")
+    has_composer = os.path.isfile(os.path.join(project_path, "composer.json"))
+    profile = Profile(project_path, CHECK_ID)
+    if not has_composer and not profile.anrede.get("de"):
+        print("weder composer.json noch deutsche Anredevorgabe — nicht messbar.")
         return 77
 
-    profile = Profile(project_path, CHECK_ID)
     violations = profile.initial()
     waived = 0
-    part_r1_phpcs4(project_path)
-    part_r2_env_dollar(project_path)
-    part_r3_timezone(project_path)
-    part_r4_trusted_proxies(project_path)
-    part_r5_deploy_needs(project_path)
-    part_r6_composer_platform(project_path)
-    part_r7_messenger(project_path)
-    part_r8_cron_overlap(project_path)
-    part_r9_db_root(project_path)
-    part_r10_compose(project_path)
+    if has_composer:
+        part_r1_phpcs4(project_path)
+        part_r2_env_dollar(project_path)
+        part_r3_timezone(project_path)
+        part_r4_trusted_proxies(project_path)
+        part_r5_deploy_needs(project_path)
+        part_r6_composer_platform(project_path)
+        part_r7_messenger(project_path)
+        part_r8_cron_overlap(project_path)
+        part_r9_db_root(project_path)
+        part_r10_compose(project_path)
+    part_r11_ui_address(project_path)
     EXCLUSIONS.announce()
 
     print()

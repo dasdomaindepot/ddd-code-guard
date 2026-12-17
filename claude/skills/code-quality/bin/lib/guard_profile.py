@@ -13,6 +13,9 @@ class ProfileReadError(Exception):
     pass
 
 
+ADDRESS_STYLES = ("formell", "informell")
+
+
 def load_profile(project):
     file = Path(project) / ".ai" / "guard-profile.yml"
     try:
@@ -46,6 +49,7 @@ class Profile:
         self.project_supplied = bool(project)
         self.art = None
         self.angebot = None
+        self.anrede = {}
         self.exceptions = []
         self.checks_out = []
         self.files_out = []
@@ -64,6 +68,11 @@ class Profile:
         self.art = data.get("projekt_art")
         self.angebot = data.get("angebot") if isinstance(data.get("angebot"), str) and data["angebot"].strip() else None
         self.read_generated_files(data.get("generierte_dateien", []))
+        anrede = data.get("anrede")
+        if isinstance(anrede, str):
+            anrede = {"de": anrede}
+        if isinstance(anrede, dict):
+            self.anrede = {lang: style for lang, style in anrede.items() if style in ADDRESS_STYLES}
         for field, target in (("checks_aus", self.checks_out), ("dateien_aus", self.files_out)):
             for entry in data.get(field) or []:
                 if not isinstance(entry, dict):

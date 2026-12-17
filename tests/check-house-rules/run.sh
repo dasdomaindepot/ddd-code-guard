@@ -240,6 +240,89 @@ expect_not 0 "BEFUND"
 run_script "$HERE/fixtures/gut"
 expect 0 "Regel R10 entfällt"
 
+# --- R11: Sprachvorgabe und Fundstellen ohne Composer
+address_project="$(mktemp -d)"
+trap 'rm -rf "$address_project"' EXIT
+mkdir -p "$address_project"/{.ai,templates,translations,vendor}
+cat > "$address_project/.ai/guard-profile.yml" <<'EOF'
+anrede:
+  de: informell
+dateien_aus:
+  - pfad: templates/alt.html
+    grund: Eingekauftes Theme.
+EOF
+cat > "$address_project/templates/start.html.twig" <<'EOF'
+{# Prüfen Sie diesen Kommentar. #}
+<p>Speichern</p>
+<button>Melden <strong>Sie</strong> sich an.</button>
+<p>Prüfe deine Angaben.</p>
+<p>Sie öffnen um acht Uhr.</p>
+<p>{{ 'Prüfen Sie diese Variable.' }}</p>
+EOF
+cat > "$address_project/templates/eingabe.vue" <<'EOF'
+<script>const text = '<p>Ihre Daten</p>'</script>
+<template>
+  <input placeholder="Ihre E-Mail-Adresse">
+</template>
+EOF
+printf '<html lang="en"><p>Ihre Daten</p></html>\n' > "$address_project/templates/englisch.html"
+printf '<html lang="de-AT"><p>Melden&nbsp;Sie sich an.</p></html>\n' > "$address_project/templates/konto.html"
+printf '<p>Melden Sie sich an.</p>\n' > "$address_project/templates/alt.html"
+printf '<p>Melden Sie sich an.</p>\n' > "$address_project/vendor/fremd.html"
+cat > "$address_project/translations/messages.de_CH.yaml" <<'EOF'
+Melden Sie sich an: Anmeldung
+# Melden Sie sich an.
+login: "Melden Sie sich an."
+EOF
+cat > "$address_project/translations/messages.de.json" <<'EOF'
+{
+  "Ihre Daten": "Übersicht",
+  "account": "Prüfen Sie Ihre Angaben"
+}
+EOF
+cat > "$address_project/translations/messages.xlf" <<'EOF'
+<xliff xmlns="urn:oasis:names:tc:xliff:document:2.0" trgLang="de">
+  <file id="messages"><unit id="account"><segment>
+    <source>Wählen Sie ein Konto.</source>
+    <target>Wählen Sie ein Konto.</target>
+  </segment></unit></file>
+</xliff>
+EOF
+printf '{"account": "Ihre Daten"}\n' > "$address_project/translations/messages.en.json"
+printf 'invalid: ["Prüfen Sie NUR_FIXTUR"\n' > "$address_project/translations/kaputt.de.yaml"
+run_script "$address_project"
+expect 1 "6 Befund(e)." "Anrede (de) ist formell, Projektvorgabe: informell" \
+    "templates/start.html.twig:3:" "templates/eingabe.vue:3:" "templates/konto.html:1:" \
+    "translations/messages.de_CH.yaml:3:" "translations/messages.de.json:3:" \
+    "translations/messages.xlf:4:" "translations/kaputt.de.yaml: Oberflächentexte konnten nicht gelesen werden" \
+    "1 Datei(en) per dateien_aus ausgenommen"
+expect_not 1 "NUR_FIXTUR" "Traceback" "Regel R1" "templates/alt.html:"
+
+# Der reguläre Guard-Einstieg muss R11 ebenfalls ohne composer.json ausführen.
+if OUT="$(cd "$address_project" && "$BASE_DIR/claude/skills/code-quality/bin/code-guard" --only house-rules 2>&1)"; then
+    RC=0
+else
+    RC=$?
+fi
+expect 1 "FAIL" "Hausregeln"
+
+printf 'anrede: formell\n' > "$address_project/.ai/guard-profile.yml"
+run_script "$address_project"
+expect 1 "1 Befund(e)." "templates/start.html.twig:4: Anrede (de) ist informell"
+printf '<p>Speichern</p>\n<p>Melden Sie sich an.</p>\n' > "$address_project/templates/start.html.twig"
+run_script "$address_project"
+expect 0 "Keine Befunde."
+expect_not 0 "BEFUND"
+
+printf 'version: 1\n' > "$address_project/.ai/guard-profile.yml"
+run_script "$address_project"
+expect 77 "nicht messbar"
+expect_not 77 "house-rules/R11"
+printf '{}\n' > "$address_project/composer.json"
+run_script "$address_project"
+expect 0 "Keine Befunde."
+expect_not 0 "house-rules/R11"
+
 if [ "$fail" -eq 0 ]; then
     python3 "$HERE/../profile-exceptions.py" house-rules
     echo "OK: alle Fälle bestanden"
