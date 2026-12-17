@@ -21,6 +21,9 @@ Nur ein ausdrücklicher Wert schaltet eine Achse ab: `mandanten: keine`.
 ```yaml
 version: 1
 
+# pflicht | aus | verboten
+commit_ticketnummer: pflicht
+
 # webseite | webanwendung | intern | api | cli
 projekt_art: webanwendung
 
@@ -95,6 +98,32 @@ dateien_aus:
 
 Alle Schlüssel sind optional. Ein Projekt ohne Profil ist erlaubt — dann ist
 alles unbekannt.
+
+## Commit-Nachrichten
+
+`commit_ticketnummer` aktiviert `commit-message` im Guard. `pflicht` verlangt
+eine Referenz aus `#` und Ziffern als eigenständigen Ausdruck, etwa in einer
+`Refs`-Zeile. `verboten` meldet jede solche Referenz. `aus` erlaubt Nachrichten
+mit und ohne Referenz. Alle drei Einstellungen prüfen Sprache und Umlautersatz.
+Ohne den Schlüssel überspringt der Guard diesen Check, damit bestehende
+Projekte selbst über die Einführung entscheiden. Dieses Repository verwendet
+`verboten`.
+
+`bin/check-commit-message .` prüft wie der Guard die Nachricht von `HEAD`.
+Frühere Commits bleiben unberührt. Für eine bereinigte Nachricht vor dem Commit
+liest `--datei PFAD` eine UTF-8-Datei und `--datei -` die Standardeingabe. Beim
+direkten Aufruf gilt ohne Profil `aus`. Exit `0` bedeutet bestanden, `1` meldet
+Regelverstöße und `2` einen Konfigurations- oder Eingabefehler.
+
+Die Sprachprüfung betrachtet den Betreff und die Textabsätze. Sie meldet typische englische
+Anfangsverben oder mehrere englische Funktionswörter, wenn deutsche Merkmale
+fehlen. Sehr kurze, mehrsprachige oder fachwortlastige Texte bleiben
+mehrdeutig und können die Heuristik in beide Richtungen täuschen. Die
+[Wortliste](../bin/lib/commit_message_umlaute.txt) erfasst bekannte
+Umlautersatzformen als ganze Wörter in Betreff und Text. Unbekannte Beugungen
+und Zusammensetzungen können passieren. URLs, Code in Backticks und ein
+abschließender Absatz aus üblichen Git-Trailern werden bei der Sprach- und
+Wortprüfung übersprungen. Die Ticketregel betrachtet die ganze Nachricht.
 
 ## Welche Achse wann läuft
 

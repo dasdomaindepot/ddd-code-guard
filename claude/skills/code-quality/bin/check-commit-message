@@ -1,0 +1,57 @@
+#!/usr/bin/env python3
+"""Commit-Nachricht anhand des Projektprofils prüfen."""
+
+import argparse
+from pathlib import Path
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+from commit_message import CHECK_ID, findings, ticket_mode
+from guard_profile import ProfileReadError
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("projekt", nargs="?", default=".")
+    parser.add_argument("--datei", help="Bereinigte Nachricht aus Datei oder von stdin (-); sonst Git HEAD")
+    parser.add_argument("--nur-mit-profil", action="store_true", help="Ohne commit_ticketnummer überspringen")
+    args = parser.parse_args()
+
+    try:
+        mode = ticket_mode(args.projekt)
+    except ProfileReadError as error:
+        print(f"BEFUND   [{CHECK_ID}/profil] {error}", file=sys.stderr)
+        return 2
+    if mode is None and args.nur_mit_profil:
+        print("Commit-Prüfung im Projektprofil nicht aktiviert (commit_ticketnummer fehlt)")
+        return 78
+
+    try:
+        if args.datei == "-":
+            raw = sys.stdin.buffer.read()
+        elif args.datei is not None:
+            raw = Path(args.datei).read_bytes()
+        else:
+            raw = subprocess.check_output(
+                ["git", "-C", args.projekt, "log", "-1", "--encoding=UTF-8", "--format=%B", "HEAD", "--"],
+                stderr=subprocess.DEVNULL,
+            )
+        message = raw.decode("utf-8")
+    except (OSError, UnicodeError, subprocess.CalledProcessError):
+        print(f"BEFUND   [{CHECK_ID}/eingabe] Commit-Nachricht nicht als UTF-8 lesbar", file=sys.stderr)
+        return 2
+
+    try:
+        problems = list(findings(message, mode or "aus"))
+    except (OSError, ValueError):
+        print(f"BEFUND   [{CHECK_ID}/wortliste] Umlautersatz-Wortliste nicht lesbar", file=sys.stderr)
+        return 2
+    for rule, diagnosis in problems:
+        print(f"BEFUND   [{CHECK_ID}/{rule}] {diagnosis}")
+    return int(bool(problems))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

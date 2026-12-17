@@ -6,7 +6,29 @@ from pathlib import Path
 import os
 import sys
 
-KNOWN_CHECKS = set("composer-validate composer-audit versions npm-audit auth-policy app-static apple-design first-impression house-rules secrets symfony-lint gate-integrity error-visibility migrations phpcs phpstan deptrac lint npm-lint npm-typecheck npm-test test coverage infection e2e npm-build web-hardening legal web-exposure web-content form-protection favicon web-resources third-party browser-audit".split())
+KNOWN_CHECKS = set("composer-validate composer-audit versions npm-audit auth-policy app-static apple-design first-impression house-rules commit-message secrets symfony-lint gate-integrity error-visibility migrations phpcs phpstan deptrac lint npm-lint npm-typecheck npm-test test coverage infection e2e npm-build web-hardening legal web-exposure web-content form-protection favicon web-resources third-party browser-audit".split())
+
+
+class ProfileReadError(Exception):
+    pass
+
+
+def load_profile(project):
+    file = Path(project) / ".ai" / "guard-profile.yml"
+    try:
+        content = file.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeError):
+        raise ProfileReadError(".ai/guard-profile.yml nicht lesbar") from None
+    try:
+        import yaml
+    except ImportError:
+        raise ProfileReadError("PyYAML fehlt – .ai/guard-profile.yml nicht gelesen") from None
+    try:
+        return yaml.safe_load(content)
+    except yaml.YAMLError:
+        raise ProfileReadError(".ai/guard-profile.yml nicht lesbar") from None
 
 
 def is_dev(headers=(), body=""):
@@ -31,18 +53,10 @@ class Profile:
         self.hints = []
         if not project:
             return
-        file = Path(project) / ".ai" / "guard-profile.yml"
-        if not file.is_file():
-            return
         try:
-            import yaml
-        except ImportError:
-            self.hints.append("PyYAML fehlt – .ai/guard-profile.yml nicht gelesen")
-            return
-        try:
-            data = yaml.safe_load(file.read_text(encoding="utf-8"))
-        except (OSError, yaml.YAMLError):
-            self.hints.append(".ai/guard-profile.yml nicht lesbar – Ausnahmen nicht berücksichtigt")
+            data = load_profile(project)
+        except ProfileReadError as error:
+            self.hints.append(str(error))
             return
         if not isinstance(data, dict):
             return

@@ -10,6 +10,7 @@ version: 1
 gates:
   # Ein roter Check ist ein Blocker, ausser er steht hier drin.
   fail_is_blocker: true
+  # commit-message folgt diesem Gate, sobald commit_ticketnummer im Projektprofil gesetzt ist.
   # Fehlende Checks blockieren nicht, sind aber immer ein Befund.
   missing_is_blocker: false
   # Sowohl UNSAFE (Exit 3) als auch WORKTREE_CHANGED_DURING_RUN (Exit 5) blockieren.

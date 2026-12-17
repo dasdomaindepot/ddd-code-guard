@@ -32,7 +32,7 @@ done
 
 # Deklarierte Regeln: CHECK_ID je Script plus alle RULE-Zuweisungen darin.
 deklariert="$(
-    for f in "$BIN"/check-*; do
+    for f in "$BIN"/check-* "$BIN"/lib/commit_message.py; do
         check="$(grep -oE '^CHECK_ID = "[^"]+"' "$f" 2>/dev/null | sed -E 's/.*"(.*)"/\1/')"
         [ -n "$check" ] || continue
         grep -oE '^\s+RULE = "[^"]+"' "$f" | sed -E 's/.*"(.*)"/\1/' | sed "s#^#$check/#"

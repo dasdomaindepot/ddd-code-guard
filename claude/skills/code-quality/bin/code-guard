@@ -491,6 +491,7 @@ CHECK_DEFS=(
   "apple-design|Apple-Design (HIG)|frontend|cheap|$SCRIPT_DIR/check-apple-design .|bin:python3"
   "verbraucherschutz|Verbraucherschutz-Beschriftungen|legal|cheap|$SCRIPT_DIR/check-verbraucherschutz .|bin:python3"
   "house-rules|Hausregeln|config|cheap|$SCRIPT_DIR/check-house-rules .|file:composer.json,bin:python3"
+  "commit-message|Commit-Nachricht|process|cheap|$SCRIPT_DIR/check-commit-message . --nur-mit-profil|bin:python3,bin:git"
   "secrets|Geheimnisse im Repo|security|normal|$SCRIPT_DIR/check-secrets . \"$BASE_REF\"|bin:python3,bin:git"
   "symfony-lint|Symfony-Selbstpruefung|static|normal|$SCRIPT_DIR/check-symfony-lint .|file:bin/console,bin:python3"
   "gate-integrity|Abgeschwaechte Gates|process|cheap|$SCRIPT_DIR/check-gate-integrity . \"$BASE_REF\"|bin:python3,bin:git"
@@ -906,6 +907,7 @@ for hint in "${PROFILE_HINTS[@]}"; do
     [ "$QUIET" -eq 1 ] || printf '  Hinweis  Projektprofil: %s\n' "$hint"
 done
 
+n_expensive_skipped=0
 for def in "${CHECK_DEFS[@]}"; do
     IFS='|' read -r id label area cost cmd reqs <<< "$def"
 
@@ -927,6 +929,7 @@ for def in "${CHECK_DEFS[@]}"; do
     fi
 
     if [ "$cost" = "expensive" ] && [ "$RUN_EXPENSIVE" -eq 0 ]; then
+        n_expensive_skipped=$((n_expensive_skipped + 1))
         emit "$id" "$label" "$area" "SKIPPED" "$cmd" "" "teurer Check, nur mit --full" 0 0
         print_row "SKIPPED" "$label" "nur mit --full"
         continue
@@ -966,6 +969,8 @@ for def in "${CHECK_DEFS[@]}"; do
             status="MISSING"
             note="kein Coverage-Treiber aktiv (xdebug/pcov) — es wurde nichts gemessen"
         fi
+    elif [ "$id" = "commit-message" ] && [ $code -eq 78 ]; then
+        status="SKIPPED"; note="$(summarize_log "$log_file")"
     elif [ $code -eq 77 ]; then
         # Der Check konnte nicht messen (etwa: lokale Instanz laeuft nicht). Das
         # ist eine Luecke, kein Verstoss.
@@ -1120,7 +1125,7 @@ if [ "$QUIET" -eq 0 ]; then
                         echo "${C_RED}${C_BOLD}VERDIKT: WORKTREE_CHANGED_DURING_RUN${C_RESET} — Inhalt bereits geänderter getrackter Dateien hat sich während der Checks geändert" ;;
     esac
     [ "$n_warn" -gt 0 ] && echo "${C_YELLOW}$n_warn beratende(r) Check(s) mit Befunden (WARN) — blockiert nicht, gehoert aber in den Report.${C_RESET}"
-    [ "$n_skipped" -gt 0 ] && echo "${C_DIM}$n_skipped teure Check(s) uebersprungen — mit --full mitfahren.${C_RESET}"
+    [ "$n_expensive_skipped" -gt 0 ] && echo "${C_DIM}$n_expensive_skipped teure Check(s) uebersprungen — mit --full mitfahren.${C_RESET}"
     echo "${C_DIM}Ergebnis: $RESULTS_JSON${C_RESET}"
 else
     echo "$VERDICT"
