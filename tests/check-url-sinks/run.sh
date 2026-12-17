@@ -42,6 +42,7 @@ grep -Fq 'Datei nicht lesbar' "$TMP/fehler.log"
 
 # Der Guard übernimmt die Hinweise und bleibt im regulären Erfolgsstatus.
 cp -R "$HERE/fixtures/hinweise" "$TMP/projekt"
+printf '# Lokales Fixture-Projekt\n' > "$TMP/projekt/Makefile"
 env -u GUARD_WEB_URL "$BIN/code-guard" --project "$TMP/projekt" \
     --only url-sinks --no-color > "$TMP/guard.log" 2>&1
 grep -q '13 Hinweis(e) zu URL-Zielen.' "$TMP/guard.log"
