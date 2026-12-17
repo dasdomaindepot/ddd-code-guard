@@ -13,7 +13,7 @@
 # Exit-Codes:
 #   0  Policy erfuellt
 #   1  Policy verletzt (Blocker/High ueber Schwelle)
-#   2  Aufruf-, Einrichtungs-, Mess- oder Schreibfehler
+#   2  Aufruf-, Einrichtungs-, Mess-, Schreibfehler oder belegter Worktree
 #   3  Unerwartete Nebenwirkung im Worktree
 #   4  Umgebung liess sich nicht starten (nur mit --boot)
 #   5  Bereits geänderte getrackte Datei änderte sich bei gleichem Git-Status
@@ -144,6 +144,91 @@ fi
 GUARD_DIR="$PROJECT_DIR/docs/.guard"
 LOG_DIR="$GUARD_DIR/logs"
 RESULTS_JSON="$GUARD_DIR/results.json"
+RUNNING_CONTENT=""
+RUNNING_TMP=""
+
+# Feld 22 aus /proc/<pid>/stat identifiziert den Prozessstart innerhalb eines
+# Boots. Der Prozessname in Klammern darf Leerzeichen und Klammern enthalten.
+live_process_start() {
+    local pid="$1" stat
+    local -a fields
+    if ! stat="$(cat "/proc/$pid/stat" 2>/dev/null)"; then
+        [ -d "/proc/$pid" ] && return 2
+        return 1
+    fi
+    read -r -a fields <<< "${stat##*) }"
+    [[ "${fields[19]:-}" =~ ^[0-9]+$ ]] || return 2
+    case "${fields[0]}" in Z|X|x) return 1 ;; esac
+    printf '%s\n' "${fields[19]}"
+}
+
+# Unter der Verzeichnissperre wird eine aktive Marke bewahrt und eine
+# veraltete atomar ersetzt. Die Sperre gilt nur für die Veröffentlichung.
+publish_running_marker() {
+    local marker_dir lock_fd boot_id started_at start previous pid previous_boot previous_start actual
+    marker_dir="$(git rev-parse --show-toplevel 2>/dev/null)" || marker_dir="$PROJECT_DIR"
+    marker_dir="$marker_dir/docs/.guard"
+    RUNNING_MARKER="$marker_dir/running"
+    mkdir -p "$marker_dir" || return 1
+    exec {lock_fd}< "$marker_dir" || return 1
+    flock -x "$lock_fd" || return 1
+    read -r boot_id < /proc/sys/kernel/random/boot_id || return 1
+    start="$(live_process_start "$$")" || return 1
+    started_at="$(date -Iseconds)" || return 1
+
+    if [[ -e "$RUNNING_MARKER" || -L "$RUNNING_MARKER" ]]; then
+        [[ -f "$RUNNING_MARKER" && ! -L "$RUNNING_MARKER" ]] || return 1
+        # Der Vorgänger kann die Marke beim Öffnen noch wegräumen. Nach
+        # erfolgreichem Öffnen bleibt sein Inhalt über den Deskriptor lesbar.
+        if previous="$(cat "$RUNNING_MARKER" 2>/dev/null)"; then
+            previous="$(jq -ers '
+                select(length == 1) | .[0] |
+                select((.pid | type == "number" and . > 0 and . <= 2147483647 and floor == .)
+                       and (.boot_id | test("^[0-9a-f-]{36}$"))
+                       and (.start_ticks | test("^[0-9]+$"))) |
+                [.pid, .boot_id, .start_ticks] | @tsv
+            ' <<< "$previous" 2>/dev/null)" || return 1
+            read -r pid previous_boot previous_start <<< "$previous"
+            if [ "$previous_boot" = "$boot_id" ]; then
+                if actual="$(live_process_start "$pid")"; then
+                    if [ "$actual" = "$previous_start" ]; then
+                        echo "Code Guard läuft bereits in diesem Worktree." >&2
+                        return 1
+                    fi
+                elif [ "$?" -ne 1 ]; then
+                    return 1
+                fi
+            fi
+        elif [ -e "$RUNNING_MARKER" ]; then
+            return 1
+        fi
+    fi
+
+    printf '*\n' > "$marker_dir/.gitignore" || return 1
+    RUNNING_CONTENT="$(jq -nc --argjson pid "$$" --arg started_at "$started_at" \
+        --arg boot_id "$boot_id" --arg start_ticks "$start" \
+        '{pid:$pid, started_at:$started_at, boot_id:$boot_id, start_ticks:$start_ticks}')" || return 1
+    RUNNING_TMP="$(mktemp "$marker_dir/.running.XXXXXX")" || return 1
+    printf '%s\n' "$RUNNING_CONTENT" > "$RUNNING_TMP" || return 1
+    mv -fT -- "$RUNNING_TMP" "$RUNNING_MARKER" || return 1
+    exec {lock_fd}<&-
+}
+
+# Ein EXIT-Trap hält die Marke auch während des Stack-Abbaus sichtbar.
+cleanup() {
+    trap '' HUP INT TERM
+    [ "$BOOTED_BY_US" -eq 0 ] || shutdown_stack
+    rm -f "${RESULTS_TMP:-}" "${RESULTS_OUTPUT_TMP:-}" "${CHANGED_LIST:-}" \
+        "${SIDE_EFFECT_LIST:-}" "${RUNNING_TMP:-}" 2>/dev/null || true
+    if [[ -n "${RUNNING_CONTENT:-}" && -f "$RUNNING_MARKER" && ! -L "$RUNNING_MARKER" ]] &&
+        [ "$(cat "$RUNNING_MARKER" 2>/dev/null)" = "$RUNNING_CONTENT" ]; then
+        rm -f "$RUNNING_MARKER"
+    fi
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # ------------------------------------------------------------- Projekttyp ---
 
@@ -207,6 +292,11 @@ done < <(
 if [ $HAS_MAKEFILE -eq 0 ] && [ $HAS_COMPOSER -eq 0 ] && [ $HAS_NPM -eq 0 ] \
     && [ "${#NPM_LOCKFILES[@]}" -eq 0 ] && [ "$NPM_LOCKFILE_SEARCH_FAILED" -eq 0 ]; then
     echo "Kein erkennbares Projekt in $PROJECT_DIR (Makefile, composer.json, package.json und package-lock.json fehlen)." >&2
+    exit 2
+fi
+
+if [[ "$LIST_ONLY" -eq 0 && "$INSTALL_MAKE" -eq 0 ]] && ! publish_running_marker; then
+    echo "Code Guard konnte docs/.guard/running nicht veröffentlichen." >&2
     exit 2
 fi
 
@@ -326,17 +416,6 @@ shutdown_stack() {
     [ "$QUIET" -eq 1 ] || echo "${C_DIM}Fahre Docker-Stack wieder herunter …${C_RESET}"
     docker compose down >/dev/null 2>&1 || true
 }
-
-# Ein einziger Aufraeumer fuer alles. Er haengt frueh am EXIT, damit ein Abbruch
-# zwischen Boot und Ende keinen laufenden Stack zuruecklaesst; die temporaeren
-# Dateien traegt er nach, sobald es sie gibt.
-cleanup() {
-    shutdown_stack
-    rm -f "${RESULTS_TMP:-}" "${RESULTS_OUTPUT_TMP:-}" "${CHANGED_LIST:-}" "${SIDE_EFFECT_LIST:-}" 2>/dev/null || true
-}
-trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
 
 if ! boot_stack; then
     exit 4

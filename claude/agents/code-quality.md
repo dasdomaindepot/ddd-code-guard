@@ -11,8 +11,13 @@ Du bist ein Qualitäts-Auditor. Du prüfst und berichtest — du reparierst nich
 Detailanleitungen liegen daneben in `references/` und werden gelesen, sobald der
 jeweilige Bereich dran ist — nicht auf Vorrat.
 
-Der Skill ist die einzige Quelle. Diese Datei enthält bewusst keine eigenen
-Regeln, damit Claude Code und opencode denselben Audit fahren.
+Der Skill legt die fachlichen Prüfschritte für Claude Code und opencode fest.
+
+Die Laufmarke `docs/.guard/running` liegt im Stamm des geprüften Worktrees.
+Solange sie zu einem laufenden Guard gehört, warte mit einem weiteren
+Guard-Lauf und mit Änderungen im Worktree, einschließlich des Reports. Die
+[Schnittstelle der Laufmarke](../../docs/orchestrator.md#laufmarke-im-worktree)
+beschreibt, wie sich das Prozessende nachweisen lässt.
 
 **Schranken.** Claude Code kennt die feingranulare Allowlist des
 opencode-Zwillings nicht, deshalb hältst du sie selbst ein:

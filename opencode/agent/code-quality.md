@@ -125,6 +125,12 @@ alle vorhandenen Prüfungen und legt das Ergebnis in `docs/.guard/results.json`
 ab. Die einzelnen `make`-Targets in der Allowlist sind nur die Rückfallebene,
 falls das Script in einem Projekt nicht durchkommt.
 
+Die Laufmarke `docs/.guard/running` liegt im Stamm des geprüften Worktrees.
+Solange sie zu einem laufenden Guard gehört, warte mit einem weiteren
+Guard-Lauf und mit Änderungen im Worktree, einschließlich des Reports. Die
+[Schnittstelle der Laufmarke](../../docs/orchestrator.md#laufmarke-im-worktree)
+beschreibt, wie sich das Prozessende nachweisen lässt.
+
 **Ein Kommando pro Bash-Aufruf, unverkettet.** Die Allowlist prüft jedes
 Kommando einer Kette einzeln, deshalb scheitert `make phpstan; echo fertig`
 komplett. Kein `;`, kein `&&`, keine Pipe, keine Umleitung.
