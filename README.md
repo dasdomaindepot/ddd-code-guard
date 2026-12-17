@@ -139,9 +139,23 @@ update. Existing files are never deleted but moved to
 In Claude Code, `/guard` runs the full review through the `code-quality`
 subagent and writes `docs/quality-report.md`.
 
-Exit codes: `0` policy met · `1` policy violated · `2` usage error / no project
-· `3` unexpected side effect in the worktree (stop and look) · `4` environment
-did not start (`--boot`).
+| Exit code | Meaning |
+|---|---|
+| `0` | Policy met (`PASS` or `PASS_WITH_GAPS`) |
+| `1` | Policy violated or no check could run (`FAIL` or `INCOMPLETE`) |
+| `2` | Invocation, setup, measurement, or result-writing error |
+| `3` | Unexpected worktree side effect (`UNSAFE`) |
+| `4` | Stack startup failed (`--boot`) |
+| `5` | An already modified tracked file changed during the checks (`WORKTREE_CHANGED_DURING_RUN`) |
+
+The guard takes snapshots before and after the checks. A difference in the Git
+porcelain status takes precedence and yields `UNSAFE`. If that status is
+unchanged, the guard compares content fingerprints for the tracked paths that
+Git lists as changed. It hashes regular files and symlink targets. A difference
+yields `WORKTREE_CHANGED_DURING_RUN` in `results.json` and in `--quiet` output.
+The guard leaves the files in place. The snapshots establish a difference
+between the two observations. They cannot identify who made the change or see
+edits that were reverted between observations.
 
 `docs/.guard/` hides itself from Git.
 

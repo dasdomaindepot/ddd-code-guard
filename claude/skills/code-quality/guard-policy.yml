@@ -12,7 +12,7 @@ gates:
   fail_is_blocker: true
   # Fehlende Checks blockieren nicht, sind aber immer ein Befund.
   missing_is_blocker: false
-  # Ein Lauf, der den Worktree veraendert hat, blockiert immer.
+  # Sowohl UNSAFE (Exit 3) als auch WORKTREE_CHANGED_DURING_RUN (Exit 5) blockieren.
   side_effect_is_blocker: true
 
 # Schwellen für die Befunde des semantischen Reviews. Sicherheitsbefunde

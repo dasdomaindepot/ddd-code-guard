@@ -733,6 +733,8 @@ else
               fi ;;
         4)    fail "Die Umgebung liess sich nicht starten."
               exit 13 ;;
+        5)    fail "code-guard meldet WORKTREE_CHANGED_DURING_RUN. Bitte die Änderungen im Worktree prüfen."
+              exit 15 ;;
         124)  fail "code-guard lief in den Timeout (${GUARD_TIMEOUT}s)."
               exit 13 ;;
         *)    fail "code-guard endete unerwartet mit Exit $GUARD_EXIT."

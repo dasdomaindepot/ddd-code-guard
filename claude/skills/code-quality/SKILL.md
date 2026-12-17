@@ -420,8 +420,10 @@ Weg steht in `references/frontend.md`.
 
 1. **Script fahren.** `code-guard --no-color`. Es sichert die Git-Baseline
    selbst, fährt alle vorhandenen Checks und vergleicht danach erneut. Meldet es
-   `UNSAFE SIDE EFFECT` (Exit 3), brichst du ab: nenne die exakten Pfade, stelle
-   nichts zurück, führe nichts Weiteres aus.
+   `UNSAFE SIDE EFFECT` (Exit 3), brichst du ab und nennst die gemeldeten Pfade.
+   Bei `WORKTREE_CHANGED_DURING_RUN` (Exit 5) brichst du ebenfalls ab und
+   meldest, dass sich der Inhalt bereits geänderter getrackter Dateien während
+   der Checks verändert hat. Lass den Worktree in beiden Fällen stehen.
 2. **Ergebnis lesen.** `docs/.guard/results.json`. Daraus kennst du Verdikt,
    jeden Check-Status, die Vergleichsbasis und die geänderten Dateien. Bei einem
    roten Check liest du das zugehörige Log in `docs/.guard/logs/` — dort stehen

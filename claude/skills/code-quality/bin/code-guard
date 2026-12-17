@@ -13,9 +13,10 @@
 # Exit-Codes:
 #   0  Policy erfuellt
 #   1  Policy verletzt (Blocker/High ueber Schwelle)
-#   2  Nutzungsfehler oder kein erkennbares Projekt
+#   2  Aufruf-, Einrichtungs-, Mess- oder Schreibfehler
 #   3  Unerwartete Nebenwirkung im Worktree
 #   4  Umgebung liess sich nicht starten (nur mit --boot)
+#   5  Bereits geänderte getrackte Datei änderte sich bei gleichem Git-Status
 #
 set -uo pipefail
 
@@ -444,8 +445,8 @@ resolve_node_version
 # ----------------------------------------------------------------- Git-Lage ---
 
 IS_GIT=0
-GIT_BRANCH=""; GIT_COMMIT=""; BASELINE=""
-if git rev-parse --git-dir >/dev/null 2>&1; then
+GIT_BRANCH=""; GIT_COMMIT=""
+if GIT_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)"; then
     IS_GIT=1
     GIT_BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null)"
     GIT_COMMIT="$(git rev-parse --short HEAD 2>/dev/null)"
@@ -455,11 +456,6 @@ if git rev-parse --git-dir >/dev/null 2>&1; then
             if git rev-parse --verify --quiet "$cand" >/dev/null 2>&1; then BASE_REF="$cand"; break; fi
         done
     fi
-    # Worktree-Zustand vor dem Lauf, ohne unsere eigenen Artefakte.
-    # -uall, sonst verschwindet eine neu angelegte Datei hinter der
-    # Sammelzeile ihres neuen Verzeichnisses -- und ein Check, der genau dort
-    # etwas ablegt, bliebe als Seiteneffekt unentdeckt.
-    BASELINE="$(git status --porcelain -uall 2>/dev/null | grep -v 'docs/\.guard' | sort)"
 fi
 
 # Dateilisten landen in temporaeren Dateien, nie in Variablen: in einem grossen
@@ -784,6 +780,37 @@ fi
 
 # --------------------------------------------------------------- Ausfuehrung --
 
+worktree_status() {
+    git -C "$GIT_ROOT" status --porcelain=v1 "$@" -- . ':(glob,exclude)**/docs/.guard/**' 2>/dev/null
+}
+
+# NUL-getrennte Pfade erlauben auch Zeilenumbrüche in Dateinamen.
+# Nur Prüfsummen gehen in den Vergleich ein. Symlinks werden nicht verfolgt.
+tracked_worktree_fingerprint() (
+    cd "$GIT_ROOT" || return 1
+    local entry path
+    worktree_status -z -uno --no-renames | while IFS= read -r -d '' entry; do
+        path="${entry:3}"
+        printf '%s\0' "$entry"
+        if [ -L "$path" ]; then
+            printf 'link\0'
+            readlink -z -- "$path" | sha256sum || return 1
+        elif [ -f "$path" ]; then
+            printf 'file\0'
+            sha256sum < "$path" || return 1
+        fi
+    done | sha256sum
+)
+
+if [ "$IS_GIT" -eq 1 ]; then
+    # -uall erfasst jede neue Datei, auch in bereits ungetrackten Ordnern.
+    if ! BASELINE="$(worktree_status -uall | sort)" ||
+       ! BASELINE_FINGERPRINT="$(tracked_worktree_fingerprint 2>/dev/null)"; then
+        echo "Kann Worktree-Zustand vor den Checks nicht erfassen." >&2
+        exit 2
+    fi
+fi
+
 test_timeout() {
     local file=".ai/guard-test-timeout" value=""
     if [[ -e "$file" || -L "$file" ]]; then
@@ -979,8 +1006,12 @@ RUN_DURATION=$(( $(date +%s) - RUN_START ))
 # -------------------------------------------------------------- Seiteneffekt --
 
 SIDE_EFFECT=false
+WORKTREE_CHANGED=false
 if [ $IS_GIT -eq 1 ]; then
-    AFTER="$(git status --porcelain -uall 2>/dev/null | grep -v 'docs/\.guard' | sort)"
+    if ! AFTER="$(worktree_status -uall | sort)"; then
+        echo "Kann Git-Status nach den Checks nicht erfassen." >&2
+        exit 2
+    fi
     if [ "$AFTER" != "$BASELINE" ]; then
         SIDE_EFFECT=true
         # BEIDE Richtungen protokollieren.
@@ -1001,6 +1032,12 @@ if [ $IS_GIT -eq 1 ]; then
             comm -23 <(printf '%s\n' "$BASELINE") <(printf '%s\n' "$AFTER") 2>/dev/null \
                 | sed 's/^/verschwunden: /'
         } | head -n "$MAX_LISTED_FILES" > "$SIDE_EFFECT_LIST"
+    else
+        if ! AFTER_FINGERPRINT="$(tracked_worktree_fingerprint 2>/dev/null)"; then
+            echo "Kann Worktree-Inhalt nach den Checks nicht erfassen." >&2
+            exit 2
+        fi
+        [ "$AFTER_FINGERPRINT" = "$BASELINE_FINGERPRINT" ] || WORKTREE_CHANGED=true
     fi
 fi
 
@@ -1017,6 +1054,8 @@ n_warn=$(grep -c '"status":"WARN"' "$RESULTS_TMP" || true)
 
 if [ "$SIDE_EFFECT" = true ]; then
     VERDICT="UNSAFE"
+elif [ "$WORKTREE_CHANGED" = true ]; then
+    VERDICT="WORKTREE_CHANGED_DURING_RUN"
 elif [ "$n_fail" -gt 0 ]; then
     VERDICT="FAIL"
 elif [ $((n_pass + n_warn)) -eq 0 ]; then
@@ -1077,6 +1116,8 @@ if [ "$QUIET" -eq 0 ]; then
         INCOMPLETE)     echo "${C_YELLOW}${C_BOLD}VERDIKT: UNVOLLSTAENDIG${C_RESET} — kein einziger Check konnte laufen" ;;
         UNSAFE)         echo "${C_RED}${C_BOLD}VERDIKT: UNSAFE SIDE EFFECT${C_RESET} — der Lauf hat den Worktree veraendert:"
                         sed 's/^/    /' "$SIDE_EFFECT_LIST" ;;
+        WORKTREE_CHANGED_DURING_RUN)
+                        echo "${C_RED}${C_BOLD}VERDIKT: WORKTREE_CHANGED_DURING_RUN${C_RESET} — Inhalt bereits geänderter getrackter Dateien hat sich während der Checks geändert" ;;
     esac
     [ "$n_warn" -gt 0 ] && echo "${C_YELLOW}$n_warn beratende(r) Check(s) mit Befunden (WARN) — blockiert nicht, gehoert aber in den Report.${C_RESET}"
     [ "$n_skipped" -gt 0 ] && echo "${C_DIM}$n_skipped teure Check(s) uebersprungen — mit --full mitfahren.${C_RESET}"
@@ -1087,6 +1128,7 @@ fi
 
 case "$VERDICT" in
     UNSAFE)                     exit 3 ;;
+    WORKTREE_CHANGED_DURING_RUN) exit 5 ;;
     FAIL|INCOMPLETE)            exit 1 ;;
     PASS|PASS_WITH_GAPS)        exit 0 ;;
 esac

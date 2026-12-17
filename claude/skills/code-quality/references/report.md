@@ -61,6 +61,7 @@ nie aufweichen:
 | Script sagt | Report-Verdikt mindestens |
 |---|---|
 | `UNSAFE` | RED — und der Report endet hier, siehe „Nebenwirkungen" |
+| `WORKTREE_CHANGED_DURING_RUN` | RED — der Report endet wegen veränderter Dateiinhalte während der Checks |
 | `FAIL` | RED |
 | `INCOMPLETE` | INCOMPLETE |
 | `PASS_WITH_GAPS` | YELLOW — die Lücken sind Befunde, kein Erfolg |

@@ -8,6 +8,7 @@ Exit 0  Ergebnis frisch und grün (PASS oder PASS_WITH_GAPS ohne rote Checks)
 Exit 1  Ergebnis rot
 Exit 2  Ergebnis fehlt, ist ungültig oder älter als die letzte Änderung → selbst fahren
 Exit 3  Guard meldete UNSAFE SIDE EFFECT → anhalten und nachfragen
+Exit 5  Guard meldete WORKTREE_CHANGED_DURING_RUN → anhalten und nachfragen
 """
 import json
 import os
@@ -48,6 +49,10 @@ try:
 except (KeyError, TypeError, ValueError, OverflowError, OSError, RecursionError):
     print(f'UNGÜLTIG: {datei} – Guard selbst fahren')
     sys.exit(2)
+
+if verdikt == 'WORKTREE_CHANGED_DURING_RUN':
+    print('WORKTREE_CHANGED_DURING_RUN – anhalten und nachfragen')
+    sys.exit(5)
 
 # Leere Platzhalter der Claude-Code-Sandbox sind keine Änderung.
 PLATZHALTER = {'.bash_profile', '.bashrc', '.profile', '.zprofile', '.zshrc', '.gitconfig', '.gitmodules',
