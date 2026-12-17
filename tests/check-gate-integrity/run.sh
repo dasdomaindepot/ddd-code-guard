@@ -28,11 +28,9 @@ RC=0
 OUT=""
 fail=0
 
-TMPDIRS=()
+FIXTURES="$(mktemp -d)"
 cleanup() {
-    for d in "${TMPDIRS[@]:-}"; do
-        [ -n "$d" ] && rm -rf "$d"
-    done
+    rm -rf "$FIXTURES"
 }
 trap cleanup EXIT
 
@@ -86,8 +84,7 @@ expect_not() {
 
 new_repo() {
     local d
-    d="$(mktemp -d)"
-    TMPDIRS+=("$d")
+    d="$(mktemp -d "$FIXTURES/repo.XXXXXXXX")"
     git -C "$d" init -q -b main
     git -C "$d" config user.email "t@t"
     git -C "$d" config user.name "t"
@@ -140,6 +137,48 @@ git -C "$d" commit -q -m "Guard-Ausnahme: Abschaltung für Test"
 run_script "$d" main
 expect 0 "Guard-Ausnahme"
 
+# --- G10: geschützte Pfade im Commit-Diff, lokale Guard-Ausgaben bleiben grün ---
+d="$(new_repo)"
+writef "$d" "CHANGELOG.md" "Bestand\n"
+writef "$d" "docs/quality-report.md" "Bestand\n"
+writef "$d" "docs/.guard/alt.json" "{}\n"
+writef "$d" ".gitignore" "docs/.guard/\n"
+git -C "$d" add -f docs/.guard/alt.json
+commit_base "$d" "Basis"
+git -C "$d" checkout -q -b feature
+writef "$d" "docs/quality-report.md" "Lokal erzeugt\n"
+writef "$d" "docs/.guard/alt.json" '{"lokal": true}\n'
+writef "$d" "docs/.guard/results.json" "{}\n"
+writef "$d" "docs/.guard-backup/results.json" "{}\n"
+writef "$d" "docs/CHANGELOG.md" "Erlaubt\n"
+writef "$d" "docs/quality-report.md.bak" "Erlaubt\n"
+git -C "$d" add docs/.guard-backup docs/CHANGELOG.md docs/quality-report.md.bak
+git -C "$d" commit -qm "Ähnliche Pfade ändern"
+run_script "$d" main
+expect_not 0 "BEFUND" "[gate-integrity/G10]"
+
+writef "$d" "CHANGELOG.md" "Geändert\n"
+git -C "$d" mv docs/.guard/alt.json alt.json
+writef "$d" "docs/.guard/logs/Prüfung mit Leerzeichen.log" "Nur der Pfad gehört in die Ausgabe\n"
+git -C "$d" add -f "docs/.guard/logs/Prüfung mit Leerzeichen.log"
+commit_base "$d" "Geschützte Pfade ändern"
+run_script "$d" main
+expect 1 "BEFUND   [gate-integrity/G10] CHANGELOG.md:" \
+    "BEFUND   [gate-integrity/G10] docs/quality-report.md:" \
+    "BEFUND   [gate-integrity/G10] docs/.guard/alt.json:" \
+    "BEFUND   [gate-integrity/G10] docs/.guard/logs/Prüfung mit Leerzeichen.log:" \
+    "4 Befund(e)."
+expect_not 1 "Nur der Pfad gehört in die Ausgabe" "Traceback" "docs/.guard/results.json:"
+
+git -C "$d" revert --no-edit HEAD >/dev/null
+run_script "$d" main
+expect_not 0 "BEFUND" "[gate-integrity/G10]"
+
+git -C "$d" add -f docs/.guard/results.json
+git -C "$d" commit -qm "Guard-Ausgabe aufnehmen"
+run_script "$d" HEAD^
+expect 1 "BEFUND   [gate-integrity/G10] docs/.guard/results.json:" "1 Befund(e)."
+
 # --- G1: level 8 → 6 gesenkt ---
 d="$(new_repo)"
 writef "$d" "phpstan.neon" "parameters:\n    level: 8\n"
@@ -147,7 +186,7 @@ commit_base "$d" "Basis"
 git -C "$d" checkout -q -b feature
 writef "$d" "phpstan.neon" "parameters:\n    level: 6\n"
 run_script "$d" main
-expect 1 "von 8 auf 6 gesenkt"
+expect 1 "BEFUND   [gate-integrity/G1] phpstan.neon:" "von 8 auf 6 gesenkt"
 
 # --- G1: level 6 → 8 angehoben → kein Befund ---
 d="$(new_repo)"
@@ -156,7 +195,17 @@ commit_base "$d" "Basis"
 git -C "$d" checkout -q -b feature
 writef "$d" "phpstan.neon" "parameters:\n    level: 8\n"
 run_script "$d" main
-expect 0 "Keine Befunde."
+expect 0 "phpstan.neon: PHPStan-Konfiguration nicht abgeschwächt" "Keine Befunde."
+expect_not 0 "BEFUND"
+
+# --- G1: bestehende ignoreErrors und excludePaths zählen bei einer Änderung nicht neu ---
+d="$(new_repo)"
+writef "$d" "phpstan.neon" "parameters:\n    level: 6\n    ignoreErrors:\n        - MyClass::m()\n    excludePaths:\n        - legacy/\n"
+commit_base "$d" "Basis"
+git -C "$d" checkout -q -b feature
+printf '\n# Kommentar\n' >> "$d/phpstan.neon"
+run_script "$d" main
+expect 0 "phpstan.neon: PHPStan-Konfiguration nicht abgeschwächt"
 expect_not 0 "BEFUND"
 
 # --- G1: neuer ignoreErrors-Eintrag ---
@@ -306,8 +355,7 @@ run_script "$d" kein-so-existiert-ref
 expect 77
 
 # --- kein Git-Repo → 77 ---
-d="$(mktemp -d)"
-TMPDIRS+=("$d")
+d="$(mktemp -d "$FIXTURES/kein-repo.XXXXXXXX")"
 run_script "$d" main
 expect 77
 

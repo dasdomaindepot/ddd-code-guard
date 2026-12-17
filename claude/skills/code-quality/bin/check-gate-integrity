@@ -17,7 +17,9 @@ Geprüft werden nur Texte; es wird nichts gestartet oder aufgerufen. Alle
 Git-Zugriffe laufen per subprocess gegen das Projektverzeichnis, ein
 misslungener Aufruf zählt als „kein Befund" undürzt nie.
 
-Ausgenommem werden `vendor/`, `node_modules/`, `var/` und `docs/.guard/`.
+Von den Inhaltsprüfungen ausgenommen sind `vendor/`, `node_modules/`, `var/`
+und `docs/.guard/`. G10 prüft ausschließlich den Commit-Diff bis HEAD, damit
+lokal erzeugte Guard-Ausgaben keinen Pfadbefund auslösen.
 `dateien_aus` gilt hier bewusst nicht: Das Gate bewacht auch ausgeschlossene Dateien.
 
 Regeln:
@@ -30,6 +32,7 @@ Regeln:
     G7  Makefile (Rezeptzeilen, die Fehler ignorieren)
     G8  PHP-Code in src/ (Platzhalter/TODO, leerer catch-Block)
     G9  Neue Abschaltungen in .ai/guard-profile.yml
+    G10 Änderungen an CHANGELOG.md, docs/quality-report.md und unter docs/.guard/
 
 Ausnahme: Enthält ein Commit im Bereich <base>..HEAD eine Zeile
 `Guard-Ausnahme: …`, werden alle Befunde dieses Laufs zu Hinweisen und der
@@ -529,6 +532,24 @@ def part_g9(rel: str, before: str, after: str) -> None:
             hint(f"{rel}: neuer dateien_aus-Eintrag für {entry.get('pfad') or entry.get('muster')}")
 
 
+# --- G10: Verbotene Pfade im Commit-Diff ---------------------------------
+
+def part_g10(project: str, base: str) -> None:
+    global RULE
+    RULE = "G10"
+    # Ohne Rename-Erkennung bleiben alter und neuer Pfad für die Prüfung sichtbar.
+    paths = git_run(project, [
+        "diff", "--name-only", "-z", "--no-renames", base, "HEAD", "--",
+        ":(glob)CHANGELOG.md", ":(glob)docs/quality-report.md", ":(glob)docs/.guard/**",
+    ])
+    for path in paths.rstrip("\0").split("\0"):
+        if path:
+            shown = path if path.isprintable() else repr(path)
+            message = f"{shown}: verbotener Dateipfad im Commit-Diff"
+            finding(message)
+            exception_targets[_rid() + message] = [path]
+
+
 # --- Hauptprogramm ------------------------------------------------------
 
 def main() -> int:
@@ -582,7 +603,8 @@ def main() -> int:
 
     items = collect_changed(project, base)
     invalid = profile.initial()
-    if not items:
+    part_g10(project, base)
+    if not items and not results:
         if invalid:
             return 1
         print(f"ok       keine Änderungen gegenüber {basis}")
@@ -630,7 +652,7 @@ def main() -> int:
 
     for typ, msg in results:
         if typ == "finding":
-            match = re.match(r"\[gate-integrity/(G[1-9])\] ([^:]+):", msg)
+            match = re.match(r"\[gate-integrity/(G\d+)\] ([^:]+):", msg)
             key = match.group(1) if match else ""
             targets = exception_targets.get(msg, [match.group(2) if match else ""])
             reasons = []
