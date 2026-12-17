@@ -43,7 +43,7 @@ expect() {
         ok=0
     fi
     for kw in "$@"; do
-        if ! printf '%s' "$OUT" | grep -qF -- "$kw"; then
+        if [[ "$OUT" != *"$kw"* ]]; then
             echo "FEHLER: Stichwort „$kw” nicht in der Ausgabe" >&2
             ok=0
         fi
@@ -63,7 +63,7 @@ expect_not() {
         ok=0
     fi
     for kw in "$@"; do
-        if printf '%s' "$OUT" | grep -qF -- "$kw"; then
+        if [[ "$OUT" == *"$kw"* ]]; then
             echo "FEHLER: Stichwort „$kw” nicht erwartet" >&2
             ok=0
         fi
@@ -291,8 +291,9 @@ EOF
 printf '{"account": "Ihre Daten"}\n' > "$address_project/translations/messages.en.json"
 printf 'invalid: ["Prüfen Sie NUR_FIXTUR"\n' > "$address_project/translations/kaputt.de.yaml"
 run_script "$address_project"
-expect 1 "6 Befund(e)." "Anrede (de) ist formell, Projektvorgabe: informell" \
-    "templates/start.html.twig:3:" "templates/eingabe.vue:3:" "templates/konto.html:1:" \
+expect 1 "6 Befund(e)." \
+    "templates/start.html.twig:3: Anrede (de) ist formell, Projektvorgabe: informell" \
+    "templates/eingabe.vue:3:" "templates/konto.html:1:" \
     "translations/messages.de_CH.yaml:3:" "translations/messages.de.json:3:" \
     "translations/messages.xlf:4:" "translations/kaputt.de.yaml: Oberflächentexte konnten nicht gelesen werden" \
     "1 Datei(en) per dateien_aus ausgenommen"
