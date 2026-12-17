@@ -1,0 +1,258 @@
+#!/usr/bin/env python3
+"""Dynamische URL-Ausgaben und Symfony-Weiterleitungsziele lokal prüfen."""
+
+import argparse
+import os
+from pathlib import Path
+import re
+
+from lib.guard_profile import FileExclusions
+
+
+CHECK_ID = "url-sinks"
+QUOTED = r"""(?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")"""
+PHP_COMMENT = r"/\*[\s\S]*?\*/|//[^\n]*|\#(?!\[)[^\n]*"
+PHP_TOKEN = re.compile(rf"{QUOTED}|(?P<comment>{PHP_COMMENT})")
+PHP_ARGUMENT = re.compile(r"\s*(?:url|route)\s*:(?!:)\s*")
+TWIG_OUTPUT = re.compile(r"\{\{-?\s*(.*?)\s*-?\}\}", re.S)
+MARKUP_COMMENT = re.compile(r"<!--.*?-->|\{#.*?#\}", re.S)
+RAW_ELEMENT = re.compile(r"<(script|style)\b[^>]*>.*?</\1\s*>", re.I | re.S)
+TWIG_TAG = r"\{\{.*?\}\}|\{%.*?%\}"
+ATTRIBUTE = rf"""(?P<name>[^\s<>=/'"]+)(?:\s*=\s*(?:"(?P<double>(?:{TWIG_TAG}|[^"])*)"|'(?P<single>(?:{TWIG_TAG}|[^'])*)'|(?P<bare>(?:{TWIG_TAG}|[^\s<>])+)))?"""
+TAG = re.compile(rf"<[a-z][\w.:-]*(?P<attrs>(?:\s+(?:{TWIG_TAG}|{ATTRIBUTE}))*\s*)/?>", re.I | re.S)
+ATTR = re.compile(rf"{TWIG_TAG}|{ATTRIBUTE}", re.S)
+PHP_SINK = re.compile(
+    rf"""{QUOTED}|(?:(?:\?->|->)\s*(?P<method>redirectToRoute|redirect)|"""
+    r"\bnew\s+\\?(?:\w+\\)*(?P<response>RedirectResponse))\s*\(",
+    re.I,
+)
+
+TOKEN = re.compile(rf"{QUOTED}|\?\?|\?\.|\?->|::|[()\[\]{{}},?:.~+]")
+REFERENCE = r"\$?[a-zA-Z_]\w*(?:(?:\.|->)[a-zA-Z_]\w*)*"
+ROUTE_NAME = r"[\w.:-]+"
+LITERAL = re.compile(r"""(?P<quote>['"])(?P<value>[^'"\\\r\n]*)(?P=quote)""")
+RELATIVE_PREFIX = re.compile(r"^(?:[?#]|\.{1,2}/|/?[a-zA-Z0-9._~-]+/|/[a-zA-Z0-9._~-])")
+VALIDATOR = (
+    r"(?:safeUrl|safeRedirect|safeRedirectUrl|safeRedirectTarget|"
+    r"validatedUrl|validatedRedirectUrl|validatedRedirectTarget|"
+    r"requireAllowedUrl|requireLocalUrl|requireLocalRedirect|requireLocalRedirectTarget)"
+)
+HELPER = re.compile(rf"(?:(?:{REFERENCE}|[\w\\]+)(?:\.|->|::))?{VALIDATOR}\s*\(")
+
+
+def blank(text):
+    return re.sub(r"[^\n]", " ", text)
+
+
+def tokens_at_top(expression, start=0, closing_groups=True):
+    """Trennzeichen außerhalb von Strings und verschachtelten Ausdrücken."""
+    depth = 0
+    for token in TOKEN.finditer(expression, start):
+        value = token.group()
+        if value in (")", "]", "}"):
+            depth -= 1
+            if depth < 0:
+                yield token
+                return
+            if not closing_groups:
+                continue
+        if depth == 0:
+            yield token
+        if value in ("(", "[", "{"):
+            depth += 1
+
+
+def allowlist_check(condition, target, language):
+    """Nur positive Prüfungen für denselben Wert in der Erfolgsverzweigung."""
+    target = re.escape(target)
+    prefix = {
+        "php": rf"str_starts_with\(\s*{target}\s*,\s*({QUOTED})\s*\)",
+        "twig": rf"{target}\s+starts\s+with\s+({QUOTED})",
+        "vue": rf"{target}\.startsWith\(\s*({QUOTED})\s*\)",
+    }
+    if check := re.fullmatch(prefix[language], condition):
+        literal = LITERAL.fullmatch(check[1])
+        return bool(literal and re.fullmatch(r"https?://", literal["value"]))
+
+    if language == "vue":
+        check = re.fullmatch(
+            rf"\[(.+)\]\.includes\(\s*new\s+URL\(\s*{target}\s*\)\.(protocol|host|hostname)\s*\)",
+            condition, re.S,
+        )
+        match = check.groups() if check else None
+    else:
+        member = rf"parse_url\(\s*{target}\s*,\s*PHP_URL_(SCHEME|HOST)\s*\)"
+        if language == "php":
+            check = re.fullmatch(rf"in_array\(\s*{member}\s*,\s*\[(.+)\]\s*,\s*true\s*\)", condition, re.S)
+        else:
+            check = re.fullmatch(rf"{member}\s+in\s+\[(.+)\]", condition, re.S)
+        match = (check.group(2), check.group(1)) if check else None
+    if not match:
+        return False
+
+    items, field = match
+    allowed = {
+        "protocol": r"https?:",
+        "SCHEME": r"https?",
+    }.get(field, r"[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+")
+    return all(
+        (literal := LITERAL.fullmatch(item.strip())) and re.fullmatch(allowed, literal["value"])
+        for item in items.split(",")
+    )
+
+
+def fixed_relative_prefix(prefix):
+    return bool(RELATIVE_PREFIX.match(prefix)) and not re.search(r"[\\\t\r\n]", prefix)
+
+
+def accepted(expression, language, route=False):
+    expression = expression.strip()
+    if literal := LITERAL.fullmatch(expression):
+        value = literal["value"]
+        if (language, literal["quote"]) in (("php", '"'), ("twig", '"')) and re.search(r"\$|#\{", value):
+            return False
+        return not route or bool(re.fullmatch(ROUTE_NAME, value))
+
+    tokens = list(tokens_at_top(expression))
+    if tokens and tokens[0].group() == "(" and tokens[-1].group() == ")":
+        if tokens[0].start() == 0 and tokens[-1].end() == len(expression) and len(tokens) == 2:
+            return accepted(expression[1:-1], language, route)
+
+    question = next((token for token in tokens if token.group() == "?"), None)
+    if question:
+        # Für eine eindeutige Bindung nur eine Ternär-Verzweigung pro Ebene.
+        branches = [token for token in tokens if token.group() in ("?", ":")]
+        if len(branches) != 2 or branches[1].group() != ":":
+            return False
+        colon = branches[1]
+        target = expression[question.end():colon.start()].strip()
+        checked = not route and re.fullmatch(REFERENCE, target) and allowlist_check(
+            expression[:question.start()].strip(), target, language
+        )
+        return bool(checked or accepted(target, language, route)) and accepted(
+            expression[colon.end():], language, route
+        )
+
+    if tokens and tokens[-1].group() == ")" and tokens[-1].end() == len(expression):
+        if not route and (helper := HELPER.match(expression)):
+            return len(list(tokens_at_top(expression, helper.end() - 1))) == 2
+        if (language, route) == ("php", False):
+            generated = re.match(r"\$this->generateUrl\s*\(\s*(" + QUOTED + r")\s*[,)]", expression)
+            if generated and len(tokens) == 2:
+                return accepted(generated[1], language, route=True)
+        if language == "twig":
+            generated = re.match(r"(?:path|url|asset)\s*\(\s*(" + QUOTED + r")\s*[,)]", expression)
+            if generated and len(tokens) == 2:
+                return accepted(generated[1], language, route=not expression.startswith("asset"))
+
+    operator = {"php": ".", "twig": "~", "vue": "+"}[language]
+    if not route and len(tokens) >= 2 and tokens[1].group() == operator:
+        prefix = LITERAL.fullmatch(expression[:tokens[1].start()].strip())
+        suffix = expression[tokens[1].end():].strip()
+        if prefix and re.fullmatch(REFERENCE, suffix):
+            return fixed_relative_prefix(prefix["value"]) and accepted(prefix[0], language)
+    return False
+
+
+def template_hits(source, language):
+    text = RAW_ELEMENT.sub(lambda match: blank(match[0]), source)
+    text = MARKUP_COMMENT.sub(lambda match: blank(match[0]), text)
+    attributes = {"href", "src"} if language == "twig" else {":href", ":src", "v-bind:href", "v-bind:src"}
+    for tag in TAG.finditer(text):
+        for attr in ATTR.finditer(tag["attrs"]):
+            if attr["name"] not in attributes:
+                continue
+            value = next((attr[key] for key in ("double", "single", "bare") if attr[key] is not None), "")
+            if language == "twig":
+                outputs = list(TWIG_OUTPUT.finditer(value))
+                if not outputs or fixed_relative_prefix(value[:outputs[0].start()]):
+                    continue
+                # Ein geprüfter Ausdruck darf nicht mit einem zweiten Wert
+                # zusammengesetzt werden, der die URL-Struktur verändern kann.
+                if (len(outputs) == 1 and outputs[0][0] == value.strip()
+                        and accepted(outputs[0][1], language)):
+                    continue
+            elif not value or accepted(value, language):
+                continue
+            yield tag.start("attrs") + attr.start(), attr["name"]
+
+
+def redirect_hits(source):
+    text = PHP_TOKEN.sub(lambda match: blank(match[0]) if match["comment"] is not None else match[0], source)
+    for call in PHP_SINK.finditer(text):
+        if not (sink := call["method"] or call["response"]):
+            continue
+        start = call.end()
+        if label := PHP_ARGUMENT.match(text, start):
+            start = label.end()
+        for token in tokens_at_top(text, start, closing_groups=False):
+            if token.group() in (",", ")"):
+                target = text[start:token.start()].strip()
+                if target and not accepted(target, "php", route=sink.lower() == "redirecttoroute"):
+                    yield call.start(), "RedirectResponse" if call["response"] else call["method"]
+                break
+
+
+def project_files(project):
+    roots = {"templates": {".twig": "twig"}, "assets": {".vue": "vue"}, "src": {".vue": "vue", ".php": "php"}}
+    skip = {".git", "node_modules", "vendor", "var", "public", "dist"}
+    for directory, extensions in roots.items():
+        root = project / directory
+        if root.is_symlink():
+            continue
+        for folder, dirs, names in os.walk(root):
+            dirs[:] = sorted(set(dirs) - skip)
+            for name in sorted(names):
+                path = Path(folder) / name
+                language = extensions.get(path.suffix)
+                if language == "php" and "Controller" not in path.relative_to(root).parts and not name.endswith("Controller.php"):
+                    continue
+                if language and not path.is_symlink() and path.is_file():
+                    yield path, language
+
+
+def report(path, line, sink):
+    RULE = "unvalidated-target"
+    rule = f"{CHECK_ID}/{RULE}"
+    if log := os.environ.get("GUARD_RULE_LOG"):
+        try:
+            with open(log, "a", encoding="utf-8") as file:
+                file.write(rule + "\n")
+        except OSError:
+            pass
+    print(f"Hinweis  [{rule}] {str(path)!r}:{line}: {sink} mit dynamischem Ziel ohne erkennbare Prüfung")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("project", nargs="?", type=Path, default=Path("."))
+    project = parser.parse_args().project.resolve()
+    if not project.is_dir():
+        parser.error("Projektverzeichnis existiert nicht")
+
+    exclusions = FileExclusions(project)
+    measured = count = 0
+    for path, language in project_files(project):
+        if not exclusions.allowed(path):
+            continue
+        try:
+            source = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            print(f"Datei nicht lesbar: {str(path.relative_to(project))!r}")
+            return 2
+        measured += 1
+        hits = redirect_hits(source) if language == "php" else template_hits(source, language)
+        for offset, sink in hits:
+            report(path.relative_to(project), source.count("\n", 0, offset) + 1, sink)
+            count += 1
+
+    exclusions.announce()
+    if not measured:
+        print("Keine passenden Twig-, Vue- oder Controller-Dateien — nicht messbar.")
+        return 77
+    print(f"{count} Hinweis(e) zu URL-Zielen.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

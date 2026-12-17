@@ -48,6 +48,10 @@ severity:
 # Wenn eine Achse gar nicht geprueft werden konnte, zaehlt sie nicht als gruen.
 unpruefbar_ist_nicht_gruen: true
 
+# URL-Ausgaben und Weiterleitungsziele (url-sinks) sind beratend.
+# Die Heuristik gibt Hinweise mit Fundstelle aus. Projekte können den Check
+# und Dateiausnahmen über ihr Projektprofil steuern.
+
 # Anmeldung und Passwörter — Hausstandard vom 26.09.2026, gelesen von
 # bin/check-auth-policy. Grundlage: BSI IT-Grundschutz ORP.4 (Edition 2023) und
 # NIST SP 800-63B-4 (26.08.2025). Das BSI nennt Betreibern keine feste Länge

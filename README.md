@@ -47,6 +47,7 @@ rather than improvising:
 | `apple-design` | Statische Apple-HIG-Muster in Web- und App-Code; alle Befunde bleiben dauerhaft Hinweise. Optionaler Vertiefungs-Skill: [dickwu/apple-design-skill](https://github.com/dickwu/apple-design-skill). Das semantische Review prüft UI-Diffs ergänzend auf Achse 12. | `bin/check-apple-design` (advisory, python3) |
 | `verbraucherschutz` | Detects checkout signals in dependencies, routes and templates, then searches templates for labels related to §§ 312k, 356a and 312j(3) BGB. Missing labels are warnings for semantic review axis 13. Project exceptions and a justified B2B opt-out use `docs/code-guard-ausnahmen.md`. | `bin/check-verbraucherschutz` (advisory, python3) |
 | `app-static` | S11 meldet neue zustandsändernde Controller-Routen ohne `methods` als Befund. H2 meldet neues `app.flashes|raw`, H11 neue HTML-Sinks mit `data-*`-Werten als Befund; Bestand bleibt Hinweis. H13 weist auf öffentliche Token-Routen mit Datensatzsuche hin. | `bin/check-app-static` (Befunde und Hinweise; python3 + PyYAML) |
+| `url-sinks` | Dynamische `href`-/`src`-Ausgaben in Twig und Vue sowie Symfony-Weiterleitungsziele ohne erkennbare Prüfung. | `bin/check-url-sinks` (Hinweise, python3) |
 | `house-rules` | Rules learned in operation, no running instance. R1: phpcs ruleset that does not fit phpcs 4 (`exclude-pattern type="relative"` silently ignored, comma-separated array properties, Slevomat sniffs without `slevomat/coding-standard` installed); R2: no unescaped `$NAME` in `.env` values (Docker Compose interpolates and truncates silently); R3: `ENV TZ=Europe/Berlin` in the PHP Dockerfile plus a matching `date.timezone`; R4: `trusted_proxies` behind a reverse proxy plus nginx `real_ip_header` (no fixed CIDR/`private_ranges`, no `%env(default::…)%`, no `x-forwarded-host`/`-prefix`); R5: GitLab deploy jobs whose `needs` skip the test jobs; R6: `composer.lock` tracked and the Composer platform matching the Dockerfile PHP version; R7: Messenger `failure_transport` (finding), `max_retries` and worker limits (hints); R8: cron commands without a lock (hint); R9: `DATABASE_URL` as `root` in production files (finding); R10: compose services without healthcheck, upload directories without a volume (hints) | `bin/check-house-rules` (blocking, python3) |
 | `symfony-lint` | Read-only Symfony self-checks in the running `php` container: `lint:container`, `lint:twig`, `lint:yaml --parse-tags`, Doctrine mapping, and schema drift when all migrations are applied (entity changed without a migration); pending local migrations are a hint | `bin/check-symfony-lint` (blocking, python3, running container) |
 | `third-party` | Running local instance: no request to a foreign host on first page view – every foreign host is a finding (scripts, stylesheets, fonts, preconnect/preload, iframes, images incl. `srcset`, media, CSS `@import`/`url()`), not just known providers; a consent tool does not soften it and directly embedded `youtube-nocookie.com` counts too; embeds must load on click (placeholder with `data-src`); own subdomains count as own; per-host exceptions with a reason in `.ai/guard-profile.yml` (`externe_quellen`) | `bin/check-third-party` (blocking, python3) |
@@ -75,6 +76,35 @@ take precedence. `projekt_art: intern` or `checks_aus` disables this check.
 To fix favicon findings, `bin/favicon-generate <logo> [project] [--name …] [--color #rrggbb]` builds the full icon set into `public/` with [RealFaviconGenerator](https://realfavicongenerator.net/) (npm `realfavicon`, runs locally) and prints the `<link>` tags for your layout. It is a helper, not a check: it never overwrites existing files without `--force` and never edits templates.
 
 Expensive checks (coverage, infection, e2e, build) only run with `--full`.
+
+### Dynamische URL-Ziele
+
+`code-guard --only url-sinks` prüft `href` und `src` mit Twig-Ausdrücken in
+`templates/**/*.twig`, Vue-Bindungen mit `:` oder `v-bind:` unter `assets/`
+und `src/` sowie das erste Zielargument von `redirect()`, `redirectToRoute()`
+und `new RedirectResponse()` in PHP-Controllern unter `src/`. Controller
+werden am Verzeichnis `Controller` oder am Dateinamen `*Controller.php` erkannt.
+Der Check liest lokale Dateien und protokolliert Datei, Zeile und Ausgabestelle.
+Sein Ergebnis ist ohne passende Dateien `MISSING`.
+
+Die Heuristik erkennt feste relative Präfixe wie `/docs/`, wörtliche
+Routennamen und Aufrufe von `path()`, `url()`, `asset()` oder
+`$this->generateUrl()` mit festem ersten Argument. Bei einem bedingten Ziel
+muss die positive Prüfung denselben Wert prüfen, den der Erfolgszweig
+ausgibt. Erkannt werden literale HTTP(S)-Schema-Positivlisten und exakte
+Host-Positivlisten mit `parse_url()` oder `new URL()` sowie eine Prüfung auf
+das feste Präfix `http://` oder `https://`. Direkte Aufrufe von Helfern wie
+`safeUrl()`, `validatedRedirectTarget()` und `requireLocalRedirect()`
+gelten als geprüft, wenn der Helfer laut seinem Vertrag ein geprüftes
+Ziel zurückgibt.
+
+Der Check arbeitet mit Quelltextmustern und verfolgt weder Zuweisungen noch
+Kontrollfluss über Ausdrücke hinweg. Damit können vorher sicher validierte
+Werte einen Hinweis erhalten. Die Implementierung von Helfern und die
+Laufzeitsemantik von URL-Parsern bleiben Gegenstand des Reviews. Aliasse von
+`RedirectResponse`, dynamische Attributnamen und statische URL-Literale
+liegen außerhalb der Prüfung. Die Hinweise gelten gleichermaßen für
+Bestand und neue Stellen und lassen den Guard weiterlaufen.
 
 The **Tests** check (`test`, runs `make test` or `make phpunit`) defaults to
 600 seconds. To raise the limit for a project, create `.ai/guard-test-timeout`

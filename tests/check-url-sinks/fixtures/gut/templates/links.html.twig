@@ -1,0 +1,8 @@
+{# <img src="{{ commented }}"> #}
+<!-- <img src="{{ commented }}"> -->
+<a data-href="{{ ignored }}" title="href='{{ ignored }}'" href="{{ path("home", {id: id}) }}">Start</a>
+<a href="/docs/{{ section }}">Dokumentation</a>
+<a href="{{ '/docs/' ~ section }}">Dokumentation</a>
+<img src="{{ parse_url(image, PHP_URL_SCHEME) in ['http', 'https'] ? image : '/fallback.png' }}" alt="Vorschau">
+<img src="{{ safeUrl(image) }}" alt="Vorschau">
+<a href="{{ target starts with 'https://' ? target : '/start' }}">Weiter</a>

@@ -6,7 +6,7 @@ from pathlib import Path
 import os
 import sys
 
-KNOWN_CHECKS = set("composer-validate composer-audit versions npm-audit auth-policy app-static apple-design first-impression house-rules commit-message secrets symfony-lint gate-integrity error-visibility migrations phpcs phpstan deptrac lint npm-lint npm-typecheck npm-test test coverage infection e2e npm-build web-hardening legal web-exposure web-content form-protection favicon web-resources third-party browser-audit".split())
+KNOWN_CHECKS = set("composer-validate composer-audit versions npm-audit auth-policy app-static url-sinks apple-design first-impression house-rules commit-message secrets symfony-lint gate-integrity error-visibility migrations phpcs phpstan deptrac lint npm-lint npm-typecheck npm-test test coverage infection e2e npm-build web-hardening legal web-exposure web-content form-protection favicon web-resources third-party browser-audit".split())
 
 
 class ProfileReadError(Exception):

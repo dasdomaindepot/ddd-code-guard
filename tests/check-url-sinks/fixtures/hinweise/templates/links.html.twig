@@ -1,0 +1,7 @@
+<a href="{{ target }}">Weiter</a>
+<img
+  src="{{ image|escape('html_attr') }}"
+  alt="Vorschau">
+<a href="{{ parse_url(other, PHP_URL_SCHEME) in ['https'] ? target : '/start' }}">Weiter</a>
+<a href="{{ parse_url(target, PHP_URL_SCHEME) in ['https'] ? '/start' : target }}">Weiter</a>
+<a href="//{{ host }}/start">Weiter</a>

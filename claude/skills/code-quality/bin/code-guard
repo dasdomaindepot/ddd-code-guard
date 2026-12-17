@@ -567,6 +567,7 @@ CHECK_DEFS=(
   "npm-audit|NPM-Sicherheit|security|cheap|$SCRIPT_DIR/check-npm-audit|npm-lockfiles"
   "auth-policy|Login und Passwoerter|security|cheap|$SCRIPT_DIR/check-auth-policy .|file:config/packages/security.yaml,bin:python3"
   "app-static|Statische Regeln|security|cheap|$SCRIPT_DIR/check-app-static . \"$BASE_REF\"|bin:python3"
+  "url-sinks|URL-Ausgaben und Weiterleitungsziele|security|cheap|$SCRIPT_DIR/check-url-sinks .|bin:python3"
   "apple-design|Apple-Design (HIG)|frontend|cheap|$SCRIPT_DIR/check-apple-design .|bin:python3"
   "verbraucherschutz|Verbraucherschutz-Beschriftungen|legal|cheap|$SCRIPT_DIR/check-verbraucherschutz .|bin:python3"
   "house-rules|Hausregeln|config|cheap|$SCRIPT_DIR/check-house-rules .|file:composer.json,bin:python3"
@@ -1079,6 +1080,9 @@ for def in "${CHECK_DEFS[@]}"; do
         status="PASS"; note=""
         if [ "$id" = "house-rules" ]; then
             note="$(sed -nE 's/^Hinweis  (\[house-rules\/[^]]+\] bewusst ausgenommen: .*)$/\1/p' "$log_file" | paste -sd ' ' -)"
+        fi
+        if [ "$id" = "url-sinks" ] && grep -q '^Hinweis  \[url-sinks/' "$log_file"; then
+            note="$(tail -n 1 "$log_file") Siehe docs/.guard/logs/url-sinks.log."
         fi
         # PHPUnit laeuft ohne Coverage-Treiber anstandslos durch und meldet Exit 0 --
         # gemessen hat es dabei nichts. Als PASS gezaehlt waere das ein Gate, das
