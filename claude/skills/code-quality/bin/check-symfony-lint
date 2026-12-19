@@ -27,7 +27,6 @@ Exit-Codes:
     77  nicht messbar (kein bin/console, kein compose-File, Container tot)
 """
 
-import json
 import os
 import re
 import subprocess
@@ -69,13 +68,35 @@ def last_lines(text: str, count: int = 3, nonempty: bool = False) -> str:
     return "\n".join(lines[-count:])
 
 
+def list_failure(rc: int, stdout: str, stderr: str) -> str:
+    """Symfony hängt die Synopsis auch an andere Ausführungsfehler an."""
+    lines = []
+    for stream in (stderr, stdout):
+        for line in stream.splitlines():
+            line = line.strip()
+            if line.startswith("list ["):
+                break
+            if line and not line.startswith("{"):
+                lines.append(line)
+        if lines:
+            break
+    detail = " ".join(lines[-3:])
+    if re.search(r'Too many arguments|option does not exist|Not enough arguments|option requires a value', detail):
+        reason = "Argumentfehler"
+    elif re.search(r"Cannot boot kernel|Kernel boot failed|Failed to boot", detail, re.I):
+        reason = "Anwendung bootet nicht"
+    else:
+        reason = "Aufruf fehlgeschlagen"
+    msg = f"bin/console list: {reason} (Exit {rc})"
+    return f"{msg}: {detail}" if detail else msg
+
+
 def console_raw(args, timeout: int = 180):
     """`docker compose exec -T php php bin/console --no-interaction <args>`.
 
     Tupel (returncode, stdout, stderr), jeweils ANSI-befreit. stdout und stderr
-    bleiben getrennt: Monolog schreibt Deprecations als JSON-Zeilen auf stderr,
-    und hinter dem JSON von `list --format=json` angehängt machten sie die
-    Ausgabe unlesbar – der Check meldete dann „bootet nicht“ bei laufender App.
+    bleiben getrennt, damit Monolog-Meldungen auf stderr nicht als
+    Befehlsnamen gelesen werden.
     """
     cmd = [DOCKER, "compose", "exec", "-T", *EXEC_USER, "php", "php", "bin/console",
            "--no-interaction", *args]
@@ -248,25 +269,12 @@ def main() -> int:
     if EXEC_USER:
         hint(f"Konsole läuft als {EXEC_USER[1]} (Besitzer von var/)")
 
-    # Verfügbare Befehle ermitteln.
-    rc, stdout, stderr = console_raw(["list", "--format=json"])
-    out = stdout + stderr
-    try:
-        data = json.loads(stdout)
-        if isinstance(data, dict):
-            commands = {
-                c["name"] for c in data.get("commands", [])
-                if isinstance(c, dict) and isinstance(c.get("name"), str)
-            }
-    except (json.JSONDecodeError, ValueError, TypeError):
-        commands = set()
-
-    if not commands:
-        detail = last_lines(out, 3)
-        msg = "bin/console list scheitert — Anwendung bootet nicht:"
-        if detail:
-            msg += " " + detail
-        finding(msg)
+    # Nur Namen benötigen: --raw vermeidet die JSON-Serialisierung aller
+    # Befehlsdefinitionen. Der eingebaute Befehl list dient als Plausibilitätsprüfung.
+    rc, stdout, stderr = console_raw(["list", "--raw"])
+    commands = {line.split()[0] for line in stdout.splitlines() if line.strip()}
+    if rc != 0 or "list" not in commands:
+        finding(list_failure(rc, stdout, stderr) if rc else "bin/console list: Befehlsliste unlesbar")
         print()
         print(f"{findings} Befund(e).")
         return 1

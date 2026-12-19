@@ -78,11 +78,30 @@ for a in "$@"; do
 done
 
 cmd="${args[0]:-}"
-json='{"commands":[{"name":"lint:container"},{"name":"lint:twig"},{"name":"lint:yaml"},{"name":"doctrine:schema:validate"},{"name":"doctrine:migrations:up-to-date"}]}'
-
 case "$cmd" in
     list)
-        printf '%s\n' "$json"
+        case "$FAKE_CASE" in
+            option|extra)
+                msg='The "--unknown" option does not exist.'
+                if [ "$FAKE_CASE" = extra ]; then msg='Too many arguments to "list" command.'; fi
+                printf '\n  %s  \n  \n\nlist [--raw] [--format FORMAT] [--short] [--] [<namespace>]\n\n' "$msg" >&2
+                exit 1
+                ;;
+            boot)
+                printf 'In Kernel.php line 42:\n\n  Cannot boot kernel.  \n\n' >&2
+                exit 1
+                ;;
+            invalid)
+                echo 'Unexpected output'
+                exit 0
+                ;;
+        esac
+        printf '%s\n' 'list  Lists commands' 'lint:container  Checks services' lint:twig lint:yaml \
+            doctrine:schema:validate doctrine:migrations:up-to-date
+        if [ "$FAKE_CASE" = partial ]; then
+            echo 'Command failed.' >&2
+            exit 1
+        fi
         # Wie Monolog im Dev-Modus: Deprecations als JSON-Zeile auf stderr
         if [ "${FAKE_CASE:-all-green}" = deprecation-stderr ]; then
             printf '%s\n' '{"message":"User Deprecated: Since symfony/x 7.4: foo","channel":"deprecation","level":200}' >&2
@@ -225,6 +244,27 @@ run_script "$LAST_FIXTURE"
 expect 0 "Keine Befunde."
 expect_not 0 "BEFUND" "Hinweis"
 
+if ! grep -Fxq 'docker compose exec -T php php bin/console --no-interaction list --raw' "$FAKE_LOG"; then
+    echo "FEHLER: unerwartete Argumente für list" >&2
+    fail=1
+fi
+
+for scenario in option extra boot partial invalid; do
+    reset_env "$scenario"
+    run_script "$LAST_FIXTURE"
+    expect 1 "BEFUND" "1 Befund(e)."
+    expect_log_not "--no-interaction lint:"
+    case "$scenario" in
+        option) expect 1 "Argumentfehler" 'The "--unknown" option does not exist.' ;;
+        extra) expect 1 "Argumentfehler" "Too many arguments" ;;
+        boot) expect 1 "Anwendung bootet nicht" "Cannot boot kernel." ;;
+        partial) expect 1 "Command failed." ;;
+        invalid) expect 1 "Befehlsliste unlesbar" ;;
+    esac
+    if [ "$scenario" != boot ]; then expect_not 1 "bootet nicht"; fi
+    expect_not 1 "list [--raw]" "Traceback"
+done
+
 # --- lint:yaml scheitert → Exit 1, "lint:yaml" ---
 LAST_FIXTURE="$(mktemp -d "$WORK/fixture.XXXXXX")"
 make_fixture "$LAST_FIXTURE"
@@ -271,7 +311,7 @@ expect 77 "nicht messbar"
 run_script "$LAST_FIXTURE" "$LAST_FIXTURE"
 expect 2
 
-# --- #1990: Deprecation-Zeile auf stderr darf list --format=json nicht zerstören
+# --- Deprecation-Zeile auf stderr darf list --raw nicht stören
 LAST_FIXTURE="$(mktemp -d "$WORK/fixture.XXXXXX")"
 make_fixture "$LAST_FIXTURE"
 reset_env deprecation-stderr
