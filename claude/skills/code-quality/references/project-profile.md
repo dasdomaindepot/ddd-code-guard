@@ -342,3 +342,39 @@ genau diesem Ziel entsprechen. Im Beispiel gilt die Ausnahme nur für
 Glob in `muster:` oder ein Platzhalter in `pfad:` allein gibt keine neue
 Check-Abschaltung frei. Bei anderen G9-Befunden zur Profildatei lautet das
 wörtliche Ziel `.ai/guard-profile.yml`.
+
+## Einladungslinks
+
+Nur für Projekte ohne Passwort-Login mit einer gemeinsamen Prüfmethode für
+alle Einstiegsrouten. Ohne diesen Eintrag bleibt die Passwortprüfung aktiv.
+
+```yaml
+auth-policy:
+  modus: einladungslink
+  parameter: inviteKey
+  datei: src/Controller/InviteController.php
+  methode: resolveKey
+  # nginx: config/nginx/invite.inc
+```
+
+Pfade sind relativ zum Projekt. Pro Datei eine Controllerklasse verwenden.
+`code-guard --only auth-policy` meldet die drei Ergebnisse unter `auth-policy`
+in `docs/.guard/results.json` und in `docs/.guard/logs/auth-policy.log`.
+Jeder fehlende Nachweis ergibt FAIL. Ungültige Profilangaben führen zu
+einem Konfigurationsfehler. Eine security.yaml ist in diesem Modus entbehrlich.
+
+- **Schlüsselmuster** – Die Methode liest etwa
+  `$key = $request->query->get('inviteKey');` und verwirft ungültige Werte mit
+  `if (!preg_match('/^[a-zA-Z0-9_\\-]{8,64}$/', (string) $key)) { return false; }`.
+  Auch `self::KONSTANTE`, `return null` und `throw` werden erkannt.
+  Die verankerte Zeichenklasse muss mindestens acht Zeichen verlangen.
+- **Rate-Limit** – Vor der Übernahme in die Sitzung muss die Methode z. B.
+  `if (!$limiter->consume(1)->isAccepted()) { throw new TooManyRequestsHttpException(); }`
+  enthalten. Alternativ unter `nginx` ein direkt für alle Einstiege eingebundenes
+  Include ohne Blockklammern mit z. B. `limit_req zone=invite burst=5;` angeben.
+  Im Review die Abdeckung aller Routen, die Einbindung und die Zonendefinition
+  prüfen. Der statische Check kennt weder den laufenden Server noch alle PHP-Kontrollflüsse.
+- **Sitzungsdauer** – Unter `framework.session` in `config/packages/*.yaml`,
+  `when@prod` oder `config/packages/prod/*.yaml` muss `cookie_lifetime` oder
+  `gc_maxlifetime` eine positive ganze Zahl in Sekunden sein. Dynamische
+  Werte und reine Testkonfiguration reichen als Nachweis nicht aus.

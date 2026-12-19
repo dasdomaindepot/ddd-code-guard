@@ -874,6 +874,16 @@ def main() -> int:
         print(f"{project_path}: Verzeichnis existiert nicht", file=sys.stderr)
         return 2
 
+    from lib.guard_profile import load_profile, ProfileReadError
+    try:
+        profile = load_profile(project_path)
+    except ProfileReadError as error:
+        print(error)
+        return 1
+    if isinstance(profile, dict) and "auth-policy" in profile:
+        from lib.invitation_policy import check_invitation
+        return check_invitation(project_path, profile["auth-policy"], _Loader)
+
     security_file = "config/packages/security.yaml"
     security_path = os.path.join(project_path, security_file)
     if not os.path.isfile(security_path):

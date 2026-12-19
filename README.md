@@ -322,6 +322,22 @@ project files from file-based checks and semantic review. `secrets` and
 `gate-integrity` always inspect them. New blocking-check disablements are
 guarded by gate-integrity rule G9.
 
+For projects without password login, select invitation links in
+`.ai/guard-profile.yml`. Omit this block to keep the default password checks.
+
+```yaml
+auth-policy:
+  modus: einladungslink
+  parameter: inviteKey
+  datei: src/Controller/InviteController.php
+  methode: resolveKey
+  # nginx: config/nginx/invite.inc
+```
+
+The same blocking check reports key validation (at least eight characters),
+rate limiting and session lifetime in `docs/.guard/results.json`.
+See [supported patterns and limits](claude/skills/code-quality/references/project-profile.md#einladungslinks).
+
 ### Policy
 
 Thresholds live in `claude/skills/code-quality/guard-policy.yml`.

@@ -590,7 +590,7 @@ CHECK_DEFS=(
   "composer-audit|Composer-Sicherheit|security|cheap|$COMPOSER_BIN audit --locked --abandoned=report --no-interaction|composer,file:composer.lock"
   "versions|Supportende und Updates|dependencies|normal|$SCRIPT_DIR/check-versions .|file:composer.json,bin:python3"
   "npm-audit|NPM-Sicherheit|security|cheap|$SCRIPT_DIR/check-npm-audit|npm-lockfiles"
-  "auth-policy|Login und Passwoerter|security|cheap|$SCRIPT_DIR/check-auth-policy .|file:config/packages/security.yaml,bin:python3"
+  "auth-policy|Login und Passwoerter|security|cheap|$SCRIPT_DIR/check-auth-policy .|bin:python3"
   "app-static|Statische Regeln|security|cheap|$SCRIPT_DIR/check-app-static . \"$BASE_REF\"|bin:python3"
   "url-sinks|URL-Ausgaben und Weiterleitungsziele|security|cheap|$SCRIPT_DIR/check-url-sinks .|bin:python3"
   "apple-design|Apple-Design (HIG)|frontend|cheap|$SCRIPT_DIR/check-apple-design .|bin:python3"
@@ -1147,6 +1147,9 @@ for def in "${CHECK_DEFS[@]}"; do
         fi
     fi
 
+    if [ "$id" = "auth-policy" ] && grep -q "^Schlüsselmuster: " "$log_file"; then
+        note="$(paste -sd " " "$log_file")"
+    fi
     if [ "$id" = "npm-audit" ] && [[ "$status" = PASS || "$status" = FAIL ]]; then
         note="$(cat "$log_file")"
         if [ "$status" = PASS ] && grep -q '^WARN ' "$log_file"; then

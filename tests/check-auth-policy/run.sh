@@ -194,6 +194,8 @@ expect 1 "vorhersagbar" "ohne Ablaufzeit"
 run_script "$HERE/fixtures/gut"
 expect 0 "keine Passwort-Zurücksetzung erkannt"
 
+source "$HERE/invitation.sh"
+
 if [ "$fail" -eq 0 ]; then
     echo "OK: alle Fälle bestanden"
     exit 0
