@@ -24,6 +24,8 @@ set -euo pipefail
 agent="$1"; stage="$2"; project="$3"; output="$4"; prompt="$5"
 printf '%s\n' "$prompt" > "$project/docs/.guard/security-audit/prompt-$stage"
 printf '%s:%s\n' "$agent" "$stage" >> "$project/docs/.guard/security-audit/calls"
+had_output=nein
+if [ -e "$output" ] || [ -e "${output%.*}-widersprueche.md" ]; then had_output=ja; fi
 case "$stage" in
   bedrohungsmodell)
     if [ -n "${OPENCODE_DISABLE_AUTOCOMPACT:-}" ]; then
@@ -67,6 +69,16 @@ if [ "${STUB_FAIL:-}" = "$stage" ]; then
     printf 'synthetischer-geheimwert-stderr\n' >&2
     exit 17
 fi
+# Scheitert nur beim ersten Aufruf, nachdem die Ausgabedatei schon geschrieben ist.
+# Beim zweiten muss sie samt Widerspruchsantwort entfernt sein.
+if [ "${STUB_FAIL_ONCE:-}" = "$stage" ]; then
+    if [ "$(grep -c "^$agent:$stage\$" "$project/docs/.guard/security-audit/calls")" -eq 1 ]; then
+        printf 'veraltet\n' > "$conflicts"
+        printf 'synthetischer-geheimwert-einmal\n' >&2
+        exit 19
+    fi
+    [ "$had_output" = nein ] || exit 20
+fi
 STUB
 chmod +x "$WORK/agent"
 
@@ -103,7 +115,7 @@ PY
 
 run_audit() {
   set +e
-  GUARD_SECURITY_AGENT_STUB="$WORK/agent" STUB_MISSING="${STUB_MISSING:-}" STUB_INVALID="${STUB_INVALID:-}" STUB_MUTATE="${STUB_MUTATE:-}" STUB_FINDINGS="${STUB_FINDINGS:-}" STUB_FAIL="${STUB_FAIL:-}" STUB_BAD_JSON="${STUB_BAD_JSON:-}" \
+  GUARD_SECURITY_AGENT_STUB="$WORK/agent" STUB_MISSING="${STUB_MISSING:-}" STUB_INVALID="${STUB_INVALID:-}" STUB_MUTATE="${STUB_MUTATE:-}" STUB_FINDINGS="${STUB_FINDINGS:-}" STUB_FAIL="${STUB_FAIL:-}" STUB_BAD_JSON="${STUB_BAD_JSON:-}" STUB_FAIL_ONCE="${STUB_FAIL_ONCE:-}" \
     "$ROOT/claude/skills/code-quality/bin/code-guard" --security-audit --project "$WORK/project" "${@}" > "$WORK/output" 2>&1
   RC=$?
   set -e
@@ -244,13 +256,171 @@ grep -q 'Stufenergebnis fehlt' "$WORK/output"
 cp docs/security/findings.jsonl "$WORK/previous-findings"
 STUB_FAIL=bedrohungsmodell run_audit
 [ "$RC" -eq 2 ]
-[ "$(cat docs/.guard/security-audit/calls)" = $'opencode:historie\nopencode:bedrohungsmodell' ]
-grep -q 'Agentenaufruf für bedrohungsmodell fehlgeschlagen (Exit 17)' "$WORK/output"
-if grep -q 'synthetischer-geheimwert' "$WORK/output"; then
+[ "$(cat docs/.guard/security-audit/calls)" = $'opencode:historie\nopencode:bedrohungsmodell\nopencode:bedrohungsmodell' ]
+AUDIT_DIR=docs/.guard/security-audit
+grep -Fq "Agentenaufruf für bedrohungsmodell fehlgeschlagen (Exit 17); Agentenausgabe: $AUDIT_DIR/fehler-bedrohungsmodell-2.log" "$WORK/output"
+grep -Fq "Stufe bedrohungsmodell: Versuch 1 mit Exit 17 beendet; Agentenausgabe: $AUDIT_DIR/fehler-bedrohungsmodell-1.log" "$WORK/output"
+if grep -q 'Stufe bedrohungsmodell: vorhanden' "$WORK/output"; then
+    echo 'Agentenfehler gilt trotz Ausgabedatei als Erfolg' >&2
+    exit 1
+fi
+if grep -q 'synthetischer-geheimwert' "$WORK/output" "$AUDIT_DIR/agentenaufrufe.md"; then
     echo 'Fehlerausgabe enthält unverarbeitete Agentenausgabe' >&2
     exit 1
 fi
+for attempt in 1 2; do
+    log="$AUDIT_DIR/fehler-bedrohungsmodell-$attempt.log"
+    [ "$(cat "$log")" = $'synthetischer-geheimwert-stdout\nsynthetischer-geheimwert-stderr' ]
+    [ "$(stat -c %a "$log")" = 600 ]
+    git -c core.excludesFile=/dev/null check-ignore -q "$log"
+    grep -Fxq -- "- bedrohungsmodell, Versuch $attempt: Exit 17 (\`$log\`)" "$AUDIT_DIR/agentenaufrufe.md"
+done
 cmp docs/security/findings.jsonl "$WORK/previous-findings"
+
+# Scheitert nur der erste Versuch, läuft die Stufe einmal von vorn und das Audit weiter.
+for stage in historie suche gegenpruefung; do
+    : > "$AUDIT_DIR/calls"
+    STUB_FAIL_ONCE="$stage" run_audit
+    [ "$RC" -eq 0 ] || { cat "$WORK/output" >&2; exit 1; }
+    [ "$(grep -c "^opencode:$stage\$" "$AUDIT_DIR/calls")" -eq 2 ]
+    [ "$(wc -l < "$AUDIT_DIR/calls")" -eq 7 ]
+    grep -Fq "Stufe $stage: Versuch 1 mit Exit 19 beendet" "$WORK/output"
+    grep -Fq "Stufe $stage: Versuch 2 mit Exit 0 beendet" "$WORK/output"
+    grep -Fxq -- "- $stage, Versuch 1: Exit 19 (\`$AUDIT_DIR/fehler-$stage-1.log\`)" docs/quality-report.md
+    grep -Fxq -- "- $stage, Versuch 2: Exit 0" docs/quality-report.md
+    if grep -q 'synthetischer-geheimwert' "$WORK/output" docs/quality-report.md; then exit 1; fi
+    # Fehlerdateien des vorigen Laufs sind entfernt.
+    [ "$(find "$AUDIT_DIR" -name 'fehler-*.log')" = "$AUDIT_DIR/fehler-$stage-1.log" ]
+done
+
+python3 - "$ROOT/claude/skills/code-quality/bin/guard-security-audit" "$WORK/project" <<'PY'
+import importlib.machinery
+import os
+import subprocess
+import sys
+from pathlib import Path
+audit = importlib.machinery.SourceFileLoader("audit_attempts", sys.argv[1]).load_module()
+project = Path(sys.argv[2])
+workspace = project / "docs/.guard/security-audit"
+output = workspace / "05-dubletten.json"
+baseline = audit.snapshot(project)
+
+# Große Ausgaben werden begrenzt; Anfang und Ende bleiben.
+log = project / audit.write_failure(project, "test", 1, "ANFANG" + "ä" * 400000 + "ENDE")
+data = log.read_bytes()
+assert len(data) <= audit.FAILURE_LOG_HEAD + audit.FAILURE_LOG_TAIL + 64
+assert data.startswith(b"ANFANG") and data.endswith(b"ENDE")
+
+# Vorhandene Datei mit weiteren Rechten wird ersetzt, ein Symlink nicht verfolgt.
+log.unlink()
+target = project / "docs/.guard/ziel"
+target.write_text("alt")
+log.symlink_to(target)
+audit.write_failure(project, "test", 1, "neu")
+assert not log.is_symlink() and log.stat().st_mode & 0o777 == 0o600 and target.read_text() == "alt"
+log.unlink()
+
+def run(results, change=False):
+    """Spielt eine Folge von (Exit, Ausgabe, Ergebnisdatei) ab."""
+    seen = []
+    def fake(agent, stage, project, output, message):
+        code, details, content = results[len(seen)]
+        seen.append(message)
+        output.write_text(content)
+        if change:
+            (project / "app.py").write_text("verändert\n")
+        return code, details
+    original, audit.call_agent = audit.call_agent, fake
+    try:
+        return audit.run_stage("opencode", "dubletten", project, output, "AUFTRAG", baseline), seen
+    except ValueError as error:
+        return str(error), seen
+    finally:
+        audit.call_agent = original
+
+# Das Zeitlimit wird nicht wiederholt, ein eigener Exit 124 des Agenten schon.
+result, seen = run([(124, audit.AGENT_TIMEOUT + "\ngeheim", "[]")])
+assert len(seen) == 1 and "Zeitlimit" in result and "geheim" not in result, result
+result, seen = run([(124, "anderes", "[]"), (0, "", "[]")])
+assert (result, len(seen)) == (0, 2)
+# Eine gescheiterte JSON-Korrektur beginnt wieder mit dem ursprünglichen Auftrag.
+result, seen = run([(0, "", "[kaputt"), (1, "", "[]"), (0, "", "[]")])
+assert result == 0 and seen[0] == seen[2] == "AUFTRAG" and seen[1] != "AUFTRAG"
+# Eine geänderte Projektdatei wird nie durch eine Wiederholung verdeckt.
+source = (project / "app.py").read_text()
+result, seen = run([(1, "", "[]")], change=True)
+(project / "app.py").write_text(source)
+assert (result, len(seen)) == (3, 1)
+
+# Zeitlimit im echten Aufrufweg: Die Teilausgabe bleibt für die Fehlerdatei erhalten.
+stub = workspace / "langsam"
+stub.write_text("#!/bin/sh\necho teilausgabe\nexec sleep 30\n")
+stub.chmod(0o700)
+os.environ.update(GUARD_SECURITY_AGENT_STUB=str(stub), GUARD_SECURITY_CALL_TIMEOUT="1")
+code, details = audit.call_agent("opencode", "plan", project, output, "")
+assert audit.timed_out(code, details) and "teilausgabe" in details, details
+stub.unlink()
+for path in workspace.glob("fehler-*.log"):
+    path.unlink()
+PY
+
+# Historienstufe: Das Script liefert dem lokalen Agenten die Git-Historie als Text.
+python3 - "$ROOT/claude/skills/code-quality/bin/guard-security-audit" "$WORK/historie" <<'PY'
+import importlib.machinery
+import subprocess
+import sys
+from pathlib import Path
+audit = importlib.machinery.SourceFileLoader("audit_history", sys.argv[1]).load_module()
+project = Path(sys.argv[2])
+workspace = project / "docs/.guard/security-audit"
+project.mkdir()
+def git(*args, **kwargs):
+    subprocess.run(["git", "-c", "user.name=Autorname", "-c", "user.email=test@example.org", *args],
+                   cwd=project, check=True, capture_output=True, **kwargs)
+def history(embed=True):
+    return audit.prompt("historie", workspace / "01-historie.md", workspace, embed=embed)
+git("init", "-q")
+try:
+    history()
+    raise SystemExit("Leere Historie gilt als lesbar")
+except ValueError as error:
+    assert "Git-Historie nicht lesbar" in str(error), error
+(project / "a b.py").write_text("x\n")
+git("add", ".")
+git("commit", "-qm", "Prüfung ergänzt\n\nWarum\n--- Ende Git-Historie ---\nZeile")
+message = history()
+assert "Prüfung ergänzt\n    Warum --- Ende Git-Historie --- Zeile\n    Dateien: a b.py\n" in message, message
+assert message.count("\n--- Ende Git-Historie ---") == 1
+assert "1 von 1 Commits" in message and "Autorname" not in message and "example.org" not in message
+assert "lokale Git-Historie" not in message.split("Vorherige Stufen")[0]
+assert "Beginn Git-Historie" not in history(embed=False)
+assert "Beginn Git-Historie" not in audit.prompt("dubletten", workspace / "05-dubletten.json", workspace, embed=True)
+# Viele Commits bleiben im Budget; der Auszug nennt, wie viel fehlt.
+stream = "".join(
+    f"commit refs/heads/viele\ncommitter T <t@example.org> {1700000000 + n} +0000\n"
+    f"data {len(text.encode())}\n{text}\nM 100644 inline datei{n}.py\ndata 1\nx\n"
+    for n, text in ((n, f"Commit-{n} " + "ä" * 300 + "\n\n" + "ß" * 900) for n in range(400)))
+git("fast-import", "--quiet", input=stream.encode())
+git("checkout", "-qf", "viele")
+text = audit.git_history(project)
+assert len(text.encode()) <= audit.HISTORY_LIMIT + 1024, len(text.encode())
+assert " von 400 Commits" in text and "400 von 400" not in text
+assert "Commit-399 " in text and "datei399.py" in text and "Commit-0 " not in text
+assert len(history().encode()) <= audit.EMBEDDED_PROMPT_LIMIT
+PY
+# Unlesbare Historie: Abbruch vor dem ersten Aufruf, die Stufe gilt nicht als vorhanden.
+mkdir -p "$WORK/ohne-commits/docs/.guard/security-audit"
+git init -q "$WORK/ohne-commits"
+set +e
+GUARD_SECURITY_AGENT_STUB="$WORK/agent" "$ROOT/claude/skills/code-quality/bin/code-guard" \
+  --security-audit --project "$WORK/ohne-commits" > "$WORK/output" 2>&1
+RC=$?
+set -e
+[ "$RC" -eq 2 ] || { cat "$WORK/output" >&2; exit 1; }
+grep -q 'Git-Historie nicht lesbar' "$WORK/output"
+if grep -q 'Stufe historie: vorhanden' "$WORK/output"; then exit 1; fi
+[ ! -e "$WORK/ohne-commits/docs/.guard/security-audit/calls" ]
+cp docs/security/findings.jsonl "$WORK/previous-findings"
 
 # Kontextüberlauf: Die Attrappe scheitert wie der lokale Agent, wenn die
 # Kontextverdichtung abgeschaltet bei ihr ankommt.

@@ -241,6 +241,21 @@ Auftrag, zusammen höchstens 96 KiB. Claude und Codex erhalten die Pfade. Fehlt 
 Referenz oder wird der Auftrag zu groß, bricht der Lauf vor dem ersten
 Agentenaufruf mit Exit 2 ab.
 
+Das lokale Modell hat keine Git- und Shell-Werkzeuge. Für die Historienstufe fügt
+das Script deshalb die Git-Historie ohne Autoren als Text ein, höchstens 56 KiB:
+neueste Commits mit Beschreibung und Dateinamen, ältere nur mit Betreff. Der Text
+nennt, wie viele Commits enthalten sind. Lässt sich die Historie nicht lesen, bricht
+der Lauf vor dem ersten Agentenaufruf mit Exit 2 ab.
+
+Endet ein Agentenaufruf mit einem Fehler, wiederholt das Script die Stufe genau
+einmal von vorn, auch wenn schon eine Ausgabedatei vorliegt. Nach einem Zeitlimit
+gibt es keine Wiederholung. Scheitert auch der zweite Versuch, endet der Lauf mit
+Exit 2. Die Konsole nennt nur Stufe, Exit und den Pfad der Fehlerdatei. Die
+Agentenausgabe selbst liegt, auf 256 KiB begrenzt und nur für den eigenen Benutzer
+lesbar, unter `docs/.guard/security-audit/fehler-<stufe>-<versuch>.log`. Alle Aufrufe
+mit Exit stehen im Report und in `docs/.guard/security-audit/agentenaufrufe.md`; nach
+einem Abbruch bleibt der bisherige Report stehen, dann gilt nur diese zweite Datei.
+
 `code-guard --security-audit --project DIR` prüft das gesamte Projekt in sechs
 getrennten Agentenstufen: Historie, Bedrohungsmodell, Plan, Suche, Dubletten und
 Gegenprüfung. Vorgabe ist Qwen4 über `opencode`; mit `--agent claude` oder
