@@ -257,10 +257,14 @@ Voraussetzungen“ und bleibt mindestens YELLOW.
 Für Tests ersetzt `GUARD_SECURITY_AGENT_STUB` den Modellaufruf durch ein
 ausführbares Testprogramm. Es erhält Agent, Stufe, Projektpfad, Ausgabepfad und
 Prompt als fünf Argumente. Die Zeitgrenzen je Agentenaufruf steuern die
-Umgebungsvariablen `GUARD_SECURITY_CALL_TIMEOUT` (Vorgabe 1800 Sekunden für alle
-Stufen außer dem cf-Engine) und `GUARD_SECURITY_CF_TIMEOUT` (Vorgabe
+Umgebungsvariablen `GUARD_SECURITY_CALL_TIMEOUT` (alle Stufen außer dem
+cf-Engine; Vorgabe 7200 Sekunden für das lokale Modell über `opencode`,
+1800 Sekunden für Claude und Codex) und `GUARD_SECURITY_CF_TIMEOUT` (Vorgabe
 14400 Sekunden für den cf-Engine); ein Wert von 0 lässt den Lauf unbegrenzt
-laufen.
+laufen. Für `opencode` entfernt das Script `OPENCODE_DISABLE_AUTOCOMPACT` aus der
+Umgebung, weil lange Stufen ohne Kontextverdichtung das Kontextfenster
+überschreiten. Eine in der opencode-Konfiguration abgeschaltete Verdichtung
+ändert es nicht.
 
 `--profile quick|standard|deep` wählt die Prüftiefe; `quick` ist die Vorgabe
 mit sechs Stufen und Qwen4. `standard` und `deep` verwenden Claude oder Codex.

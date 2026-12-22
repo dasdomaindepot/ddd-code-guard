@@ -27,6 +27,8 @@ ALLOWED = ("docs/.guard/", "docs/security/.gitignore", "docs/security/findings.j
 CF_REFERENCES = Path(__file__).resolve().parents[1] / "references/cf-security"
 AI_PACKAGES = ("openai", "anthropic", "ollama", "llm", "gemini", "mistral")
 AGENT_TIMEOUT = "Zeitlimit überschritten"
+CALL_TIMEOUT = 1800
+LOCAL_CALL_TIMEOUT = 7200  # Das lokale Modell braucht je Stufe deutlich länger.
 NO_CONTRADICTIONS = "Keine Widersprüche"
 
 
@@ -395,6 +397,18 @@ def agent_command(agent, project, message, stage=None):
     return ["codex", "exec", "--sandbox", "workspace-write", "--cd", str(project), message]
 
 
+def agent_environment(agent):
+    """Hält bei opencode die automatische Kontextverdichtung eingeschaltet.
+
+    Ohne sie läuft eine Stufe, die viele Dateien liest, über das Kontextfenster
+    des lokalen Modells hinaus und endet mit einem Agentenfehler.
+    """
+    environment = dict(os.environ)
+    if agent == "opencode":
+        environment.pop("OPENCODE_DISABLE_AUTOCOMPACT", None)
+    return environment
+
+
 def call_agent(agent, stage, project, output, message):
     stub = os.environ.get("GUARD_SECURITY_AGENT_STUB")
     if stub:
@@ -404,11 +418,12 @@ def call_agent(agent, stage, project, output, message):
     if stage == "cf":
         timeout = int(os.environ.get("GUARD_SECURITY_CF_TIMEOUT", "14400"))
     else:
-        timeout = int(os.environ.get("GUARD_SECURITY_CALL_TIMEOUT", "1800"))
+        timeout = int(os.environ.get("GUARD_SECURITY_CALL_TIMEOUT",
+                                     LOCAL_CALL_TIMEOUT if agent == "opencode" else CALL_TIMEOUT))
     if timeout == 0:
         timeout = None
     try:
-        result = subprocess.run(command, cwd=project, stdin=subprocess.DEVNULL,
+        result = subprocess.run(command, cwd=project, stdin=subprocess.DEVNULL, env=agent_environment(agent),
                                 capture_output=True, text=True, timeout=timeout)
         return result.returncode, result.stdout + result.stderr
     except subprocess.TimeoutExpired:

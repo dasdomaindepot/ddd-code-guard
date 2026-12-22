@@ -90,11 +90,27 @@ audit.call_agent("claude", "plan", project, project / "out.json", "nachricht")
 command, kwargs = calls[-1]
 assert "Task" not in command and kwargs["timeout"] == 1800, (command, kwargs)
 audit.call_agent("codex", "suche-1", project, project / "out.json", "nachricht")
-command, _ = calls[-1]
+command, kwargs = calls[-1]
 assert command[:5] == ["codex", "exec", "--sandbox", "workspace-write", "--cd"] and command[5] == str(project), command
+assert kwargs["timeout"] == 1800, kwargs["timeout"]
 audit.call_agent("opencode", "plan", project, project / "out.json", "nachricht")
-command, _ = calls[-1]
+command, kwargs = calls[-1]
 assert command[:5] == ["opencode", "run", "--auto", "--dir", str(project)] and command[-1] == "nachricht", command
+assert kwargs["timeout"] == 7200, kwargs["timeout"]
+for value, expected in (("60", 60), ("0", None)):
+    audit.os.environ["GUARD_SECURITY_CALL_TIMEOUT"] = value
+    for agent in ("opencode", "claude", "codex"):
+        audit.call_agent(agent, "plan", project, project / "out.json", "nachricht")
+        assert calls[-1][1]["timeout"] == expected, (agent, value, calls[-1][1]["timeout"])
+del audit.os.environ["GUARD_SECURITY_CALL_TIMEOUT"]
+# Nur der lokale Agent verliert die Abschaltung der Kontextverdichtung.
+audit.os.environ["OPENCODE_DISABLE_AUTOCOMPACT"] = "1"
+for agent, disabled in (("opencode", False), ("claude", True), ("codex", True)):
+    audit.call_agent(agent, "plan", project, project / "out.json", "nachricht")
+    environment = calls[-1][1]["env"]
+    assert ("OPENCODE_DISABLE_AUTOCOMPACT" in environment) is disabled, agent
+    assert environment["PATH"] == audit.os.environ["PATH"], agent
+del audit.os.environ["OPENCODE_DISABLE_AUTOCOMPACT"]
 audit.os.environ["GUARD_SECURITY_CF_TIMEOUT"] = "0"
 audit.call_agent("claude", "cf", project, project / "out.json", "nachricht")
 assert calls[-1][1]["timeout"] is None

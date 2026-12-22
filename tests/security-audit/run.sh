@@ -26,6 +26,10 @@ printf '%s\n' "$prompt" > "$project/docs/.guard/security-audit/prompt-$stage"
 printf '%s:%s\n' "$agent" "$stage" >> "$project/docs/.guard/security-audit/calls"
 case "$stage" in
   bedrohungsmodell)
+    if [ -n "${OPENCODE_DISABLE_AUTOCOMPACT:-}" ]; then
+      echo 'ContextOverflowError' >&2
+      exit 1
+    fi
     history=docs/.guard/security-audit/01-historie.md
     git -C "$project" check-ignore -q "$history"
     if [[ "$prompt" != *"\`$history\`"* ]] || ! grep -Fxq 'Ergebnis vorhanden' "$project/$history"; then
@@ -163,6 +167,18 @@ if grep -q 'synthetischer-geheimwert' "$WORK/output"; then
     exit 1
 fi
 cmp docs/security/findings.jsonl "$WORK/previous-findings"
+
+# Kontextüberlauf: Die Attrappe scheitert wie der lokale Agent, wenn die
+# Kontextverdichtung abgeschaltet bei ihr ankommt.
+export OPENCODE_DISABLE_AUTOCOMPACT=1
+run_audit
+[ "$RC" -eq 0 ] || { cat "$WORK/output" >&2; exit 1; }
+grep -q 'Stufe bedrohungsmodell: vorhanden' "$WORK/output"
+run_audit --agent claude
+[ "$RC" -eq 2 ]
+grep -q 'Agentenaufruf für bedrohungsmodell fehlgeschlagen (Exit 1)' "$WORK/output"
+unset OPENCODE_DISABLE_AUTOCOMPACT
+cp docs/security/findings.jsonl "$WORK/previous-findings"
 
 STUB_MISSING=bedrohungsmodell run_audit
 [ "$RC" -eq 2 ]
