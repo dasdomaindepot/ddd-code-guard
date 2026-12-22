@@ -2,6 +2,7 @@
 """Statischer Sicherheits-Tiefenscan mit sechs einzeln geprüften Agentenstufen."""
 
 import argparse
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import inspect
@@ -478,7 +479,7 @@ def prompt(stage, output, workspace, selected=(), deep=False, embed=False):
     review = "der eingefügten Referenz semantic-review.md" if embed else references / "semantic-review.md"
     knowledge = "der eingefügten Referenz security-knowledge.md" if embed else references / "security-knowledge.md"
     project = output.parents[3]
-    history = (workspace / STAGES[0][1]).relative_to(project)
+    history, found, unique = ((workspace / STAGES[index][1]).relative_to(project) for index in (0, 3, 4))
     conflicts = contradiction_file(output).relative_to(project)
     sources = "Lies bei Bedarf auch Altdaten, Migrationen und die lokale Git-Historie. "
     if embed:
@@ -505,8 +506,8 @@ def prompt(stage, output, workspace, selected=(), deep=False, embed=False):
         "bedrohungsmodell": f"Lies zuerst `{history}`. Erstelle aus dem Projekt ein Bedrohungsmodell mit Angreifern, kritischen Werten, Vertrauensgrenzen und heiklen Stellen.",
         "plan": "Plane konkrete statische Suchpfade über das gesamte Projekt anhand von Historie und Bedrohungsmodell. Nenne auch Migrationen und Altdaten. Keine Reproduktion.",
         "suche": "Suche entlang des Plans nach belegbaren Sicherheitsverdachten im gesamten Projekt. Schreibe eine JSON-Liste von Objekten; bei keinen Kandidaten []. Jeder Kandidat nennt Datei, Zeile und Codepfad.",
-        "dubletten": "Führe Kandidaten mit derselben Ursache und Behebung zusammen. Schreibe eine JSON-Liste; bei keinen Kandidaten [].",
-        "gegenpruefung": f"Prüfe jeden Kandidaten nach {review}, Abschnitt 'Gegenprüfung von Sicherheitsbefunden': Einstieg und Rechte, Datenkontrolle, durchgehender Weg, Gegenbelege und bedingte Gültigkeit. Verwirf unbelegte Wege. Keine Reproduktion. Schreibe eine JSON-Liste gemäß {knowledge}: Jeder Fund hat fingerabdruck (sha256:...), status (offen|bedingt|erledigt|verworfen), datei (projekt-relativ), zeile (positive Zeile), beschreibung (nicht leer); optional belege (Liste projekt-relativer pfad:zeile). Bei offen zusätzlich severity (BLOCKER|HIGH|MEDIUM|LOW) und nicht leere angreifer, grenze, wirkung. Bei bedingt keine severity, dafür offene_voraussetzung (fehlende Tatsache außerhalb des Codes und gefahrlose Betreiberprüfung). Bei erledigt oder verworfen begründung (nicht leer). Fingerabdrücke sind eindeutig, offene und bedingte Belegdateien und Zeilen müssen existieren. Bei keinen Funden [].",
+        "dubletten": f"Lies `{found}`; jeder Kandidat dort hat eine kandidat_id. Führe nur Kandidaten mit derselben Ursache und Behebung zusammen. Schreibe eine JSON-Liste, in der jede kandidat_id genau einmal vorkommt: Für jede Gruppe ein Objekt mit kandidaten (Liste aller zusammengeführten kandidat_id) und beschreibung (gemeinsame Ursache). Jeden nicht zusammengeführten Kandidaten übernimm unverändert mit allen Feldern samt kandidat_id. Lass keinen Kandidaten weg und bewerte keinen; im Zweifel nicht zusammenführen. Bei keinen Kandidaten [].",
+        "gegenpruefung": f"Lies `{unique}`. Zusammengeführte Einträge enthalten ihre ursprünglichen Kandidaten unter einzelkandidaten; prüfe jeden davon und führe ihn als eigenen Fund, wenn Ursache oder Behebung abweicht. Prüfe jeden Kandidaten nach {review}, Abschnitt 'Gegenprüfung von Sicherheitsbefunden': Einstieg und Rechte, Datenkontrolle, durchgehender Weg, Gegenbelege und bedingte Gültigkeit. Verwirf unbelegte Wege. Keine Reproduktion. Schreibe eine JSON-Liste gemäß {knowledge}: Jeder Fund hat fingerabdruck (sha256:...), status (offen|bedingt|erledigt|verworfen), datei (projekt-relativ), zeile (positive Zeile), beschreibung (nicht leer); optional belege (Liste projekt-relativer pfad:zeile). Bei offen zusätzlich severity (BLOCKER|HIGH|MEDIUM|LOW) und nicht leere angreifer, grenze, wirkung. Bei bedingt keine severity, dafür offene_voraussetzung (fehlende Tatsache außerhalb des Codes und gefahrlose Betreiberprüfung). Bei erledigt oder verworfen begründung (nicht leer). Fingerabdrücke sind eindeutig, offene und bedingte Belegdateien und Zeilen müssen existieren. Bei keinen Funden [].",
     }
     files = []
     companion_note = ""
@@ -826,6 +827,66 @@ def deep_search(agent, project, workspace, baseline, selected):
     return 0
 
 
+def number_candidates(path):
+    """Gibt jedem Kandidaten der Suche eine feste "kandidat_id" und speichert die Liste."""
+    candidates = []
+    for number, item in enumerate(json.loads(path.read_text(encoding="utf-8")), 1):
+        entry = item if isinstance(item, dict) else {"inhalt": item}
+        candidates.append({**entry, "kandidat_id": f"k{number}"})
+    path.write_text(json.dumps(candidates, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return candidates
+
+
+def complete_candidates(candidates, merged):
+    """Stellt sicher, dass jeder Kandidat der Suche genau einmal vertreten ist.
+
+    Maßgeblich sind nur die genannten IDs. Eine Gruppe behält ihre ursprünglichen Kandidaten
+    unter "einzelkandidaten", ein einzeln genannter Kandidat steht im Wortlaut der Suche da.
+    Fehlende und mehrfach zugeordnete Kandidaten werden unverändert ergänzt, Einträge ohne
+    bekannte ID entfallen. Liefert (Liste, Zählung).
+    """
+    by_id = {item["kandidat_id"]: item for item in candidates}
+    assigned = []
+    for entry in merged:
+        if not isinstance(entry, dict):
+            continue
+        listed = entry.get("kandidaten")
+        named = [entry.get("kandidat_id"), *(listed if isinstance(listed, list) else [listed])]
+        ids = [name for name in dict.fromkeys(name for name in named if isinstance(name, str)) if name in by_id]
+        if ids:
+            assigned.append((entry, ids))
+    mentions = Counter(name for _, ids in assigned for name in ids)
+    result, kept, groups, grouped = [], set(), 0, 0
+    for entry, ids in assigned:
+        ids = [name for name in ids if mentions[name] == 1]
+        kept.update(ids)
+        if len(ids) > 1:
+            group = {key: value for key, value in entry.items() if key != "kandidat_id"}
+            result.append({**group, "kandidaten": ids, "einzelkandidaten": [by_id[name] for name in ids]})
+            groups += 1
+            grouped += len(ids)
+        else:
+            result.extend(by_id[name] for name in ids)
+    result.extend(item for name, item in by_id.items() if name not in kept)
+    return result, {
+        "gesamt": len(candidates), "gruppen": groups, "zusammengeführt": grouped,
+        "unverändert": len(kept) - grouped, "fehlend": sum(name not in mentions for name in by_id),
+        "mehrfach": sum(count > 1 for count in mentions.values()), "ohne_id": len(merged) - len(assigned),
+    }
+
+
+def duplicate_lines(count):
+    """Beschreibt den Abgleich der Dublettenstufe nur mit Zahlen."""
+    return [
+        f"- Kandidaten der Suche: {count['gesamt']}",
+        f"- zusammengeführt: {count['zusammengeführt']} in {count['gruppen']} Gruppe(n)",
+        f"- unverändert übernommen: {count['unverändert']}",
+        f"- fehlend, vom Script unverändert ergänzt: {count['fehlend']}",
+        f"- mehrfach zugeordnet, vom Script einzeln übernommen: {count['mehrfach']}",
+        f"- Einträge ohne bekannte Kandidaten-ID, nicht übernommen: {count['ohne_id']}",
+    ]
+
+
 def load_previous(finding_file):
     """Liest vorhandene Funde, damit Status und Verwerfung über Läufe hinweg bleiben."""
     if not finding_file.is_file():
@@ -945,7 +1006,7 @@ def cf_run(agent, project, workspace, baseline, profile):
     return findings
 
 
-def write_results(project, findings, report_path="docs/quality-report.md", ledger=None, contradictions=None):
+def write_results(project, findings, report_path="docs/quality-report.md", ledger=None, contradictions=None, duplicates=None):
     finding_file = project / "docs/security/findings.jsonl"
     report_file = project / report_path
     merged = merge_findings(load_previous(finding_file), findings)
@@ -975,6 +1036,8 @@ def write_results(project, findings, report_path="docs/quality-report.md", ledge
             ids = sorted(unit["id"] for unit in ledger if unit["status"] == status)
             lines.append(f"- {status}: {len(ids)}" + (f" ({', '.join(ids)})" if ids else ""))
         lines.extend(["", "Ein Lauf deckt das Projekt nie vollständig ab; offene und zurückgestellte Einheiten folgen im nächsten Lauf.", ""])
+    if duplicates is not None:
+        lines.extend(["## Abgleich der Dublettenstufe", "", *duplicates, ""])
     if contradictions is not None:
         lines.extend(["## Widersprüche zwischen Script und Anweisungen", "", *contradictions, ""])
     if AGENT_CALLS:
@@ -1108,9 +1171,16 @@ def main():
                     "Gegenbelege vor dem Urteil."
                 )
             extra = (workspace / "03-ledger.json",) if args.profile != "quick" and stage == "plan" else ()
+            if stage == "dubletten":
+                found = number_candidates(workspace / STAGES[3][1])
             result = run_stage(args.agent, stage, project, output, message, baseline, extra)
             if result:
                 return result
+            if stage == "dubletten":
+                unique, count = complete_candidates(found, json.loads(output.read_text(encoding="utf-8")))
+                output.write_text(json.dumps(unique, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                duplicates = duplicate_lines(count)
+                print("Stufe dubletten, Abgleich mit der Suche:", *duplicates, sep="\n", flush=True)
             if args.profile != "quick" and stage == "plan":
                 planned = workspace / "03-ledger.json"
                 validate("plan-ledger", planned, project)
@@ -1120,7 +1190,7 @@ def main():
             print(f"Stufe {stage}: vorhanden", flush=True)
         findings = json.loads((workspace / STAGES[-1][1]).read_text(encoding="utf-8"))
         write_results(project, findings, "docs/security/audit-report.md" if args.weekly_report else "docs/quality-report.md", ledger,
-                      contradiction_lines(workspace))
+                      contradiction_lines(workspace), duplicates)
         if ledger is not None:
             ledger_file.write_text(json.dumps(ledger, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         print(f"Sicherheits-Audit abgeschlossen: {len(findings)} geprüfte Funde")

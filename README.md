@@ -274,6 +274,12 @@ nur ID, Schwere und Datei:Zeile. Details stehen lokal in
 Jede Stufe beantwortet zusätzlich, ob sich Auftrag, Referenzen und Script
 widersprechen. Der Report nennt je Stufe „keine“, „gemeldet“, „keine Antwort“ oder
 „nicht beantwortet“, wenn der Agent etwas dafür Nötiges nicht lesen konnte.
+Vor der Dublettenstufe nummeriert das Script die Kandidaten der Suche mit
+`kandidat_id`. Danach gleicht es die Liste ab: Jeder Kandidat ist genau einmal
+vertreten, unverändert oder als Teil einer Gruppe, die ihre ursprünglichen
+Kandidaten unter `einzelkandidaten` behält. Fehlende und mehrfach zugeordnete
+Kandidaten ergänzt das Script unverändert, Einträge ohne bekannte ID entfallen.
+Ausgabe und Report nennen die Anzahlen.
 Bei einer noch offenen Voraussetzung außerhalb des Codes erhält der Fund den
 Status `bedingt` ohne Severity. Der Report zeigt solche Funde unter „Offene
 Voraussetzungen“ und bleibt mindestens YELLOW.

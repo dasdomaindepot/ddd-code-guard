@@ -47,9 +47,13 @@ case "$stage" in
     printf '%s\n' 'Ergebnis vorhanden' > "$output"
     ;;
   historie|plan) printf '%s\n' 'Ergebnis vorhanden' > "$output" ;;
-  suche) printf '[]\n' > "$output" ;;
+  suche) printf '%s\n' "${STUB_CANDIDATES:-[]}" > "$output" ;;
   dubletten)
-    if [[ "${STUB_BAD_JSON:-}" == wiederholt ]] ||
+    if [ -n "${STUB_MERGED:-}" ]; then
+      # Die IDs müssen vor dem Aufruf in der Datei der Suche stehen.
+      jq -e 'all(.[]; .kandidat_id)' "$project/docs/.guard/security-audit/04-suche.json" >/dev/null
+      printf '%s\n' "$STUB_MERGED" > "$output"
+    elif [[ "${STUB_BAD_JSON:-}" == wiederholt ]] ||
        [[ "${STUB_BAD_JSON:-}" == einmal && "$prompt" != *"Korrigiere ausschließlich die JSON-Syntax"* ]]; then
       printf '%s\n' '[{"beschreibung":"Zitat "synthetischer-geheimwert""}]' > "$output"
     else
@@ -128,7 +132,7 @@ PY
 
 run_audit() {
   set +e
-  GUARD_SECURITY_AGENT_STUB="$WORK/agent" STUB_MISSING="${STUB_MISSING:-}" STUB_INVALID="${STUB_INVALID:-}" STUB_MUTATE="${STUB_MUTATE:-}" STUB_FINDINGS="${STUB_FINDINGS:-}" STUB_FAIL="${STUB_FAIL:-}" STUB_BAD_JSON="${STUB_BAD_JSON:-}" STUB_FAIL_ONCE="${STUB_FAIL_ONCE:-}" STUB_MISSING_ONCE="${STUB_MISSING_ONCE:-}" \
+  GUARD_SECURITY_AGENT_STUB="$WORK/agent" STUB_MISSING="${STUB_MISSING:-}" STUB_INVALID="${STUB_INVALID:-}" STUB_MUTATE="${STUB_MUTATE:-}" STUB_FINDINGS="${STUB_FINDINGS:-}" STUB_FAIL="${STUB_FAIL:-}" STUB_BAD_JSON="${STUB_BAD_JSON:-}" STUB_FAIL_ONCE="${STUB_FAIL_ONCE:-}" STUB_MISSING_ONCE="${STUB_MISSING_ONCE:-}" STUB_CANDIDATES="${STUB_CANDIDATES:-}" STUB_MERGED="${STUB_MERGED:-}" \
     "$ROOT/claude/skills/code-quality/bin/code-guard" --security-audit --project "$WORK/project" "${@}" > "$WORK/output" 2>&1
   RC=$?
   set -e
@@ -328,6 +332,54 @@ if grep -q '^opencode:dubletten$' "$AUDIT_DIR/calls"; then exit 1; fi
 grep -Fq "Stufenergebnis fehlt: suche (Agenten-Exit 0, Ausgabedatei fehlt oder ist leer); Agentenausgabe: $AUDIT_DIR/fehler-suche-2.log" "$WORK/output"
 [ -f "$AUDIT_DIR/fehler-suche-1.log" ]
 cmp docs/security/findings.jsonl "$WORK/previous-findings"
+
+# Dublettenstufe: k1 und k2 zusammengeführt, k3 verändert übernommen, k4 und k5 verloren.
+STUB_CANDIDATES='[{"datei":"a.py","zeile":1},{"datei":"b.py","zeile":2},{"datei":"c.py","zeile":3,"codepfad":"Vertrauliches Detail"},{"datei":"d.py","zeile":4},"nur Text"]' \
+  STUB_MERGED='[{"kandidaten":["k1","k2"],"beschreibung":"gemeinsam"},{"kandidat_id":"k3","datei":"c.py"},{"beschreibung":"ohne Zuordnung"}]' \
+  run_audit
+[ "$RC" -eq 0 ] || { cat "$WORK/output" >&2; exit 1; }
+jq -e '. == [
+  {"kandidaten":["k1","k2"],"beschreibung":"gemeinsam","einzelkandidaten":[
+    {"datei":"a.py","zeile":1,"kandidat_id":"k1"},{"datei":"b.py","zeile":2,"kandidat_id":"k2"}]},
+  {"datei":"c.py","zeile":3,"codepfad":"Vertrauliches Detail","kandidat_id":"k3"},
+  {"datei":"d.py","zeile":4,"kandidat_id":"k4"},
+  {"inhalt":"nur Text","kandidat_id":"k5"}]' "$AUDIT_DIR/05-dubletten.json" >/dev/null
+for file in "$WORK/output" docs/quality-report.md; do
+    grep -Fxq -- '- Kandidaten der Suche: 5' "$file"
+    grep -Fxq -- '- zusammengeführt: 2 in 1 Gruppe(n)' "$file"
+    grep -Fxq -- '- unverändert übernommen: 1' "$file"
+    grep -Fxq -- '- fehlend, vom Script unverändert ergänzt: 2' "$file"
+    grep -Fxq -- '- Einträge ohne bekannte Kandidaten-ID, nicht übernommen: 1' "$file"
+    if grep -q 'Vertrauliches Detail' "$file"; then exit 1; fi
+done
+grep -q 'nicht zusammengeführten Kandidaten übernimm unverändert' "$AUDIT_DIR/prompt-dubletten"
+python3 - "$ROOT/claude/skills/code-quality/bin/guard-security-audit" <<'PY'
+import importlib.machinery
+import sys
+audit = importlib.machinery.SourceFileLoader("audit_duplicates", sys.argv[1]).load_module()
+found = [{"datei": f"{n}.py", "kandidat_id": f"k{n}"} for n in range(1, 5)]
+
+def check(merged, groups, **expected):
+    """Jeder Kandidat steht danach genau einmal im Wortlaut der Suche in der Liste."""
+    result, count = audit.complete_candidates(found, merged)
+    originals = [item for entry in result for item in entry.get("einzelkandidaten", [entry])]
+    assert sorted(originals, key=lambda item: item["kandidat_id"]) == found, result
+    assert [entry["kandidaten"] for entry in result if "einzelkandidaten" in entry] == groups, result
+    assert {key: count[key] for key in expected} == expected, count
+    assert count["zusammengeführt"] + count["unverändert"] + count["fehlend"] + count["mehrfach"] == 4, count
+
+check([], [], fehlend=4)
+check([dict(item) for item in found], [], unverändert=4, fehlend=0)
+check([{"kandidaten": ["k1", "k2", "k3", "k4"]}], [["k1", "k2", "k3", "k4"]], gruppen=1, fehlend=0)
+# Die ID des Haupteintrags zählt zur Gruppe, doppelte Nennung in einer Gruppe nur einmal.
+check([{"kandidat_id": "k1", "kandidaten": ["k2", "k2", "k1"]}], [["k1", "k2"]], fehlend=2, mehrfach=0)
+# Mehrfach zugeordnet heißt unsicher: Der Kandidat bleibt einzeln erhalten.
+check([{"kandidaten": ["k1", "k2"]}, {"kandidaten": ["k2", "k3", "k4"]}], [["k3", "k4"]], mehrfach=1, fehlend=0)
+# Unbekannte IDs und unbrauchbare Einträge verdrängen keinen Kandidaten.
+check([{"kandidaten": ["k9", None, ["k1"], 2]}, "k1", None, {"kandidaten": "k2"}, {"kandidaten": ["K3", "k4"]}],
+      [], ohne_id=3, unverändert=2, fehlend=2)
+assert audit.complete_candidates([], [{"beschreibung": "erfunden"}])[0] == []
+PY
 
 # Kontextgrenze: Sie fehlt in der Konfiguration und kommt ergänzt beim Agenten an.
 export OPENCODE_CONFIG_CONTENT='{"model":"lokal/modell:1","provider":{"lokal":{"options":{"apiKey":"synthetischer-geheimwert"},"models":{"modell:1":{}}}}}'
