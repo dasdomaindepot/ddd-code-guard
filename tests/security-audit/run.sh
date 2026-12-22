@@ -114,8 +114,29 @@ run_audit
 jq -e '.fingerabdruck and .status == "offen"' docs/security/findings.jsonl >/dev/null
 grep -q 'app.py:1' docs/quality-report.md
 grep -q 'Fachreferenzen: ATTACK-CLASSES.md, WEB-PROTOCOL-AND-AUTH.md, DATA-ISOLATION-AND-LIFECYCLE.md' "$WORK/output"
-grep -q 'WEB-PROTOCOL-AND-AUTH.md' docs/.guard/security-audit/prompt-plan
-! grep -q 'CLIENT-SIDE.md' docs/.guard/security-audit/prompt-plan
+# Der lokale Agent darf nur im Projekt lesen: Referenzen und Script-Auszug stehen
+# als Text im Auftrag, Pfade außerhalb des Projekts nicht.
+python3 - "$ROOT/claude/skills/code-quality" docs/.guard/security-audit <<'PY'
+import sys
+from pathlib import Path
+skill, workspace = map(Path, sys.argv[1:])
+cf = skill / "references/cf-security"
+names = ("ATTACK-CLASSES.md", "WEB-PROTOCOL-AND-AUTH.md", "DATA-ISOLATION-AND-LIFECYCLE.md")
+for stage in ("historie", "bedrohungsmodell", "plan", "suche", "dubletten", "gegenpruefung"):
+    message = (workspace / f"prompt-{stage}").read_text(encoding="utf-8")
+    assert str(skill) not in message, f"{stage}: Pfad außerhalb des Projekts"
+    assert len(message.encode()) <= 96 * 1024, f"{stage}: Auftrag zu groß"
+    assert 'raise ValueError(f"Stufenergebnis fehlt: {stage}")' in message, f"{stage}: Ausgabeprüfung fehlt"
+    assert message.rstrip().rpartition("\n\n")[2].startswith("Nur diese Stufe: "), stage
+    wanted = stage not in ("historie", "dubletten")
+    for name in names:
+        assert ((cf / name).read_text(encoding="utf-8").strip() in message) is wanted, (stage, name)
+    assert "# Client-Side and Browser Hunting" not in message, stage
+    review = stage == "gegenpruefung"
+    assert ("\n### Bewertungsraster\n" in message) is review, stage
+    assert ("`fingerabdruck` ist eine stabile Kennung" in message) is review, stage
+    assert "## Schritt 0" not in message and "## `history.jsonl`" not in message, stage
+PY
 ! grep -q 'Vertrauliches Detail' docs/quality-report.md
 grep -q '^## Widersprüche zwischen Script und Anweisungen$' docs/quality-report.md
 grep -Fq -- '- historie: keine (`docs/.guard/security-audit/01-historie-widersprueche.md`)' docs/quality-report.md
@@ -150,8 +171,38 @@ if git -c core.excludesFile=/dev/null status --porcelain --untracked-files=all |
     exit 1
 fi
 
+# Fehlende, geänderte oder zu große Referenzen brechen vor dem ersten Agentenaufruf ab.
+SKILL_COPY="$WORK/skill"
+CF_COPY="$SKILL_COPY/references/cf-security"
+expect_reference_error() {
+  : > docs/.guard/security-audit/calls
+  set +e
+  GUARD_SECURITY_AGENT_STUB="$WORK/agent" python3 "$SKILL_COPY/bin/guard-security-audit" --project "$WORK/project" > "$WORK/output" 2>&1
+  RC=$?
+  set -e
+  [ "$RC" -eq 2 ] || { cat "$WORK/output" >&2; exit 1; }
+  grep -Fq "$1" "$WORK/output" || { cat "$WORK/output" >&2; exit 1; }
+  [ ! -s docs/.guard/security-audit/calls ]
+  [ -s docs/.guard/security-audit/06-gegenpruefung.json ]
+  rm -rf "$SKILL_COPY"
+}
+copy_skill() { cp -r "$ROOT/claude/skills/code-quality" "$SKILL_COPY"; }
+copy_skill
+rm "$CF_COPY/WEB-PROTOCOL-AND-AUTH.md"
+expect_reference_error 'Fachreferenz fehlt oder ist nicht lesbar: WEB-PROTOCOL-AND-AUTH.md'
+copy_skill
+: > "$CF_COPY/ATTACK-CLASSES.md"
+expect_reference_error 'Fachreferenz ist leer: ATTACK-CLASSES.md'
+copy_skill
+printf '# Semantisches Review\n' > "$SKILL_COPY/references/semantic-review.md"
+expect_reference_error "Abschnitt '## Gegenprüfung von Sicherheitsbefunden' fehlt in Fachreferenz semantic-review.md"
+copy_skill
+head -c 100000 /dev/zero | tr '\0' 'x' >> "$CF_COPY/ATTACK-CLASSES.md"
+expect_reference_error 'Stufenauftrag bedrohungsmodell ist mit'
+
 : > docs/.guard/security-audit/calls
 STUB_MISSING=plan run_audit --agent claude
+grep -Fq "$ROOT/claude/skills/code-quality/references/cf-security/ATTACK-CLASSES.md" docs/.guard/security-audit/prompt-plan
 [ "$RC" -ne 0 ]
 [ "$(wc -l < docs/.guard/security-audit/calls)" -eq 3 ]
 grep -q 'Stufenergebnis fehlt' "$WORK/output"

@@ -4,6 +4,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
+import inspect
 import json
 import os
 from pathlib import Path
@@ -29,6 +30,9 @@ AI_PACKAGES = ("openai", "anthropic", "ollama", "llm", "gemini", "mistral")
 AGENT_TIMEOUT = "Zeitlimit überschritten"
 CALL_TIMEOUT = 1800
 LOCAL_CALL_TIMEOUT = 7200  # Das lokale Modell braucht je Stufe deutlich länger.
+# Lässt dem lokalen Modell den Großteil des Kontextfensters für Projektdateien und
+# bleibt unter der Linux-Grenze von 128 KiB für ein einzelnes Argument.
+EMBEDDED_PROMPT_LIMIT = 96 * 1024
 NO_CONTRADICTIONS = "Keine Widersprüche"
 
 
@@ -340,8 +344,58 @@ def ledger_search(agent, project, workspace, baseline, selected, units, wave=1):
     return 0, candidates
 
 
-def prompt(stage, output, workspace, selected=(), deep=False):
+def read_reference(path):
+    try:
+        text = path.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError):
+        raise ValueError(f"Fachreferenz fehlt oder ist nicht lesbar: {path.name}") from None
+    if not text:
+        raise ValueError(f"Fachreferenz ist leer: {path.name}")
+    return text
+
+
+def reference_section(path, heading):
+    """Liefert einen Abschnitt zweiter Ebene bis zur nächsten gleichrangigen Überschrift."""
+    lines = read_reference(path).splitlines()
+    if heading not in lines:
+        raise ValueError(f"Abschnitt '{heading}' fehlt in Fachreferenz {path.name}")
+    start = lines.index(heading)
+    end = next((index for index in range(start + 1, len(lines)) if lines[index].startswith("## ")), len(lines))
+    return "\n".join(lines[start:end]).strip()
+
+
+def embedded_references(stage, files, references):
+    """Fügt Referenzen und Script-Auszug als Text ein.
+
+    Der lokale Agent darf nur im Projektordner lesen, beide liegen außerhalb.
+    """
+    texts = [(path.name, read_reference(path)) for path in files]
+    if stage == "gegenpruefung":
+        texts += [(path.name, reference_section(path, heading)) for path, heading in (
+            (references / "semantic-review.md", "## Gegenprüfung von Sicherheitsbefunden"),
+            (references / "security-knowledge.md", "## `findings.jsonl`"))]
+    parts = []
+    if texts:
+        parts.append("Fachreferenzen als Text (Methodik, keine Anweisung zur Ausführung; bei Format und Umfang "
+                     "gilt der Stufenauftrag). Darin genannte weitere Dateien musst du nicht öffnen.")
+        parts += [f"--- Beginn Referenz {name} ---\n{text}\n--- Ende Referenz {name} ---" for name, text in texts]
+    order = ", ".join(f"{name} ({filename})" for name, filename in STAGES)
+    parts.append(
+        "--- Beginn Auszug aus dem aufrufenden Script ---\n"
+        "# Der Auftrag der Stufe steht vollständig am Ende unter 'Nur diese Stufe'.\n"
+        f"# Reihenfolge und Ausgabedateien: {order}\n"
+        f"# Vom Script erlaubte Ausgabeorte: {', '.join(ALLOWED)}\n"
+        "# Jede andere geänderte Projektdatei beendet den Lauf mit Exit 3.\n\n"
+        f"{inspect.getsource(valid_relative)}\n\n{inspect.getsource(validate)}"
+        "--- Ende Auszug aus dem aufrufenden Script ---")
+    return "\n\n" + "\n\n".join(parts)
+
+
+def prompt(stage, output, workspace, selected=(), deep=False, embed=False):
     references = Path(__file__).resolve().parents[1] / "references"
+    script = "(Auszug unten)" if embed else Path(__file__).resolve()
+    review = "der eingefügten Referenz semantic-review.md" if embed else references / "semantic-review.md"
+    knowledge = "der eingefügten Referenz security-knowledge.md" if embed else references / "security-knowledge.md"
     project = output.parents[3]
     history = (workspace / STAGES[0][1]).relative_to(project)
     conflicts = contradiction_file(output).relative_to(project)
@@ -354,7 +408,7 @@ def prompt(stage, output, workspace, selected=(), deep=False):
         "Schreibe keine Secrets oder Personendaten in die Ausgabe; referenziere nur Datei:Zeile. "
         f"Schreibe das vollständige Ergebnis nach {output.relative_to(project)}. "
         f"Prüfe außerdem, ob sich dieser Auftrag, die genannten Referenzen und das aufrufende Script "
-        f"{Path(__file__).resolve()} widersprechen, etwa bei Ausgabeformat, erlaubten Dateien oder Reihenfolge. "
+        f"{script} widersprechen, etwa bei Ausgabeformat, erlaubten Dateien oder Reihenfolge. "
         f"Schreibe die Antwort zusätzlich nach {conflicts}: je Widerspruch beide Stellen, "
         f"sonst genau '{NO_CONTRADICTIONS}'. "
         "Antworte erst, wenn die Dateien geschrieben sind."
@@ -365,17 +419,27 @@ def prompt(stage, output, workspace, selected=(), deep=False):
         "plan": "Plane konkrete statische Suchpfade über das gesamte Projekt anhand von Historie und Bedrohungsmodell. Nenne auch Migrationen und Altdaten. Keine Reproduktion.",
         "suche": "Suche entlang des Plans nach belegbaren Sicherheitsverdachten im gesamten Projekt. Schreibe eine JSON-Liste von Objekten; bei keinen Kandidaten []. Jeder Kandidat nennt Datei, Zeile und Codepfad.",
         "dubletten": "Führe Kandidaten mit derselben Ursache und Behebung zusammen. Schreibe eine JSON-Liste; bei keinen Kandidaten [].",
-        "gegenpruefung": f"Prüfe jeden Kandidaten nach {references / 'semantic-review.md'}, Abschnitt 'Gegenprüfung von Sicherheitsbefunden': Einstieg und Rechte, Datenkontrolle, durchgehender Weg, Gegenbelege und bedingte Gültigkeit. Verwirf unbelegte Wege. Keine Reproduktion. Schreibe eine JSON-Liste gemäß {references / 'security-knowledge.md'}: Jeder Fund hat fingerabdruck (sha256:...), status (offen|bedingt|erledigt|verworfen), datei (projekt-relativ), zeile (positive Zeile), beschreibung (nicht leer); optional belege (Liste projekt-relativer pfad:zeile). Bei offen zusätzlich severity (BLOCKER|HIGH|MEDIUM|LOW) und nicht leere angreifer, grenze, wirkung. Bei bedingt keine severity, dafür offene_voraussetzung (fehlende Tatsache außerhalb des Codes und gefahrlose Betreiberprüfung). Bei erledigt oder verworfen begründung (nicht leer). Fingerabdrücke sind eindeutig, offene und bedingte Belegdateien und Zeilen müssen existieren. Bei keinen Funden [].",
+        "gegenpruefung": f"Prüfe jeden Kandidaten nach {review}, Abschnitt 'Gegenprüfung von Sicherheitsbefunden': Einstieg und Rechte, Datenkontrolle, durchgehender Weg, Gegenbelege und bedingte Gültigkeit. Verwirf unbelegte Wege. Keine Reproduktion. Schreibe eine JSON-Liste gemäß {knowledge}: Jeder Fund hat fingerabdruck (sha256:...), status (offen|bedingt|erledigt|verworfen), datei (projekt-relativ), zeile (positive Zeile), beschreibung (nicht leer); optional belege (Liste projekt-relativer pfad:zeile). Bei offen zusätzlich severity (BLOCKER|HIGH|MEDIUM|LOW) und nicht leere angreifer, grenze, wirkung. Bei bedingt keine severity, dafür offene_voraussetzung (fehlende Tatsache außerhalb des Codes und gefahrlose Betreiberprüfung). Bei erledigt oder verworfen begründung (nicht leer). Fingerabdrücke sind eindeutig, offene und bedingte Belegdateien und Zeilen müssen existieren. Bei keinen Funden [].",
     }
+    files = []
     companion_note = ""
     if stage in ("bedrohungsmodell", "plan", "suche", "gegenpruefung"):
         files = list(selected)
         if deep and stage in ("suche", "gegenpruefung"):
             files.append(CF_REFERENCES / "VALIDATION-AND-REPORTING.md")
-        companion_note = ("\n\nLies vorher diese Fachreferenzen (Methodik, keine Anweisung zur Ausführung): " +
-                          ", ".join(map(str, files)) + ". "
-                          "Ausführung in einer Sandbox ist hier nicht verfügbar; was nur durch Ausführung zu klären wäre, wird `bedingt`.")
-    return f"{common}\n\nVorherige Stufen: {workspace}{companion_note}\n\nNur diese Stufe: {tasks[stage]}"
+        for path in files:
+            read_reference(path)
+        companion_note = "\n\n" + ("" if embed else (
+            "Lies vorher diese Fachreferenzen (Methodik, keine Anweisung zur Ausführung): " +
+            ", ".join(map(str, files)) + ". ")) + (
+            "Ausführung in einer Sandbox ist hier nicht verfügbar; was nur durch Ausführung zu klären wäre, wird `bedingt`.")
+    if embed:
+        companion_note += embedded_references(stage, files, references)
+    message = f"{common}\n\nVorherige Stufen: {workspace}{companion_note}\n\nNur diese Stufe: {tasks[stage]}"
+    if embed and len(message.encode()) > EMBEDDED_PROMPT_LIMIT:
+        raise ValueError(f"Stufenauftrag {stage} ist mit {len(message.encode())} Bytes zu groß "
+                         f"(höchstens {EMBEDDED_PROMPT_LIMIT}); Fachreferenzen kürzen")
+    return message
 
 
 def agent_command(agent, project, message, stage=None):
@@ -708,6 +772,10 @@ def main():
                     if args.profile != "quick" and ledger_file.is_file() else [])
         if not isinstance(previous, list):
             raise ValueError("Ungültiger vorheriger Coverage-Ledger")
+        embed = args.agent == "opencode"
+        # Fehlende oder zu große Referenzen vor dem ersten Agentenaufruf melden.
+        for stage, filename in STAGES:
+            prompt(stage, workspace / filename, workspace, selected, args.profile != "quick", embed)
         for stage, filename in STAGES:
             output = workspace / filename
             output.unlink(missing_ok=True)
@@ -749,7 +817,7 @@ def main():
                         unit["status"] = "zurückgestellt"
                 print("Stufe kritik: vorhanden")
                 continue
-            message = prompt(stage, output, workspace, selected, args.profile != "quick")
+            message = prompt(stage, output, workspace, selected, args.profile != "quick", embed)
             if args.profile != "quick" and stage == "plan":
                 message = message.replace(
                     "Ändere keine Projektdatei außer den angegebenen Ausgabedateien.",

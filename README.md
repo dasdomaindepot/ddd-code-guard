@@ -235,6 +235,11 @@ Methodik und Fachreferenzen aus
 [cloudflare/security-audit-skill](https://github.com/cloudflare/security-audit-skill) (MIT),
 unverändert unter `references/cf-security/`. Passende Fachreferenzen werden je
 Projekt ausgewählt; im normalen Lauf höchstens drei, mit `--deep` auch weitere.
+Das lokale Modell über `opencode` darf nur im Projektordner lesen. Es bekommt die
+Referenzen seiner Stufe und die Ausgabeprüfung des Scripts deshalb als Text im
+Auftrag, zusammen höchstens 96 KiB. Claude und Codex erhalten die Pfade. Fehlt eine
+Referenz oder wird der Auftrag zu groß, bricht der Lauf vor dem ersten
+Agentenaufruf mit Exit 2 ab.
 
 `code-guard --security-audit --project DIR` prüft das gesamte Projekt in sechs
 getrennten Agentenstufen: Historie, Bedrohungsmodell, Plan, Suche, Dubletten und
