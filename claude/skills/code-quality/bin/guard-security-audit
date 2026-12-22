@@ -34,22 +34,41 @@ LOCAL_CALL_TIMEOUT = 7200  # Das lokale Modell braucht je Stufe deutlich länger
 # bleibt unter der Linux-Grenze von 128 KiB für ein einzelnes Argument.
 EMBEDDED_PROMPT_LIMIT = 96 * 1024
 NO_CONTRADICTIONS = "Keine Widersprüche"
+UNANSWERED = "Nicht beantwortet"
+# Freie Antworten, in denen ein Agent fehlenden Lesezugriff meldet. Nur Aussagen über
+# das eigene Können oder verweigerten Zugriff, keine Verbote wie "darf nicht lesen".
+UNREADABLE = re.compile(
+    r"\b(?:nicht|un)\s*(?:lesbar|einsehbar|zugänglich|zugreifbar|auffindbar)\b"
+    r"|\bk[oaö]nn(?:te|ten|en)?\b[^\n]{0,200}\bnicht\b[^\n]{0,60}"
+    r"\b(?:lesen|gelesen|öffnen|geöffnet|einsehen|eingesehen|zugreifen|zugegriffen)\b"
+    r"|\bkonnten?\b[^\n]{0,200}\bnicht\b[^\n]{0,60}\b(?:über)?(?:prüfen|geprüft|prüft)\b"
+    r"|\bkein(?:en)?\s+lesezugriff\b"
+    r"|\bkein(?:en)?\s+zugriff\s+auf\b[^\n]{0,40}\b(?:s[ck]ript|referenz(?:en)?|datei(?:en)?)\b"
+    r"|\b(?:zugriff|zugang|berechtigung|lesen)\b[^\n]{0,120}\b(?:verweigert|abgelehnt|blockiert|gesperrt)\b"
+    r"|\bpermission denied\b|\b(?:not|un)\s*(?:readable|accessible)\b"
+    r"|\b(?:could not|couldn't|cannot|can't|unable to)\s+(?:be\s+)?(?:read|open|access)", re.IGNORECASE)
 
 
 def contradiction_file(output):
     return output.with_name(f"{output.stem}-widersprueche.md")
 
 
+def contradiction_state(text):
+    """Ordnet die Antwort eines Agenten auf die Widerspruchsfrage ein."""
+    text = text.strip()
+    if not text:
+        return "keine Antwort"
+    if text.casefold().startswith(UNANSWERED.casefold()) or UNREADABLE.search(text):
+        return "nicht beantwortet"
+    return "keine" if text.rstrip(".") == NO_CONTRADICTIONS else "gemeldet"
+
+
 def contradiction_lines(workspace):
     lines = []
     for stage, filename in STAGES:
         answer = contradiction_file(workspace / filename)
-        if not answer.is_file():
-            state = "keine Antwort"
-        elif answer.read_text(encoding="utf-8").strip() == NO_CONTRADICTIONS:
-            state = "keine"
-        else:
-            state = "gemeldet"
+        state = (contradiction_state(answer.read_text(encoding="utf-8", errors="replace"))
+                 if answer.is_file() else "keine Antwort")
         lines.append(f"- {stage}: {state} (`{answer.relative_to(workspace.parents[2])}`)")
     return lines
 
@@ -411,6 +430,7 @@ def prompt(stage, output, workspace, selected=(), deep=False, embed=False):
         f"{script} widersprechen, etwa bei Ausgabeformat, erlaubten Dateien oder Reihenfolge. "
         f"Schreibe die Antwort zusätzlich nach {conflicts}: je Widerspruch beide Stellen, "
         f"sonst genau '{NO_CONTRADICTIONS}'. "
+        f"Konntest du etwas dafür Nötiges nicht lesen, beginne die Antwort mit '{UNANSWERED}:' und nenne es. "
         "Antworte erst, wenn die Dateien geschrieben sind."
     )
     tasks = {

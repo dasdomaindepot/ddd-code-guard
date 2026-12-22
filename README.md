@@ -255,6 +255,9 @@ muss eine Ausgabedatei unter `docs/.guard/security-audit/` liefern, sonst bricht
 der Lauf ab. Der öffentliche Report unter `docs/quality-report.md` enthält zu Funden
 nur ID, Schwere und Datei:Zeile. Details stehen lokal in
 `docs/security/findings.jsonl`; diese Datei muss im Projekt ignoriert sein.
+Jede Stufe beantwortet zusätzlich, ob sich Auftrag, Referenzen und Script
+widersprechen. Der Report nennt je Stufe „keine“, „gemeldet“, „keine Antwort“ oder
+„nicht beantwortet“, wenn der Agent etwas dafür Nötiges nicht lesen konnte.
 Bei einer noch offenen Voraussetzung außerhalb des Codes erhält der Fund den
 Status `bedingt` ohne Severity. Der Report zeigt solche Funde unter „Offene
 Voraussetzungen“ und bleibt mindestens YELLOW.

@@ -53,6 +53,7 @@ conflicts="${output%.*}-widersprueche.md"
 if [[ "$prompt" == *"aufrufende Script"*"widersprechen"*"${conflicts#"$project"/}"* ]]; then
   case "$stage" in
     plan) printf '%s\n' 'Auftrag nennt Markdown, Script erwartet JSON' > "$conflicts" ;;
+    suche) printf '%s\n' 'Das Script /pfad/guard.py konnte nicht gelesen werden.' > "$conflicts" ;;
     gegenpruefung) ;;
     *) printf '%s\n' 'Keine Widersprüche' > "$conflicts" ;;
   esac
@@ -141,7 +142,39 @@ PY
 grep -q '^## Widersprüche zwischen Script und Anweisungen$' docs/quality-report.md
 grep -Fq -- '- historie: keine (`docs/.guard/security-audit/01-historie-widersprueche.md`)' docs/quality-report.md
 grep -Fq -- '- plan: gemeldet (`docs/.guard/security-audit/03-plan-widersprueche.md`)' docs/quality-report.md
+grep -Fq -- '- suche: nicht beantwortet (`docs/.guard/security-audit/04-suche-widersprueche.md`)' docs/quality-report.md
 grep -Fq -- '- gegenpruefung: keine Antwort' docs/quality-report.md
+python3 - "$ROOT/claude/skills/code-quality/bin/guard-security-audit" <<'PY'
+import importlib.machinery
+import sys
+audit = importlib.machinery.SourceFileLoader("audit_conflicts", sys.argv[1]).load_module()
+cases = {
+    "keine Antwort": ("", " \n"),
+    "keine": ("Keine Widersprüche", "Keine Widersprüche.\n"),
+    "nicht beantwortet": (
+        "Nicht beantwortet: Script fehlt",
+        "Keine Widersprüche. Das aufrufende Script war nicht lesbar.",
+        "Ich konnte die Datei /a/b.md nicht öffnen.",
+        "Das Script konnte aufgrund fehlender Rechte nicht gelesen werden",
+        "Kein Zugriff auf das Script",
+        "Wir können die Referenzen nicht einsehen",
+        "Das Script konnte nicht überprüft werden",
+        "Zugriff auf /a/b wurde verweigert",
+        "The script could not be read",
+    ),
+    "gemeldet": (
+        "Auftrag nennt Markdown, Script erwartet JSON",
+        "Referenz verlangt eine Sandbox, laut Auftrag ist sie nicht verfügbar",
+        "Auftrag: Dateien außerhalb nicht lesen. Referenz: weitere Dateien lesen",
+        "Auftrag: kein Zugriff auf das Netz. Referenz: Netzprüfung nötig",
+        "Laut Auftrag kann der Agent das Laufzeitverhalten nicht prüfen, die Referenz verlangt es",
+        "Der Agent darf laut Script keine Projektdatei ändern, die Referenz verlangt es",
+    ),
+}
+for expected, texts in cases.items():
+    for text in texts:
+        assert audit.contradiction_state(text) == expected, (text, audit.contradiction_state(text))
+PY
 ! grep -q 'Script erwartet JSON' docs/quality-report.md
 grep -Fq 'Ändere keine Projektdatei außer den angegebenen Ausgabedateien.' docs/.guard/security-audit/prompt-suche
 [ "$(cat app.py)" = 'print("unverändert")' ]
