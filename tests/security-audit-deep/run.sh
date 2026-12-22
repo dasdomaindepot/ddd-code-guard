@@ -44,15 +44,20 @@ elif stage.startswith('suche-'):
     if os.environ.get('STUB_OMIT') == 'yes' and ids:
         ids = ids[1:]
     path.write_text(json.dumps({'einheiten': [{'id': i, 'status': 'abgedeckt',
-        'begründung': 'Quellpfad geprüft'} for i in ids], 'kandidaten': []}))
+        'begründung': 'Quellpfad geprüft'} for i in ids],
+        'kandidaten': [{'datei': 'app.py', 'zeile': 1}] if stage == 'suche-1' else []}))
 elif stage == 'kritik':
     extra = []
     if os.environ.get('STUB_EXTRA') == 'yes':
         extra = [{'id':'neu','oberflaeche':'Neu','grenze':'Rolle',
                   'angriffsklasse':'Autorisierung','dateien':['app.py'],'prioritaet':1}]
     path.write_text(json.dumps(extra))
-elif stage in ('dubletten', 'gegenpruefung'):
+elif stage == 'dubletten':
     path.write_text('[]\n')
+elif stage == 'gegenpruefung-paket-1':
+    assert 'Großer Scan' in message or 'standard' in os.environ.get('STUB_PROFILE', '')
+    path.write_text(json.dumps([{'kandidaten': ['k1'], 'status': 'verworfen', 'datei': 'app.py', 'zeile': 1,
+        'fehlerklasse': 'xss', 'symbol': 'haupt', 'beschreibung': 'Verdacht', 'begründung': 'Widerlegt'}]))
 else:
     path.write_text('Ergebnis vorhanden\n')
 if os.environ.get('STUB_MUTATE') == stage:
@@ -76,6 +81,7 @@ grep -q '1,4 Mio. Tokens' "$WORK/output"
 [ "$(wc -l < docs/.guard/security-audit/calls)" -eq 10 ]
 jq -e 'length == 8 and all(.[]; .status == "abgedeckt")' docs/security/coverage-ledger.json >/dev/null
 grep -q '## Abdeckung' docs/quality-report.md
+grep -Fq '**Verdikt:** GREEN' docs/quality-report.md
 
 run_audit
 [ "$RC" -eq 0 ]
@@ -89,7 +95,9 @@ STUB_OMIT='' STUB_EXTRA=yes run_audit
 STUB_OMIT=yes STUB_EXTRA=yes run_audit
 [ "$RC" -eq 0 ]
 jq -e 'any(.[]; .id == "neu" and .status == "zurückgestellt")' docs/security/coverage-ledger.json >/dev/null
+export STUB_PROFILE=standard
 STUB_OMIT='' STUB_EXTRA=yes run_audit --profile standard
+unset STUB_PROFILE
 [ "$RC" -eq 0 ]
 jq -e 'any(.[]; .id == "neu" and .status == "zurückgestellt")' docs/security/coverage-ledger.json >/dev/null
 [ "$(grep -c '^claude:suche-5$' docs/.guard/security-audit/calls)" -eq 2 ]

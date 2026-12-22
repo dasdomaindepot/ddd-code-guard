@@ -275,11 +275,34 @@ Jede Stufe beantwortet zusätzlich, ob sich Auftrag, Referenzen und Script
 widersprechen. Der Report nennt je Stufe „keine“, „gemeldet“, „keine Antwort“ oder
 „nicht beantwortet“, wenn der Agent etwas dafür Nötiges nicht lesen konnte.
 Vor der Dublettenstufe nummeriert das Script die Kandidaten der Suche mit
-`kandidat_id`. Danach gleicht es die Liste ab: Jeder Kandidat ist genau einmal
-vertreten, unverändert oder als Teil einer Gruppe, die ihre ursprünglichen
-Kandidaten unter `einzelkandidaten` behält. Fehlende und mehrfach zugeordnete
-Kandidaten ergänzt das Script unverändert, Einträge ohne bekannte ID entfallen.
-Ausgabe und Report nennen die Anzahlen.
+`kandidat_id`. Der Agent nennt nur Gruppen dieser IDs, den Originaltext setzt das
+Script ein. Jeder Kandidat ist danach genau einmal vertreten, einzeln oder unter
+`einzelkandidaten` einer Gruppe. Mehrfach zugeordnete Kandidaten bleiben einzeln,
+Einträge ohne bekannte ID entfallen. Ausgabe und Report nennen die Anzahlen.
+
+Die Gegenprüfung läuft in Paketen von höchstens 15 Kandidaten
+(`gegenpruefung-paket-<n>`), Wiederholung und Korrektur gelten je Paket. Jedes Urteil
+nennt die IDs der bewerteten Kandidaten. Eindeutige Formabweichungen bereinigt das
+Script selbst. Bei weiteren Formfehlern behält es die gültigen Urteile und lässt den
+Agenten die fehlerhaften einmal korrigieren; die Fassung davor bleibt als
+`06-gegenpruefung-paket-<n>-vor-korrektur.json` liegen. Der Report nennt je Paket,
+wie viele Einträge nicht auswertbar blieben und welche Kandidaten kein gültiges
+Urteil haben. In beiden Fällen ist das Verdikt mindestens YELLOW. Ohne Kandidaten
+entfallen die Aufrufe für Dubletten und Gegenprüfung.
+
+Den Fingerabdruck eines Funds berechnet das Script aus Datei, Fehlerklasse und dem
+Namen der Funktion, Route oder Einstellung mit der Ursache, ohne Zeilennummer.
+Verschiedene Funde mit denselben Angaben bleiben getrennt. Trifft ein neuer Fund
+einen erledigten oder verworfenen, behält dieser seinen Status und der Report nennt
+ihn unter „Erneut gemeldete abgeschlossene Funde“. Ältere Einträge mit einem vom
+Agenten gelieferten Fingerabdruck bleiben samt Status erhalten; derselbe Fund kann
+daneben einmal neu erscheinen.
+
+Zielordner, Schreibrechte und die vorhandene `findings.jsonl` prüft das Script vor dem
+ersten Agentenaufruf und bricht bei einem Fehler mit Exit 2 ab. Report und
+`findings.jsonl` ersetzt es erst, wenn beide vollständig vorliegen. Stufendateien und
+`findings.jsonl` sind nur für den eigenen Benutzer lesbar.
+
 Bei einer noch offenen Voraussetzung außerhalb des Codes erhält der Fund den
 Status `bedingt` ohne Severity. Der Report zeigt solche Funde unter „Offene
 Voraussetzungen“ und bleibt mindestens YELLOW.

@@ -47,7 +47,8 @@ case "$stage" in
     printf '%s\n' 'Ergebnis vorhanden' > "$output"
     ;;
   historie|plan) printf '%s\n' 'Ergebnis vorhanden' > "$output" ;;
-  suche) printf '%s\n' "${STUB_CANDIDATES:-[]}" > "$output" ;;
+  suche)
+    if [ -n "${STUB_CANDIDATES:-}" ]; then printf '%s\n' "$STUB_CANDIDATES"; else printf '[{"datei":"app.py","zeile":1}]\n'; fi > "$output" ;;
   dubletten)
     if [ -n "${STUB_MERGED:-}" ]; then
       # Die IDs müssen vor dem Aufruf in der Datei der Suche stehen.
@@ -60,18 +61,21 @@ case "$stage" in
       printf '[]\n' > "$output"
     fi
     ;;
-  gegenpruefung) printf '[{"fingerabdruck":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","status":"offen","datei":"app.py","zeile":1,"severity":"HIGH","beschreibung":"Vertrauliches Detail","angreifer":"Nutzer","grenze":"Zugriff","wirkung":"Offenlegung"}]\n' > "$output" ;;
+  gegenpruefung-paket-*)
+    jq -c '[{kandidaten:[.[] | .kandidat_id // .kandidaten[]],status:"offen",datei:"app.py",zeile:1,severity:"HIGH",
+      fehlerklasse:"csrf",symbol:"haupt",beschreibung:"Vertrauliches Detail",angreifer:"Nutzer",grenze:"Zugriff",
+      wirkung:"Offenlegung"}]' "${output%.json}-kandidaten.json" > "$output" ;;
 esac
 conflicts="${output%.*}-widersprueche.md"
 if [[ "$prompt" == *"aufrufende Script"*"widersprechen"*"${conflicts#"$project"/}"* ]]; then
   case "$stage" in
     plan) printf '%s\n' 'Auftrag nennt Markdown, Script erwartet JSON' > "$conflicts" ;;
     suche) printf '%s\n' 'Das Script /pfad/guard.py konnte nicht gelesen werden.' > "$conflicts" ;;
-    gegenpruefung) ;;
+    gegenpruefung-*) ;;
     *) printf '%s\n' 'Keine Widersprüche' > "$conflicts" ;;
   esac
 fi
-if [ -n "${STUB_FINDINGS:-}" ] && [ "$stage" = gegenpruefung ]; then printf '%s\n' "$STUB_FINDINGS" > "$output"; fi
+if [ -n "${STUB_FINDINGS:-}" ] && [ "$stage" = gegenpruefung-paket-1 ]; then printf '%s\n' "$STUB_FINDINGS" > "$output"; fi
 if [ "${STUB_MISSING:-}" = "$stage" ]; then rm -f "$output"; fi
 if [ "${STUB_INVALID:-}" = "$stage" ]; then printf '[{"fingerabdruck":42,"status":"offen","datei":"app.py","zeile":1,"beschreibung":"Prüfung"}]\n' > "$output"; fi
 if [ "${STUB_MUTATE:-}" = "$stage" ]; then printf 'verändert\n' > "$project/app.py"; fi
@@ -140,7 +144,7 @@ run_audit() {
 
 run_audit
 [ "$RC" -eq 0 ] || { cat "$WORK/output" >&2; exit 1; }
-[ "$(cat docs/.guard/security-audit/calls)" = $'opencode:historie\nopencode:bedrohungsmodell\nopencode:plan\nopencode:suche\nopencode:dubletten\nopencode:gegenpruefung' ]
+[ "$(cat docs/.guard/security-audit/calls)" = $'opencode:historie\nopencode:bedrohungsmodell\nopencode:plan\nopencode:suche\nopencode:dubletten\nopencode:gegenpruefung-paket-1' ]
 jq -e '.fingerabdruck and .status == "offen"' docs/security/findings.jsonl >/dev/null
 grep -q 'app.py:1' docs/quality-report.md
 grep -q 'Fachreferenzen: ATTACK-CLASSES.md, WEB-PROTOCOL-AND-AUTH.md, DATA-ISOLATION-AND-LIFECYCLE.md' "$WORK/output"
@@ -152,17 +156,18 @@ from pathlib import Path
 skill, workspace = map(Path, sys.argv[1:])
 cf = skill / "references/cf-security"
 names = ("ATTACK-CLASSES.md", "WEB-PROTOCOL-AND-AUTH.md", "DATA-ISOLATION-AND-LIFECYCLE.md")
-for stage in ("historie", "bedrohungsmodell", "plan", "suche", "dubletten", "gegenpruefung"):
+for stage in ("historie", "bedrohungsmodell", "plan", "suche", "dubletten", "gegenpruefung-paket-1"):
     message = (workspace / f"prompt-{stage}").read_text(encoding="utf-8")
     assert str(skill) not in message, f"{stage}: Pfad außerhalb des Projekts"
     assert len(message.encode()) <= 96 * 1024, f"{stage}: Auftrag zu groß"
-    assert 'raise ValueError(f"Stufenergebnis fehlt: {stage}")' in message, f"{stage}: Ausgabeprüfung fehlt"
+    review = stage == "gegenpruefung-paket-1"
+    check = "def finding_errors(" if review else 'raise ValueError(f"Stufenergebnis fehlt: {stage}")'
+    assert check in message, f"{stage}: Ausgabeprüfung fehlt"
     assert message.rstrip().rpartition("\n\n")[2].startswith("Nur diese Stufe: "), stage
     wanted = stage not in ("historie", "dubletten")
     for name in names:
         assert ((cf / name).read_text(encoding="utf-8").strip() in message) is wanted, (stage, name)
     assert "# Client-Side and Browser Hunting" not in message, stage
-    review = stage == "gegenpruefung"
     assert ("\n### Bewertungsraster\n" in message) is review, stage
     assert ("`fingerabdruck` ist eine stabile Kennung" in message) is review, stage
     assert "## Schritt 0" not in message and "## `history.jsonl`" not in message, stage
@@ -172,7 +177,7 @@ grep -q '^## Widersprüche zwischen Script und Anweisungen$' docs/quality-report
 grep -Fq -- '- historie: keine (`docs/.guard/security-audit/01-historie-widersprueche.md`)' docs/quality-report.md
 grep -Fq -- '- plan: gemeldet (`docs/.guard/security-audit/03-plan-widersprueche.md`)' docs/quality-report.md
 grep -Fq -- '- suche: nicht beantwortet (`docs/.guard/security-audit/04-suche-widersprueche.md`)' docs/quality-report.md
-grep -Fq -- '- gegenpruefung: keine Antwort' docs/quality-report.md
+grep -Fq -- '- gegenpruefung-paket-1: keine Antwort' docs/quality-report.md
 python3 - "$ROOT/claude/skills/code-quality/bin/guard-security-audit" <<'PY'
 import importlib.machinery
 import sys
@@ -295,7 +300,7 @@ done
 cmp docs/security/findings.jsonl "$WORK/previous-findings"
 
 # Scheitert nur der erste Versuch, läuft die Stufe einmal von vorn und das Audit weiter.
-for stage in historie suche gegenpruefung; do
+for stage in historie suche gegenpruefung-paket-1; do
     : > "$AUDIT_DIR/calls"
     STUB_FAIL_ONCE="$stage" run_audit
     [ "$RC" -eq 0 ] || { cat "$WORK/output" >&2; exit 1; }
@@ -333,13 +338,13 @@ grep -Fq "Stufenergebnis fehlt: suche (Agenten-Exit 0, Ausgabedatei fehlt oder i
 [ -f "$AUDIT_DIR/fehler-suche-1.log" ]
 cmp docs/security/findings.jsonl "$WORK/previous-findings"
 
-# Dublettenstufe: k1 und k2 zusammengeführt, k3 verändert übernommen, k4 und k5 verloren.
+# Dublettenstufe: k1 und k2 zusammengeführt, k3 unnötig genannt, k4 und k5 nicht genannt.
 STUB_CANDIDATES='[{"datei":"a.py","zeile":1},{"datei":"b.py","zeile":2},{"datei":"c.py","zeile":3,"codepfad":"Vertrauliches Detail"},{"datei":"d.py","zeile":4},"nur Text"]' \
   STUB_MERGED='[{"kandidaten":["k1","k2"],"beschreibung":"gemeinsam"},{"kandidat_id":"k3","datei":"c.py"},{"beschreibung":"ohne Zuordnung"}]' \
   run_audit
 [ "$RC" -eq 0 ] || { cat "$WORK/output" >&2; exit 1; }
 jq -e '. == [
-  {"kandidaten":["k1","k2"],"beschreibung":"gemeinsam","einzelkandidaten":[
+  {"kandidaten":["k1","k2"],"einzelkandidaten":[
     {"datei":"a.py","zeile":1,"kandidat_id":"k1"},{"datei":"b.py","zeile":2,"kandidat_id":"k2"}]},
   {"datei":"c.py","zeile":3,"codepfad":"Vertrauliches Detail","kandidat_id":"k3"},
   {"datei":"d.py","zeile":4,"kandidat_id":"k4"},
@@ -347,12 +352,11 @@ jq -e '. == [
 for file in "$WORK/output" docs/quality-report.md; do
     grep -Fxq -- '- Kandidaten der Suche: 5' "$file"
     grep -Fxq -- '- zusammengeführt: 2 in 1 Gruppe(n)' "$file"
-    grep -Fxq -- '- unverändert übernommen: 1' "$file"
-    grep -Fxq -- '- fehlend, vom Script unverändert ergänzt: 2' "$file"
+    grep -Fxq -- '- unverändert übernommen: 3' "$file"
     grep -Fxq -- '- Einträge ohne bekannte Kandidaten-ID, nicht übernommen: 1' "$file"
     if grep -q 'Vertrauliches Detail' "$file"; then exit 1; fi
 done
-grep -q 'nicht zusammengeführten Kandidaten übernimm unverändert' "$AUDIT_DIR/prompt-dubletten"
+grep -Fq 'Beispiel: [{"kandidaten":["k1","k2"]}]' "$AUDIT_DIR/prompt-dubletten"
 python3 - "$ROOT/claude/skills/code-quality/bin/guard-security-audit" <<'PY'
 import importlib.machinery
 import sys
@@ -366,18 +370,18 @@ def check(merged, groups, **expected):
     assert sorted(originals, key=lambda item: item["kandidat_id"]) == found, result
     assert [entry["kandidaten"] for entry in result if "einzelkandidaten" in entry] == groups, result
     assert {key: count[key] for key in expected} == expected, count
-    assert count["zusammengeführt"] + count["unverändert"] + count["fehlend"] + count["mehrfach"] == 4, count
+    assert count["zusammengeführt"] + count["unverändert"] + count["mehrfach"] == 4, count
 
-check([], [], fehlend=4)
-check([dict(item) for item in found], [], unverändert=4, fehlend=0)
-check([{"kandidaten": ["k1", "k2", "k3", "k4"]}], [["k1", "k2", "k3", "k4"]], gruppen=1, fehlend=0)
+check([], [], unverändert=4)
+check([dict(item) for item in found], [], unverändert=4)
+check([{"kandidaten": ["k1", "k2", "k3", "k4"]}], [["k1", "k2", "k3", "k4"]], gruppen=1, unverändert=0)
 # Die ID des Haupteintrags zählt zur Gruppe, doppelte Nennung in einer Gruppe nur einmal.
-check([{"kandidat_id": "k1", "kandidaten": ["k2", "k2", "k1"]}], [["k1", "k2"]], fehlend=2, mehrfach=0)
+check([{"kandidat_id": "k1", "kandidaten": ["k2", "k2", "k1"]}], [["k1", "k2"]], unverändert=2, mehrfach=0)
 # Mehrfach zugeordnet heißt unsicher: Der Kandidat bleibt einzeln erhalten.
-check([{"kandidaten": ["k1", "k2"]}, {"kandidaten": ["k2", "k3", "k4"]}], [["k3", "k4"]], mehrfach=1, fehlend=0)
+check([{"kandidaten": ["k1", "k2"]}, {"kandidaten": ["k2", "k3", "k4"]}], [["k3", "k4"]], mehrfach=1, unverändert=1)
 # Unbekannte IDs und unbrauchbare Einträge verdrängen keinen Kandidaten.
 check([{"kandidaten": ["k9", None, ["k1"], 2]}, "k1", None, {"kandidaten": "k2"}, {"kandidaten": ["K3", "k4"]}],
-      [], ohne_id=3, unverändert=2, fehlend=2)
+      [], ohne_id=3, unverändert=4)
 assert audit.complete_candidates([], [{"beschreibung": "erfunden"}])[0] == []
 PY
 
@@ -633,7 +637,7 @@ cp docs/security/findings.jsonl "$WORK/previous-findings"
 STUB_BAD_JSON=wiederholt run_audit
 [ "$RC" -eq 2 ]
 [ "$(grep -c '^opencode:dubletten$' docs/.guard/security-audit/calls)" -eq 2 ]
-if grep -q '^opencode:gegenpruefung$' docs/.guard/security-audit/calls; then
+if grep -q '^opencode:gegenpruefung' docs/.guard/security-audit/calls; then
     echo 'Gegenprüfung hat trotz ungültiger Dubletten-Datei begonnen' >&2
     exit 1
 fi
@@ -645,9 +649,11 @@ fi
 cmp docs/security/findings.jsonl "$WORK/previous-findings"
 
 : > docs/.guard/security-audit/calls
-STUB_INVALID=gegenpruefung run_audit
-[ "$RC" -eq 2 ]
-grep -q 'Ungültiger Sicherheitsfund' "$WORK/output"
+STUB_INVALID=gegenpruefung-paket-1 run_audit
+[ "$RC" -eq 0 ] || { cat "$WORK/output" >&2; exit 1; }
+[ "$(grep -c '^opencode:gegenpruefung-paket-1$' docs/.guard/security-audit/calls)" -eq 2 ]
+grep -q 'nicht auswertbar: 1, ohne gültiges Urteil: k1' docs/quality-report.md
+cmp docs/security/findings.jsonl "$WORK/previous-findings"
 
 : > docs/.guard/security-audit/calls
 STUB_MUTATE=suche run_audit --agent codex
@@ -656,8 +662,7 @@ STUB_MUTATE=suche run_audit --agent codex
 grep -q 'UNSAFE SIDE EFFECT' "$WORK/output"
 
 printf 'print("unverändert")\n' > app.py
-FP='sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
-CONDITIONAL="$(jq -nc --arg fp "$FP" '[{fingerabdruck:$fp,status:"bedingt",datei:"app.py",zeile:1,beschreibung:"Prüfung",offene_voraussetzung:"Betreiber prüft Konfiguration gefahrlos"}]')"
+CONDITIONAL="$(jq -nc '[{kandidaten:["k1"],fehlerklasse:"csrf",symbol:"haupt",status:"bedingt",datei:"app.py",zeile:1,beschreibung:"Prüfung",offene_voraussetzung:"Betreiber prüft Konfiguration gefahrlos"}]')"
 STUB_FINDINGS="$CONDITIONAL" run_audit
 [ "$RC" -eq 0 ]
 grep -q '## Offene Voraussetzungen' docs/quality-report.md
@@ -665,14 +670,16 @@ grep -q '\*\*Verdikt:\*\* YELLOW' docs/quality-report.md
 grep -q 'bedingte Sicherheitsfunde' docs/quality-report.md
 jq -e 'select(.status == "bedingt" and (has("severity") | not))' docs/security/findings.jsonl >/dev/null
 
+# Ein weiterhin ungültiges Urteil beendet den Lauf nicht und verändert keinen Fund.
 expect_invalid() {
+  cp docs/security/findings.jsonl "$WORK/previous-findings"
   STUB_FINDINGS="$1" run_audit
-  [ "$RC" -eq 2 ] || { cat "$WORK/output" >&2; exit 1; }
-  grep -Eq "Fund [12] \($FP\)" "$WORK/output"
+  [ "$RC" -eq 0 ] || { cat "$WORK/output" >&2; exit 1; }
+  grep -q '0 gültige Urteile, nicht auswertbar: 1, ohne gültiges Urteil: k1' docs/quality-report.md
+  cmp docs/security/findings.jsonl "$WORK/previous-findings"
 }
 expect_invalid "$(jq -c '.[0] | del(.offene_voraussetzung) | [. ]' <<<"$CONDITIONAL")"
 expect_invalid "$(jq -c '.[0] | .severity="HIGH" | [.]' <<<"$CONDITIONAL")"
-expect_invalid "$(jq -cn --argjson item "$CONDITIONAL" '$item + $item')"
 OPEN="$(jq -c '.[0] | .status="offen" | .severity="MEDIUM" | .angreifer="Nutzer" | .grenze="Rolle" | .wirkung="Datenzugriff" | del(.offene_voraussetzung) | [. ]' <<<"$CONDITIONAL")"
 expect_invalid "$(jq -c '.[0] | del(.angreifer) | [. ]' <<<"$OPEN")"
 expect_invalid "$(jq -c '.[0] | .datei="fehlt.py" | [.]' <<<"$OPEN")"
