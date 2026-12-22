@@ -248,7 +248,8 @@ nennt, wie viele Commits enthalten sind. Lässt sich die Historie nicht lesen, b
 der Lauf vor dem ersten Agentenaufruf mit Exit 2 ab.
 
 Endet ein Agentenaufruf mit einem Fehler, wiederholt das Script die Stufe genau
-einmal von vorn, auch wenn schon eine Ausgabedatei vorliegt. Nach einem Zeitlimit
+einmal von vorn, auch wenn schon eine Ausgabedatei vorliegt. Eine fehlende oder leere
+Ausgabedatei zählt trotz Exit 0 als Fehler. Nach einem Zeitlimit
 gibt es keine Wiederholung. Scheitert auch der zweite Versuch, endet der Lauf mit
 Exit 2. Die Konsole nennt nur Stufe, Exit und den Pfad der Fehlerdatei. Die
 Agentenausgabe selbst liegt, auf 256 KiB begrenzt und nur für den eigenen Benutzer
@@ -288,6 +289,18 @@ laufen. Für `opencode` entfernt das Script `OPENCODE_DISABLE_AUTOCOMPACT` aus d
 Umgebung, weil lange Stufen ohne Kontextverdichtung das Kontextfenster
 überschreiten. Eine in der opencode-Konfiguration abgeschaltete Verdichtung
 ändert es nicht.
+
+`opencode` verdichtet nur rechtzeitig, wenn es die Kontextgrenze des Modells kennt.
+Fehlt sie beim verwendeten Modell in `OPENCODE_CONFIG_CONTENT`, ergänzt das Script
+200000 Token Kontext und 32000 Token Ausgabe;
+`GUARD_SECURITY_OPENCODE_CONTEXT` und `GUARD_SECURITY_OPENCODE_OUTPUT` ändern diese
+Vorgaben. Verwendet wird das Modell aus `GUARD_SECURITY_OPENCODE_MODEL`, sonst aus
+`model`, sonst das einzige eingetragene. Eine vorhandene Grenze und alle übrigen
+Einträge bleiben erhalten. Steht das Modell nicht in `OPENCODE_CONFIG_CONTENT`, gibt
+das Script nur einen Hinweis aus: Die Grenze gehört dann in die
+opencode-Konfigurationsdatei oder ausdrücklich in `GUARD_SECURITY_OPENCODE_CONTEXT`,
+das in diesem Fall Vorrang vor der Datei hat. Ungültiges JSON und ungültige Grenzen
+brechen vor dem ersten Agentenaufruf mit Exit 2 ab, ohne den Inhalt auszugeben.
 
 `--profile quick|standard|deep` wählt die Prüftiefe; `quick` ist die Vorgabe
 mit sechs Stufen und Qwen4. `standard` und `deep` verwenden Claude oder Codex.

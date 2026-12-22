@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+unset OPENCODE_CONFIG_CONTENT GUARD_SECURITY_OPENCODE_MODEL GUARD_SECURITY_OPENCODE_CONTEXT GUARD_SECURITY_OPENCODE_OUTPUT
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 WORK="$(mktemp -d)"
@@ -29,6 +30,12 @@ if [ -e "$output" ] || [ -e "${output%.*}-widersprueche.md" ]; then had_output=j
 case "$stage" in
   bedrohungsmodell)
     if [ -n "${OPENCODE_DISABLE_AUTOCOMPACT:-}" ]; then
+      echo 'ContextOverflowError' >&2
+      exit 1
+    fi
+    # Wie opencode ohne bekannte Kontextgrenze: keine rechtzeitige Verdichtung.
+    if [ -n "${OPENCODE_CONFIG_CONTENT:-}" ] &&
+       ! jq -e '.provider.lokal.models["modell:1"].limit | .context == 200000 and .output == 32000' <<<"$OPENCODE_CONFIG_CONTENT" >/dev/null; then
       echo 'ContextOverflowError' >&2
       exit 1
     fi
@@ -79,6 +86,12 @@ if [ "${STUB_FAIL_ONCE:-}" = "$stage" ]; then
     fi
     [ "$had_output" = nein ] || exit 20
 fi
+# Endet beim ersten Aufruf mit Exit 0, aber ohne oder mit leerer Ausgabedatei.
+if [ "${STUB_MISSING_ONCE:-}" = "$stage" ] &&
+   [ "$(grep -c "^$agent:$stage\$" "$project/docs/.guard/security-audit/calls")" -eq 1 ]; then
+    if [ "$stage" = suche ]; then rm -f "$output"; else printf ' \n' > "$output"; fi
+    printf 'synthetischer-geheimwert-ohne-datei\n'
+fi
 STUB
 chmod +x "$WORK/agent"
 
@@ -115,7 +128,7 @@ PY
 
 run_audit() {
   set +e
-  GUARD_SECURITY_AGENT_STUB="$WORK/agent" STUB_MISSING="${STUB_MISSING:-}" STUB_INVALID="${STUB_INVALID:-}" STUB_MUTATE="${STUB_MUTATE:-}" STUB_FINDINGS="${STUB_FINDINGS:-}" STUB_FAIL="${STUB_FAIL:-}" STUB_BAD_JSON="${STUB_BAD_JSON:-}" STUB_FAIL_ONCE="${STUB_FAIL_ONCE:-}" \
+  GUARD_SECURITY_AGENT_STUB="$WORK/agent" STUB_MISSING="${STUB_MISSING:-}" STUB_INVALID="${STUB_INVALID:-}" STUB_MUTATE="${STUB_MUTATE:-}" STUB_FINDINGS="${STUB_FINDINGS:-}" STUB_FAIL="${STUB_FAIL:-}" STUB_BAD_JSON="${STUB_BAD_JSON:-}" STUB_FAIL_ONCE="${STUB_FAIL_ONCE:-}" STUB_MISSING_ONCE="${STUB_MISSING_ONCE:-}" \
     "$ROOT/claude/skills/code-quality/bin/code-guard" --security-audit --project "$WORK/project" "${@}" > "$WORK/output" 2>&1
   RC=$?
   set -e
@@ -249,7 +262,7 @@ expect_reference_error 'Stufenauftrag bedrohungsmodell ist mit'
 STUB_MISSING=plan run_audit --agent claude
 grep -Fq "$ROOT/claude/skills/code-quality/references/cf-security/ATTACK-CLASSES.md" docs/.guard/security-audit/prompt-plan
 [ "$RC" -ne 0 ]
-[ "$(wc -l < docs/.guard/security-audit/calls)" -eq 3 ]
+[ "$(wc -l < docs/.guard/security-audit/calls)" -eq 4 ]
 grep -q 'Stufenergebnis fehlt' "$WORK/output"
 
 : > docs/.guard/security-audit/calls
@@ -292,6 +305,114 @@ for stage in historie suche gegenpruefung; do
     # Fehlerdateien des vorigen Laufs sind entfernt.
     [ "$(find "$AUDIT_DIR" -name 'fehler-*.log')" = "$AUDIT_DIR/fehler-$stage-1.log" ]
 done
+
+# Fehlende (suche) oder leere (plan) Ausgabedatei trotz Exit 0 zählt als Agentenfehler.
+for stage in suche plan; do
+    : > "$AUDIT_DIR/calls"
+    STUB_MISSING_ONCE="$stage" run_audit
+    [ "$RC" -eq 0 ] || { cat "$WORK/output" >&2; exit 1; }
+    [ "$(grep -c "^opencode:$stage\$" "$AUDIT_DIR/calls")" -eq 2 ]
+    [ "$(wc -l < "$AUDIT_DIR/calls")" -eq 7 ]
+    grep -Fxq -- "- $stage, Versuch 1: Exit 0, Ausgabedatei fehlt oder ist leer (\`$AUDIT_DIR/fehler-$stage-1.log\`)" docs/quality-report.md
+    grep -Fxq -- "- $stage, Versuch 2: Exit 0" docs/quality-report.md
+    grep -q 'synthetischer-geheimwert-ohne-datei' "$AUDIT_DIR/fehler-$stage-1.log"
+    if grep -q 'synthetischer-geheimwert' "$WORK/output" docs/quality-report.md; then exit 1; fi
+done
+# Fehlt sie auch beim zweiten Versuch, bricht der Lauf ab.
+cp docs/security/findings.jsonl "$WORK/previous-findings"
+: > "$AUDIT_DIR/calls"
+STUB_MISSING=suche run_audit
+[ "$RC" -eq 2 ]
+[ "$(grep -c '^opencode:suche$' "$AUDIT_DIR/calls")" -eq 2 ]
+if grep -q '^opencode:dubletten$' "$AUDIT_DIR/calls"; then exit 1; fi
+grep -Fq "Stufenergebnis fehlt: suche (Agenten-Exit 0, Ausgabedatei fehlt oder ist leer); Agentenausgabe: $AUDIT_DIR/fehler-suche-2.log" "$WORK/output"
+[ -f "$AUDIT_DIR/fehler-suche-1.log" ]
+cmp docs/security/findings.jsonl "$WORK/previous-findings"
+
+# Kontextgrenze: Sie fehlt in der Konfiguration und kommt ergänzt beim Agenten an.
+export OPENCODE_CONFIG_CONTENT='{"model":"lokal/modell:1","provider":{"lokal":{"options":{"apiKey":"synthetischer-geheimwert"},"models":{"modell:1":{}}}}}'
+run_audit
+[ "$RC" -eq 0 ] || { cat "$WORK/output" >&2; exit 1; }
+grep -Fq 'Kontextgrenze für opencode: 200000 Token ergänzt, Ausgabe 32000' "$WORK/output"
+if grep -q 'synthetischer-geheimwert' "$WORK/output"; then exit 1; fi
+# Ungültige Angaben brechen vor dem ersten Aufruf ab, ohne den Inhalt zu zeigen.
+expect_config_error() {
+  : > "$AUDIT_DIR/calls"
+  run_audit
+  [ "$RC" -eq 2 ] || { cat "$WORK/output" >&2; exit 1; }
+  grep -Fq "$1" "$WORK/output" || { cat "$WORK/output" >&2; exit 1; }
+  [ ! -s "$AUDIT_DIR/calls" ]
+  if grep -Eq 'synthetischer-geheimwert|Traceback' "$WORK/output"; then exit 1; fi
+}
+GUARD_SECURITY_OPENCODE_CONTEXT=viel expect_config_error 'GUARD_SECURITY_OPENCODE_CONTEXT muss eine positive ganze Zahl sein'
+OPENCODE_CONFIG_CONTENT='{"apiKey":"synthetischer-geheimwert"' expect_config_error 'OPENCODE_CONFIG_CONTENT enthält kein gültiges JSON'
+unset OPENCODE_CONFIG_CONTENT
+
+python3 - "$ROOT/claude/skills/code-quality/bin/guard-security-audit" <<'PY'
+import importlib.machinery
+import json
+import os
+import sys
+audit = importlib.machinery.SourceFileLoader("audit_config", sys.argv[1]).load_module()
+NAMES = ("OPENCODE_CONFIG_CONTENT", "GUARD_SECURITY_OPENCODE_MODEL",
+         "GUARD_SECURITY_OPENCODE_CONTEXT", "GUARD_SECURITY_OPENCODE_OUTPUT")
+
+def environment(content=None, model=None, context=None, output=None, agent="opencode"):
+    for name, value in zip(NAMES, (content, model, context, output)):
+        os.environ.pop(name, None)
+        if value is not None:
+            os.environ[name] = value if isinstance(value, str) else json.dumps(value)
+    return audit.agent_environment(agent).get(NAMES[0])
+
+def config(limit=None, **extra):
+    entry = {"name": "Prüfmodell"}
+    if limit is not None:
+        entry["limit"] = limit
+    return {"permission": {"bash": "deny"}, "provider": {
+        "lokal": {"options": {"apiKey": "geheim"}, "models": {"m:1/x": entry, "zweites": {"name": "B"}}}}, **extra}
+
+# Nur die Grenze des verwendeten Modells kommt hinzu, alles andere bleibt gleich.
+expected = config({"context": 200000, "output": 32000}, model="lokal/m:1/x")
+assert json.loads(environment(config(model="lokal/m:1/x"))) == expected
+assert json.loads(environment(config({}, model="lokal/m:1/x"))) == expected
+# Das ausdrücklich gewählte Modell geht der Konfiguration vor.
+result = json.loads(environment(config(model="lokal/m:1/x"), model="lokal/zweites"))
+assert result["provider"]["lokal"]["models"] == {
+    "m:1/x": {"name": "Prüfmodell"}, "zweites": {"name": "B", "limit": {"context": 200000, "output": 32000}}}
+# Ein einziges eingetragenes Modell gilt auch ohne "model" als verwendet.
+single = {"provider": {"lokal": {"models": {"m": {}}}}}
+assert json.loads(environment(single))["provider"]["lokal"]["models"]["m"]["limit"]["context"] == 200000
+# Übersteuerte Vorgaben; eine vorhandene Ausgabegrenze bleibt.
+assert json.loads(environment(single, context="90000", output="8000"))["provider"]["lokal"]["models"]["m"]["limit"] == {
+    "context": 90000, "output": 8000}
+result = json.loads(environment(config({"output": 4000}, model="lokal/m:1/x")))
+assert result["provider"]["lokal"]["models"]["m:1/x"]["limit"] == {"context": 200000, "output": 4000}
+# Unverändert: vorhandene Grenze, unbekanntes Modell, anderer Agent.
+for limit in ({"context": 16000, "output": 4000}, {"input": 50000}):
+    text = json.dumps(config(limit, model="lokal/m:1/x"), indent=3)
+    assert environment(text, context="90000") == text
+text = json.dumps(config())
+assert environment(text) == text and environment(text, model="andere/unbekannt") == text
+assert environment() is None and environment(model="andere/m") is None
+assert environment("kein json geheim", agent="claude") == "kein json geheim"
+# Ausdrücklich gesetzte Grenze gilt auch für ein nicht eingetragenes Modell.
+assert json.loads(environment(model="andere/m", context="64000")) == {
+    "provider": {"andere": {"models": {"m": {"limit": {"context": 64000, "output": 32000}}}}}}
+
+for arguments in (
+        dict(content='{"apiKey": "geheim"'), dict(content='["geheim"]'), dict(content={"provider": "geheim"}),
+        dict(content={"provider": {"lokal": "geheim"}}), dict(content={"provider": {"lokal": {"models": ["geheim"]}}}),
+        dict(content=config("geheim", model="lokal/m:1/x")), dict(content=config({"context": "geheim"}, model="lokal/m:1/x")),
+        dict(content=config({"context": 0}, model="lokal/m:1/x")), dict(content=config({"input": True}, model="lokal/m:1/x")),
+        dict(content=config({"output": 200000}, model="lokal/m:1/x")), dict(content=config(model="geheim")),
+        dict(context="0"), dict(context="-5"), dict(context="1e5"), dict(output="geheim"), dict(context="32000")):
+    try:
+        environment(**arguments)
+    except ValueError as error:
+        assert "geheim" not in str(error) and not isinstance(error, json.JSONDecodeError), error
+    else:
+        raise SystemExit(f"Ungültige Angabe angenommen: {arguments}")
+PY
 
 python3 - "$ROOT/claude/skills/code-quality/bin/guard-security-audit" "$WORK/project" <<'PY'
 import importlib.machinery
@@ -346,6 +467,12 @@ assert (result, len(seen)) == (0, 2)
 # Eine gescheiterte JSON-Korrektur beginnt wieder mit dem ursprünglichen Auftrag.
 result, seen = run([(0, "", "[kaputt"), (1, "", "[]"), (0, "", "[]")])
 assert result == 0 and seen[0] == seen[2] == "AUFTRAG" and seen[1] != "AUFTRAG"
+# Leert die JSON-Korrektur die Datei, beginnt die Stufe einmal von vorn; mehr als zwei
+# Versuche gibt es nicht.
+result, seen = run([(0, "", "[kaputt"), (0, "", ""), (0, "", "[]")])
+assert result == 0 and seen[2] == "AUFTRAG", (result, seen)
+result, seen = run([(1, "", "[]"), (0, "geheim", " \n")])
+assert len(seen) == 2 and "Stufenergebnis fehlt: dubletten" in result and "geheim" not in result, result
 # Eine geänderte Projektdatei wird nie durch eine Wiederholung verdeckt.
 source = (project / "app.py").read_text()
 result, seen = run([(1, "", "[]")], change=True)

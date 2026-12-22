@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+unset OPENCODE_CONFIG_CONTENT GUARD_SECURITY_OPENCODE_MODEL GUARD_SECURITY_OPENCODE_CONTEXT GUARD_SECURITY_OPENCODE_OUTPUT
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT

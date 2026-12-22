@@ -28,8 +28,13 @@ ALLOWED = ("docs/.guard/", "docs/security/.gitignore", "docs/security/findings.j
 CF_REFERENCES = Path(__file__).resolve().parents[1] / "references/cf-security"
 AI_PACKAGES = ("openai", "anthropic", "ollama", "llm", "gemini", "mistral")
 AGENT_TIMEOUT = "Zeitlimit überschritten"
+OUTPUT_MISSING = "Ausgabedatei fehlt oder ist leer"
 CALL_TIMEOUT = 1800
 LOCAL_CALL_TIMEOUT = 7200  # Das lokale Modell braucht je Stufe deutlich länger.
+# Vorgaben für ein opencode-Modell ohne eingetragene Grenze. Deutlich unter den 262144 Token
+# des lokalen Standardmodells, damit die Verdichtung vor dessen Grenze einsetzt.
+OPENCODE_CONTEXT = 200000
+OPENCODE_OUTPUT = 32000
 # Lässt dem lokalen Modell den Großteil des Kontextfensters für Projektdateien und
 # bleibt unter der Linux-Grenze von 128 KiB für ein einzelnes Argument.
 EMBEDDED_PROMPT_LIMIT = 96 * 1024
@@ -547,8 +552,84 @@ def agent_command(agent, project, message, stage=None):
     return ["codex", "exec", "--sandbox", "workspace-write", "--cd", str(project), message]
 
 
+def token_limit(name, default):
+    """Liest eine Tokengrenze aus der Umgebung; None steht für 'nicht gesetzt'."""
+    value = os.environ.get(name, "").strip()
+    if not value:
+        return default
+    if not re.fullmatch(r"[1-9][0-9]{0,8}", value):
+        raise ValueError(f"{name} muss eine positive ganze Zahl sein")
+    return int(value)
+
+
+def config_object(parent, key, place):
+    """Liefert ein Unterobjekt der opencode-Konfiguration; fehlt es, ein leeres."""
+    value = parent.get(key)
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError(f"OPENCODE_CONFIG_CONTENT: {place} muss ein Objekt sein")
+    return value
+
+
+def opencode_config():
+    """Ergänzt die fehlende Kontextgrenze des Modells in OPENCODE_CONFIG_CONTENT.
+
+    Ohne Grenze verdichtet opencode erst, wenn der Anbieter die Anfrage schon abgelehnt
+    hat. Liefert (Konfigurationstext oder None, Hinweis für die Konsole). Meldungen
+    nennen nie den Inhalt, weil darin Zugangsdaten stehen können.
+    """
+    raw = os.environ.get("OPENCODE_CONFIG_CONTENT")
+    chosen = token_limit("GUARD_SECURITY_OPENCODE_CONTEXT", None)
+    context = chosen or OPENCODE_CONTEXT
+    reply = token_limit("GUARD_SECURITY_OPENCODE_OUTPUT", OPENCODE_OUTPUT)
+    if reply >= context:
+        raise ValueError("GUARD_SECURITY_OPENCODE_OUTPUT muss kleiner als die Kontextgrenze sein")
+    try:
+        config = json.loads(raw) if raw and raw.strip() else {}
+    except ValueError:
+        raise ValueError("OPENCODE_CONFIG_CONTENT enthält kein gültiges JSON") from None
+    if not isinstance(config, dict):
+        raise ValueError("OPENCODE_CONFIG_CONTENT muss ein JSON-Objekt sein")
+    providers = config_object(config, "provider", "provider")
+    declared = {}
+    for provider in providers:
+        models = config_object(config_object(providers, provider, "Anbieter"), "models", "models")
+        for model in models:
+            declared[f"{provider}/{model}"] = config_object(models, model, "Modell")
+    used = os.environ.get("GUARD_SECURITY_OPENCODE_MODEL") or config.get("model")
+    if used is None and len(declared) == 1:
+        used = next(iter(declared))
+    if used is not None and (not isinstance(used, str) or not all(used.partition("/"))):
+        raise ValueError("Das opencode-Modell muss als anbieter/modell angegeben sein")
+    limit = config_object(declared.get(used, {}), "limit", "limit")
+    for key in ("context", "input", "output"):
+        value = limit.get(key)
+        if value is not None and (type(value) is not int or value < 1):
+            raise ValueError(f"OPENCODE_CONFIG_CONTENT: limit.{key} muss eine positive ganze Zahl sein")
+    if limit.get("context") is not None or limit.get("input") is not None:
+        return raw, "Kontextgrenze für opencode: aus der vorhandenen Konfiguration"
+    # Ein hier nicht eingetragenes Modell kann in einer Konfigurationsdatei eine kleinere
+    # Grenze haben. Sie wird nur auf ausdrücklichen Wunsch überschrieben.
+    if used is None or (used not in declared and chosen is None):
+        return raw, ("Hinweis: Keine Kontextgrenze für opencode ergänzt, das Modell steht nicht in "
+                     "OPENCODE_CONFIG_CONTENT")
+    provider, _, model = used.partition("/")
+    target = config
+    for key in ("provider", provider, "models", model, "limit"):
+        if target.get(key) is None:
+            target[key] = {}
+        target = target[key]
+    target["context"] = context
+    if target.get("output") is None:
+        target["output"] = reply
+    if target["output"] >= context:
+        raise ValueError("OPENCODE_CONFIG_CONTENT: limit.output muss kleiner als die Kontextgrenze sein")
+    return json.dumps(config), f"Kontextgrenze für opencode: {context} Token ergänzt, Ausgabe {target['output']}"
+
+
 def agent_environment(agent):
-    """Hält bei opencode die automatische Kontextverdichtung eingeschaltet.
+    """Hält bei opencode die automatische Kontextverdichtung rechtzeitig wirksam.
 
     Ohne sie läuft eine Stufe, die viele Dateien liest, über das Kontextfenster
     des lokalen Modells hinaus und endet mit einem Agentenfehler.
@@ -556,6 +637,9 @@ def agent_environment(agent):
     environment = dict(os.environ)
     if agent == "opencode":
         environment.pop("OPENCODE_DISABLE_AUTOCOMPACT", None)
+        content, _ = opencode_config()
+        if content is not None:
+            environment["OPENCODE_CONFIG_CONTENT"] = content
     return environment
 
 
@@ -594,8 +678,9 @@ def reset_calls(workspace):
     (workspace / CALL_LOG).write_text("# Agentenaufrufe\n\n", encoding="utf-8")
 
 
-def record_call(workspace, stage, label, code, log=None):
-    line = f"- {stage}, {label}: Exit {code}" + (f" (`{log}`)" if log else "")
+def record_call(workspace, stage, label, code, log=None, missing=False):
+    line = (f"- {stage}, {label}: Exit {code}" + (f", {OUTPUT_MISSING}" if missing else "") +
+            (f" (`{log}`)" if log else ""))
     AGENT_CALLS.append(line)
     # Sofort schreiben: Das Protokoll soll auch einen abgebrochenen Lauf belegen.
     with (workspace / CALL_LOG).open("a", encoding="utf-8") as target:
@@ -617,9 +702,14 @@ def write_failure(project, stage, attempt, details):
     return path.relative_to(project).as_posix()
 
 
+def output_missing(output):
+    return not output.is_file() or not output.read_bytes().strip()
+
+
 def run_attempts(agent, stage, project, output, message, baseline, extra=(), correction=None):
     """Ruft den Agenten auf und wiederholt die Stufe nach einem Agentenfehler genau einmal.
 
+    Eine fehlende oder leere Ausgabedatei gilt trotz Exit 0 als Agentenfehler.
     Zeitlimit und geänderte Projektdateien führen zu keiner Wiederholung. "correction"
     liefert nach einem erfolgreichen Aufruf bei Bedarf einen Folgeauftrag. Ergebnis ist
     (Exit, Agentenausgabe, Fehlerdatei) des letzten Aufrufs.
@@ -628,22 +718,25 @@ def run_attempts(agent, stage, project, output, message, baseline, extra=(), cor
 
     def call(label, text):
         code, details = call_agent(agent, stage, project, output, text)
-        log = write_failure(project, stage, attempt, details) if code else None
-        record_call(workspace, stage, label, code, log)
-        return code, details, log
+        missing = not code and output_missing(output)
+        log = write_failure(project, stage, attempt, details) if code or missing else None
+        record_call(workspace, stage, label, code, log, missing)
+        return code, details, log, missing
 
     for attempt in (1, 2):
         label = f"Versuch {attempt}"
-        code, details, log = call(label, message)
-        if not code and correction and snapshot(project) == baseline:
+        code, details, log, missing = call(label, message)
+        if not code and not missing and correction and snapshot(project) == baseline:
             follow_up = correction()
             if follow_up:
                 label += ", JSON-Korrektur"
-                code, details, log = call(label, follow_up)
-        if code or attempt == 2:
+                code, details, log, missing = call(label, follow_up)
+        failed = code or missing
+        if failed or attempt == 2:
             print(f"Stufe {stage}: {label} mit Exit {code} beendet" +
-                  (f"; Agentenausgabe: {log or 'nicht gespeichert'}" if code else ""), flush=True)
-        if not code or attempt == 2 or timed_out(code, details) or snapshot(project) != baseline:
+                  (f", {OUTPUT_MISSING}" if missing else "") +
+                  (f"; Agentenausgabe: {log or 'nicht gespeichert'}" if failed else ""), flush=True)
+        if not failed or attempt == 2 or timed_out(code, details) or snapshot(project) != baseline:
             return code, details, log
         print(f"Stufe {stage}: wird einmal von vorn wiederholt", flush=True)
         for path in (output, contradiction_file(output), *extra):
@@ -651,9 +744,12 @@ def run_attempts(agent, stage, project, output, message, baseline, extra=(), cor
 
 
 def check_agent_result(agent, stage, code, details, log=None):
-    if not code:
-        return
     place = f"; Agentenausgabe: {log or 'nicht gespeichert'}"
+    if not code:
+        if log:  # Eine Fehlerdatei trotz Exit 0 gibt es nur bei fehlender Ausgabedatei.
+            name = "cf-Ergebnis fehlt" if stage == "cf" else f"Stufenergebnis fehlt: {stage}"
+            raise ValueError(f"{name} (Agenten-Exit 0, {OUTPUT_MISSING}){place}")
+        return
     if timed_out(code, details):
         raise ValueError(f"Agentenaufruf für {stage} fehlgeschlagen (Exit {code}): {AGENT_TIMEOUT}{place}")
     if agent == "codex" and re.search(
@@ -944,6 +1040,8 @@ def main():
         if not isinstance(previous, list):
             raise ValueError("Ungültiger vorheriger Coverage-Ledger")
         embed = args.agent == "opencode"
+        if embed:
+            print(opencode_config()[1], flush=True)
         # Fehlende Referenzen, zu große Aufträge und eine unlesbare Git-Historie vor dem
         # ersten Agentenaufruf melden.
         for stage, filename in STAGES:
