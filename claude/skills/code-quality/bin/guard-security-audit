@@ -43,7 +43,7 @@ UNREADABLE = re.compile(
     r"\b(?:lesen|gelesen|öffnen|geöffnet|einsehen|eingesehen|zugreifen|zugegriffen)\b"
     r"|\bkonnten?\b[^\n]{0,200}\bnicht\b[^\n]{0,60}\b(?:über)?(?:prüfen|geprüft|prüft)\b"
     r"|\bkein(?:en)?\s+lesezugriff\b"
-    r"|\bkein(?:en)?\s+zugriff\s+auf\b[^\n]{0,40}\b(?:s[ck]ript|referenz(?:en)?|datei(?:en)?)\b"
+    r"|\bkein(?:en)?\s+zugriff\s+auf\b[^\n.,;:]{0,40}\b(?:s[ck]ript|referenz(?:en)?|datei(?:en)?)\b"
     r"|\b(?:zugriff|zugang|berechtigung|lesen)\b[^\n]{0,120}\b(?:verweigert|abgelehnt|blockiert|gesperrt)\b"
     r"|\bpermission denied\b|\b(?:not|un)\s*(?:readable|accessible)\b"
     r"|\b(?:could not|couldn't|cannot|can't|unable to)\s+(?:be\s+)?(?:read|open|access)", re.IGNORECASE)
