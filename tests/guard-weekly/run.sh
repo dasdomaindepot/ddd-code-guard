@@ -410,7 +410,7 @@ expect "Task trägt Fingerabdruck" 'grep -qF "\"title\": \"[Guard] clone: Sicher
 expect "Sicherheitsfund ohne Rohtext" '! grep -qF "probe-finding-785" "$WORK/vikunja.log"'
 expect "verworfener Fund kein Task" '! grep -q "$FP_DIS" "$WORK/vikunja.log"'
 expect "Agent übergeben, nie --deep" 'grep -q -- "--agent opencode" "$WORK/guard-stub.log" && ! grep -q -- "--deep" "$WORK/guard-stub.log"'
-expect "Sicherheitsreport als offen committed" 'git -C "$R" show develop:docs/security/audit-report.md | grep -q "guard_status: open"'
+expect "Sicherheitsreport als offen committed" 'report="$(git -C "$R" show develop:docs/security/audit-report.md)" && [[ "$report" == *"guard_status: open"* ]]'
 expect "Worktree sauber" 'clean "$R"'
 STUB_FINDINGS_FILE="$WORK/sec.jsonl" STUB_LOG="$WORK/guard-stub.log" \
     run_weekly "$R" --agent opencode --security-audit --vikunja-project 81
@@ -441,7 +441,7 @@ R="$(new_repo)"
 run_weekly "$R" --agent codex
 expect "Exit 0" '[ "$RC" -eq 0 ]'
 expect "Uebergebe an codex" 'grep -q "Uebergebe an codex" <<<"$OUT"'
-expect "Report via codex" 'git -C "$R" show develop:docs/quality-report.md | grep -q "Report via codex"'
+expect "Report via codex" 'report="$(git -C "$R" show develop:docs/quality-report.md)" && [[ "$report" == *"Report via codex"* ]]'
 expect "Committed auf develop" 'grep -q "Committed auf develop" <<<"$OUT"'
 
 echo "n) Sicherheits-Turnus ohne Agent -> Exit 2"

@@ -36,11 +36,13 @@ deklariert="$(
         check="$(grep -oE '^CHECK_ID = "[^"]+"' "$f" 2>/dev/null | sed -E 's/.*"(.*)"/\1/')"
         [ -n "$check" ] || continue
         grep -oE '^\s+RULE = "[^"]+"' "$f" | sed -E 's/.*"(.*)"/\1/' | sed "s#^#$check/#"
-    done | sort -u
+    done | LC_ALL=C sort -u
 )"
-ausgeloest="$(sort -u "$LOG")"
+ausgeloest="$(LC_ALL=C sort -u "$LOG")"
 
-fehlend="$(comm -23 <(printf '%s\n' "$deklariert") <(printf '%s\n' "$ausgeloest"))"
+# sort und comm müssen dieselbe Reihenfolge verwenden, unabhängig von der
+# Spracheinstellung; sonst meldet comm unsortierte Eingaben und vergleicht falsch.
+fehlend="$(LC_ALL=C comm -23<(printf '%s\n' "$deklariert") <(printf '%s\n' "$ausgeloest"))"
 gesamt=$(printf '%s\n' "$deklariert" | grep -c .)
 n_fehlend=$(printf '%s\n' "$fehlend" | grep -c .)
 

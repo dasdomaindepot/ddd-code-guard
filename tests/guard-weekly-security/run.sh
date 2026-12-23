@@ -58,7 +58,8 @@ set -e
 grep -q 'claude oder --agent codex' "$WORK/invalid.out"
 
 "$ROOT/claude/skills/code-quality/bin/guard-weekly" --project "$PWD" --security-audit --agent opencode --no-push > "$WORK/out" 2>&1
-git show develop:docs/security/audit-report.md | grep -q '^guard_status: open$'
+report="$(git show develop:docs/security/audit-report.md)"
+grep -q '^guard_status: open$' <<< "$report"
 ! git cat-file -e develop:docs/quality-report.md 2>/dev/null
 if [ -n "$(git status --porcelain)" ]; then
     git status --porcelain -uall >&2
@@ -74,8 +75,10 @@ set -e
 grep -q 'Kalendermonat' "$WORK/out"
 
 "$ROOT/claude/skills/code-quality/bin/guard-weekly" --project "$PWD" --agent none --no-push > "$WORK/out" 2>&1
-git show develop:docs/quality-report.md | grep -q '^guard_status: open$'
-git show develop:docs/security/audit-report.md | grep -q '^guard_status: open$'
+report="$(git show develop:docs/quality-report.md)"
+grep -q '^guard_status: open$' <<< "$report"
+report="$(git show develop:docs/security/audit-report.md)"
+grep -q '^guard_status: open$' <<< "$report"
 
 cat > "$WORK/bin/curl" <<'STUB'
 #!/usr/bin/env bash

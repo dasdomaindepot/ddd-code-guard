@@ -23,7 +23,7 @@ ok() { echo "OK:   $1"; pass=$((pass + 1)); }
 bad() { echo "FEHLER: $1"; fail=$((fail + 1)); }
 
 contains() { # "text" "nadel" "Label"
-    if printf '%s' "$1" | grep -qF -- "$2"; then
+    if [[ "$1" == *"$2"* ]]; then
         ok "$3"
     else
         bad "$3 — erwartet nicht gefunden: [$2]"
@@ -31,7 +31,7 @@ contains() { # "text" "nadel" "Label"
 }
 
 not_contains() { # "text" "nadel" "Label"
-    if printf '%s' "$1" | grep -qF -- "$2"; then
+    if [[ "$1" == *"$2"* ]]; then
         bad "$3 — unerwartet gefunden: [$2]"
     else
         ok "$3"

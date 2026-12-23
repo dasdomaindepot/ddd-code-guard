@@ -25,21 +25,21 @@ expect() {
     if [ "$RC" -ne "$exp_rc" ]; then echo "FEHLER: erwarteter Exit $exp_rc, aber $RC" >&2; printf '%s\n' "$OUT" >&2; fail=1; fi
     local kw
     for kw in "$@"; do
-        printf '%s' "$OUT" | grep -qF -- "$kw" || { echo "FEHLER: Stichwort „$kw“ nicht in der Ausgabe" >&2; fail=1; }
+        [[ "$OUT" == *"$kw"* ]] || { echo "FEHLER: Stichwort „$kw“ nicht in der Ausgabe" >&2; fail=1; }
     done
 }
 
 expect_not() {
     local kw
     for kw in "$@"; do
-        if printf '%s' "$OUT" | grep -qF -- "$kw"; then echo "FEHLER: Stichwort „$kw“ unerwartet in der Ausgabe" >&2; fail=1; fi
+        if [[ "$OUT" == *"$kw"* ]]; then echo "FEHLER: Stichwort „$kw“ unerwartet in der Ausgabe" >&2; fail=1; fi
     done
 }
 
 # Ohne Browser nicht messbar: Test überspringen, nicht rot werden.
 start_http_fixture "$HERE/fixtures/gut"
 run_script "http://127.0.0.1:$port"
-if [ "$RC" -eq 77 ] && printf '%s' "$OUT" | grep -qE "node nicht gefunden|Chrome"; then
+if [[ "$RC" -eq 77 && ( "$OUT" == *"node nicht gefunden"* || "$OUT" == *Chrome* ) ]]; then
     echo "ÜBERSPRUNGEN: $OUT"
     exit 0
 fi

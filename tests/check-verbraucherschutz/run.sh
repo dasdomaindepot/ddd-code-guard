@@ -47,7 +47,7 @@ PROFILE
 "$ROOT/claude/skills/code-quality/bin/code-guard" --project "$TMP" --only verbraucherschutz --no-color --quiet >/dev/null
 jq -e '.checks[] | select(.id == "verbraucherschutz") | .status == "WARN"' "$TMP/docs/.guard/results.json" >/dev/null
 list_output="$("$ROOT/claude/skills/code-quality/bin/code-guard" --project "$TMP" --list --no-color)"
-if grep 'verbraucherschutz' <<< "$list_output" | grep -q 'abgeschaltet'; then
+if grep -q 'verbraucherschutz.*abgeschaltet\|abgeschaltet.*verbraucherschutz' <<< "$list_output"; then
     echo 'Inventar meldet den laufenden Check als abgeschaltet' >&2
     exit 1
 fi

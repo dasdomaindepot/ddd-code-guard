@@ -54,7 +54,7 @@ expect() {
         ok=0
     fi
     for kw in "$@"; do
-        if ! printf '%s' "$OUT" | grep -qF -- "$kw"; then
+        if [[ "$OUT" != *"$kw"* ]]; then
             echo "FEHLER: Stichwort „$kw” nicht in der Ausgabe" >&2
             ok=0
         fi
@@ -74,7 +74,7 @@ expect_not() {
         ok=0
     fi
     for kw in "$@"; do
-        if printf '%s' "$OUT" | grep -qF -- "$kw"; then
+        if [[ "$OUT" == *"$kw"* ]]; then
             echo "FEHLER: Stichwort „$kw” nicht erwartet" >&2
             ok=0
         fi
