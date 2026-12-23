@@ -233,7 +233,8 @@ assert conditional["status"] == "bedingt" and "severity" not in conditional
 closed = audit.merge_findings({"sha256:c": conditional}, [{"fingerabdruck": "sha256:c", "status": "erledigt", "begründung": "behoben"}])[0]
 assert closed["status"] == "erledigt"
 PY
-if git -c core.excludesFile=/dev/null status --porcelain --untracked-files=all | grep -q 'docs/.guard'; then
+GIT_STATUS="$(git -c core.excludesFile=/dev/null status --porcelain --untracked-files=all)"
+if [[ "$GIT_STATUS" == *docs/.guard* ]]; then
     echo 'Stufenordner ist nicht vor Git verborgen' >&2
     exit 1
 fi

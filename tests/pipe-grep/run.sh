@@ -55,14 +55,12 @@ printf '%s' "$OUT" | grep '^messenger:'
 LINES
 
 # --- Alle Shell-Tests durchsuchen ---------------------------------------------
-# Die Suiten security-audit* werden getrennt umgestellt: nur als Hinweis nennen.
 hits="$(cd "$TESTS" && grep -rnE --include='*.sh' --exclude-dir=pipe-grep "$PATTERN" . || true)"
 while IFS= read -r hit; do
-    case "$hit" in
-        '') ;;
-        ./security-audit*) echo "Hinweis: $hit" ;;
-        *) echo "FEHLER: Pipe in grep -q: $hit" >&2; fail=1 ;;
-    esac
+    if [ -n "$hit" ]; then
+        echo "FEHLER: Pipe in grep -q: $hit" >&2
+        fail=1
+    fi
 done <<< "$hits"
 
 if [ "$fail" -eq 0 ]; then
