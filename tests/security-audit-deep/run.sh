@@ -60,6 +60,14 @@ elif stage == 'gegenpruefung-paket-1':
         'fehlerklasse': 'xss', 'symbol': 'haupt', 'beschreibung': 'Verdacht', 'begründung': 'Widerlegt'}]))
 else:
     path.write_text('Ergebnis vorhanden\n')
+# Antwort auf die Widerspruchsfrage, je Suchlauf eine andere; suche-4 antwortet nicht.
+conflicts = path.with_name(f'{path.stem}-widersprueche.md')
+if str(conflicts.relative_to(root)) in message:
+    answer = {'suche-2': 'Vertraulicher Agententext: Auftrag und Script widersprechen sich',
+              'suche-3': 'Nicht beantwortet: Vertraulicher Agententext',
+              'suche-4': None}.get(stage, 'Keine Widersprüche')
+    if answer:
+        conflicts.write_text(answer + '\n')
 if os.environ.get('STUB_MUTATE') == stage:
     (root / 'app.py').write_text('verändert\n')
 STUB
@@ -74,9 +82,31 @@ run_audit() {
     set -e
 }
 
+# Der Bericht nennt genau die angegebenen Suchläufe, je mit Statuswort und eigener Antwortdatei.
+expect_search_answers() {
+    local entry label state count
+    for entry in "$@"; do
+        label="${entry%%=*}"
+        state="${entry#*=}"
+        if ! grep -Eq -- "^- $label: $state \(\`docs/\.guard/security-audit/[0-9a-f-]{36}-widersprueche\.md\`\)\$" docs/quality-report.md; then
+            echo "Bericht nennt für $label nicht die Antwort '$state':" >&2
+            grep -- '^- suche.*widersprueche' docs/quality-report.md >&2
+            exit 1
+        fi
+    done
+    count="$(grep -c -- '^- suche.*widersprueche' docs/quality-report.md)"
+    [ "$count" -eq "$#" ] || { echo "$count statt $# Suchantworten im Bericht" >&2; exit 1; }
+    if grep -q 'Vertraulicher Agententext' docs/quality-report.md "$WORK/output"; then
+        echo 'Bericht oder Konsole enthält Agententext' >&2
+        exit 1
+    fi
+}
+
 STUB_COUNT=8 STUB_DUPLICATE='' STUB_OMIT='' STUB_EXTRA='' STUB_QUOTA='' STUB_MUTATE=''
 run_audit
 [ "$RC" -eq 0 ] || { cat "$WORK/output"; exit 1; }
+FOUR_ANSWERS=('suche-1=keine' 'suche-2=gemeldet' 'suche-3=nicht beantwortet' 'suche-4=keine Antwort')
+expect_search_answers "${FOUR_ANSWERS[@]}"
 grep -q '1,4 Mio. Tokens' "$WORK/output"
 [ "$(wc -l < docs/.guard/security-audit/calls)" -eq 10 ]
 jq -e 'length == 8 and all(.[]; .status == "abgedeckt")' docs/security/coverage-ledger.json >/dev/null
@@ -92,6 +122,7 @@ jq -e 'any(.[]; .status == "offen")' docs/security/coverage-ledger.json >/dev/nu
 STUB_OMIT='' STUB_EXTRA=yes run_audit
 [ "$RC" -eq 0 ]
 [ "$(grep -c '^claude:suche-5$' docs/.guard/security-audit/calls)" -eq 1 ]
+expect_search_answers "${FOUR_ANSWERS[@]}" 'suche-5=keine'
 STUB_OMIT=yes STUB_EXTRA=yes run_audit
 [ "$RC" -eq 0 ]
 jq -e 'any(.[]; .id == "neu" and .status == "zurückgestellt")' docs/security/coverage-ledger.json >/dev/null
@@ -99,6 +130,7 @@ export STUB_PROFILE=standard
 STUB_OMIT='' STUB_EXTRA=yes run_audit --profile standard
 unset STUB_PROFILE
 [ "$RC" -eq 0 ]
+expect_search_answers "${FOUR_ANSWERS[@]}"
 jq -e 'any(.[]; .id == "neu" and .status == "zurückgestellt")' docs/security/coverage-ledger.json >/dev/null
 [ "$(grep -c '^claude:suche-5$' docs/.guard/security-audit/calls)" -eq 2 ]
 

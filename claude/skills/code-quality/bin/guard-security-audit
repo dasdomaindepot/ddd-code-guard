@@ -131,9 +131,15 @@ def write_json(path, data):
     write_private(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
 
 
-def contradiction_lines(workspace, packets):
-    lines = []
-    outputs = [(stage, workspace / filename) for stage, filename in STAGES[:-1]]
+def contradiction_lines(workspace, packets, searches=()):
+    """Nennt je Agentenaufruf nur das Statuswort seiner Antwort auf die Widerspruchsfrage.
+
+    "searches" sind (Name, Ausgabedatei) der parallelen Suchläufe. Sie antworten neben ihrer
+    eigenen Ausgabedatei, nicht neben der zusammengeführten Datei der Stufe.
+    """
+    lines, outputs = [], []
+    for stage, filename in STAGES[:-1]:
+        outputs += searches if stage == "suche" and searches else [(stage, workspace / filename)]
     outputs += [(packet_stage(number), packet_file(workspace, number)) for number in range(1, packets + 1)]
     if not packets:  # Ohne Kandidaten laufen Dubletten und Gegenprüfung ohne Agenten.
         outputs.pop()
@@ -469,6 +475,7 @@ def collect_batch(result, agent, project, ledger, candidates):
 
 
 def ledger_search(agent, project, workspace, baseline, selected, units, wave=1):
+    """Liefert (Exit, Kandidaten, [(Name, Ausgabedatei)] der Suchläufe)."""
     ledger = {unit["id"]: unit for unit in units}
     ordered = sorted(units, key=lambda unit: (unit["prioritaet"], unit["id"]))
     groups = [ordered[i::4] for i in range(4)] if wave == 1 else [ordered]
@@ -477,12 +484,12 @@ def ledger_search(agent, project, workspace, baseline, selected, units, wave=1):
         results = list(executor.map(lambda job: search_batch(agent, project, workspace, baseline, selected, *job), jobs))
     if snapshot(project) != baseline:
         print("UNSAFE SIDE EFFECT nach Stufe suche", file=sys.stderr)
-        return 3, []
+        return 3, [], []
     candidates = []
     for result in results:
         collect_batch(result, agent, project, ledger, candidates)
         print("Stufe suche: vorhanden")
-    return 0, candidates
+    return 0, candidates, [(label, result[0]) for (_, label), result in zip(jobs, results)]
 
 
 def read_reference(path):
@@ -1398,13 +1405,13 @@ def main():
             output = packet_file(workspace, 1) if stage == "gegenpruefung" else workspace / filename
             prompt(stage, output, workspace, selected, args.profile != "quick", embed)
         reset_calls(workspace)
-        packets = []
+        packets, searches = [], []
         for stage, filename in STAGES:
             output = workspace / filename
             output.unlink(missing_ok=True)
             contradiction_file(output).unlink(missing_ok=True)
             if args.profile != "quick" and stage == "suche":
-                result, candidates = ledger_search(args.agent, project, workspace, baseline, selected, ledger)
+                result, candidates, searches = ledger_search(args.agent, project, workspace, baseline, selected, ledger)
                 if result:
                     return result
                 write_json(workspace / filename, candidates)
@@ -1427,9 +1434,10 @@ def main():
                 prepare_units(extra, project, previous)
                 ledger.extend(extra)
                 if args.profile == "deep" and extra:
-                    result, more = ledger_search(args.agent, project, workspace, baseline, selected, extra, wave=2)
+                    result, more, late = ledger_search(args.agent, project, workspace, baseline, selected, extra, wave=2)
                     if result:
                         return result
+                    searches += late
                     for unit in extra:
                         if unit["status"] == "offen":
                             unit["status"] = "zurückgestellt"
@@ -1492,7 +1500,7 @@ def main():
                 prepare_units(ledger, project, previous)
                 planned.write_text(json.dumps(ledger, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
             print(f"Stufe {stage}: vorhanden", flush=True)
-        write_results(project, findings, report_path, ledger, contradiction_lines(workspace, len(packets)),
+        write_results(project, findings, report_path, ledger, contradiction_lines(workspace, len(packets), searches),
                       duplicates, verification, incomplete)
         if ledger is not None:
             ledger_file.write_text(json.dumps(ledger, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

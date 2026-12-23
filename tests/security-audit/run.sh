@@ -172,7 +172,10 @@ for stage in ("historie", "bedrohungsmodell", "plan", "suche", "dubletten", "geg
     assert ("`fingerabdruck` ist eine stabile Kennung" in message) is review, stage
     assert "## Schritt 0" not in message and "## `history.jsonl`" not in message, stage
 PY
-! grep -q 'Vertrauliches Detail' docs/quality-report.md
+if grep -q 'Vertrauliches Detail' docs/quality-report.md; then
+    echo 'Bericht enthält die Beschreibung eines Funds' >&2
+    exit 1
+fi
 grep -q '^## Widersprüche zwischen Script und Anweisungen$' docs/quality-report.md
 grep -Fq -- '- historie: keine (`docs/.guard/security-audit/01-historie-widersprueche.md`)' docs/quality-report.md
 grep -Fq -- '- plan: gemeldet (`docs/.guard/security-audit/03-plan-widersprueche.md`)' docs/quality-report.md
@@ -209,7 +212,10 @@ for expected, texts in cases.items():
     for text in texts:
         assert audit.contradiction_state(text) == expected, (text, audit.contradiction_state(text))
 PY
-! grep -q 'Script erwartet JSON' docs/quality-report.md
+if grep -q 'Script erwartet JSON' docs/quality-report.md; then
+    echo 'Bericht enthält den Text einer Widerspruchsantwort' >&2
+    exit 1
+fi
 grep -Fq 'Ändere keine Projektdatei außer den angegebenen Ausgabedateien.' docs/.guard/security-audit/prompt-suche
 [ "$(cat app.py)" = 'print("unverändert")' ]
 python3 - "$ROOT/claude/skills/code-quality/bin/guard-security-audit" <<'PY'
