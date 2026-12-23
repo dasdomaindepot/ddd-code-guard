@@ -42,7 +42,11 @@ ausgeloest="$(LC_ALL=C sort -u "$LOG")"
 
 # sort und comm müssen dieselbe Reihenfolge verwenden, unabhängig von der
 # Spracheinstellung; sonst meldet comm unsortierte Eingaben und vergleicht falsch.
-fehlend="$(LC_ALL=C comm -23<(printf '%s\n' "$deklariert") <(printf '%s\n' "$ausgeloest"))"
+# Scheitert comm, wäre die leere Ausgabe kein Beleg für vollständige Abdeckung.
+if ! fehlend="$(LC_ALL=C comm -23 <(printf '%s\n' "$deklariert") <(printf '%s\n' "$ausgeloest"))"; then
+    echo "FEHLER: Regellisten nicht vergleichbar — Abdeckung nicht gemessen" >&2
+    exit 1
+fi
 gesamt=$(printf '%s\n' "$deklariert" | grep -c .)
 n_fehlend=$(printf '%s\n' "$fehlend" | grep -c .)
 
