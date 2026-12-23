@@ -107,7 +107,11 @@ git clone -q "$WORK/origin.git" "$WORK/conditional" 2>/dev/null
 STUB_CONDITIONAL=yes VIKUNJA_LOG="$WORK/vikunja.log" VIKUNJA_BASE_URL="http://example.invalid" VIKUNJA_API_TOKEN=testtoken \
     "$ROOT/claude/skills/code-quality/bin/guard-weekly" --project "$WORK/conditional" --security-audit --agent opencode --vikunja-project 81 --no-push > "$WORK/conditional.out" 2>&1
 grep -q 'Prüfen: Sicherheitsfund' "$WORK/vikunja.log"
-! grep -q 'Schwere:' "$WORK/vikunja.log"
+# Als `if`, denn ein verneinter Befehl bricht unter `set -e` nie ab.
+if grep -q 'Schwere:' "$WORK/vikunja.log"; then
+    echo 'FEHLER: Ein bedingter Fund darf keine Schwere tragen.' >&2
+    exit 1
+fi
 VIKUNJA_TASK_TITLE="[Guard] conditional: Prüfen: Sicherheitsfund (sha256:0000000000000000000000000000000000000000000000000000000000000001)" \
 STUB_OPEN=yes VIKUNJA_LOG="$WORK/vikunja.log" VIKUNJA_BASE_URL="http://example.invalid" VIKUNJA_API_TOKEN=testtoken \
     "$ROOT/claude/skills/code-quality/bin/guard-weekly" --project "$WORK/conditional" --security-audit --agent opencode --vikunja-project 81 --no-push --force > "$WORK/transition.out" 2>&1
@@ -119,4 +123,112 @@ printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/claude"
 chmod +x "$WORK/bin/claude"
 "$ROOT/claude/skills/code-quality/bin/guard-weekly" --project "$WORK/deep" --security-audit --security-profile deep --agent claude --no-push > "$WORK/deep.out" 2>&1
 grep -q -- '--profile deep' "$GUARD_CALLS"
-echo 'OK: monatlicher Sicherheitszustand und Wochenreport getrennt'
+
+# ------------------------------------------------------------- Gesamtlimits ---
+# Ein vorgeschaltetes `timeout` hält das Limit jedes Laufs fest und startet dann
+# das echte Programm.
+WEEKLY="$ROOT/claude/skills/code-quality/bin/guard-weekly"
+unset GUARD_WEEKLY_SECURITY_LOCAL_TIMEOUT
+export TIMEOUT_LOG="$WORK/timeouts" REAL_TIMEOUT
+REAL_TIMEOUT="$(command -v timeout)"
+cat > "$WORK/bin/timeout" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$1" >> "$TIMEOUT_LOG"
+exec "$REAL_TIMEOUT" "$@"
+STUB
+chmod +x "$WORK/bin/timeout"
+git clone -q "$WORK/origin.git" "$WORK/limits" 2>/dev/null
+
+expect_limits() {
+    local expected="$1" actual
+    shift
+    : > "$TIMEOUT_LOG"
+    "$WEEKLY" --project "$WORK/limits" --no-push --force "$@" > "$WORK/limits.out" 2>&1 \
+        || { cat "$WORK/limits.out" >&2; echo "FEHLER: Lauf mit $* gescheitert" >&2; exit 1; }
+    actual="$(tr '\n' ' ' < "$TIMEOUT_LOG")"
+    if [ "$actual" != "$expected " ]; then
+        echo "FEHLER: Limit mit $*: erwartet $expected, erhalten $actual" >&2
+        exit 1
+    fi
+}
+
+expect_limits 43200 --security-audit
+GUARD_WEEKLY_SECURITY_LOCAL_TIMEOUT='' expect_limits 43200 --security-audit
+GUARD_WEEKLY_SECURITY_LOCAL_TIMEOUT=0 expect_limits 0 --security-audit
+export GUARD_WEEKLY_SECURITY_LOCAL_TIMEOUT=50000
+expect_limits 50000 --security-audit
+expect_limits 77 --security-audit --guard-timeout 77
+# Alle übrigen Limits bleiben, auch wenn die Variable gesetzt ist.
+expect_limits 1800 --security-audit --agent claude
+expect_limits 5400 --security-audit --agent claude --security-profile standard
+expect_limits 10800 --security-audit --agent claude --security-profile deep
+expect_limits 14400 --security-audit --agent claude --security-engine cf
+expect_limits 1800 --agent none
+expect_limits 0 --agent none --full
+expect_limits '1800 1800' --agent opencode
+
+rc=0
+GUARD_WEEKLY_SECURITY_LOCAL_TIMEOUT=6h "$WEEKLY" --project "$WORK/limits" --security-audit --force --no-push > "$WORK/limits.out" 2>&1 || rc=$?
+[ "$rc" -eq 2 ]
+grep -q 'GUARD_WEEKLY_SECURITY_LOCAL_TIMEOUT erwartet ganze Sekunden: 6h' "$WORK/limits.out"
+unset GUARD_WEEKLY_SECURITY_LOCAL_TIMEOUT
+
+# ------------------------------------------------------------ Limit läuft ab ---
+# Das echte Audit-Script ruft einen Schein-Agenten auf. Er schließt die Stufen
+# vor AGENT_HANG ab und hängt dann, ignoriert TERM und hinterlässt ein Kind in
+# derselben Gruppe sowie eines in einer eigenen Sitzung.
+cat > "$WORK/agent" <<'STUB'
+#!/usr/bin/env bash
+stage="$2" output="$4"
+if [ "$stage" = "$AGENT_HANG" ]; then
+    trap '' TERM
+    echo "$$" >> "$AGENT_PIDS"
+    sleep 300 &
+    echo "$!" >> "$AGENT_PIDS"
+    setsid bash -c 'trap "" TERM; echo "$$" >> "$AGENT_PIDS"; sleep 300; :' &
+    while :; do sleep 1; done
+fi
+echo '# Ergebnis' > "$output"
+STUB
+chmod +x "$WORK/agent"
+trap 'cat "$WORK"/pids-* 2>/dev/null | xargs -r kill -KILL 2>/dev/null || true; rm -rf "$WORK"' EXIT
+
+expect_expired() {
+    local hang="$1" stage="$2" project="$WORK/expired-$1" out="$WORK/expired-$1.out" rc=0 pid
+    export AGENT_PIDS="$WORK/pids-$hang"
+    git clone -q "$WORK/origin.git" "$project" 2>/dev/null
+    : > "$AGENT_PIDS"
+    AGENT_HANG="$hang" GUARD_SECURITY_AGENT_STUB="$WORK/agent" \
+        GUARD_WEEKLY_CODE_GUARD="$ROOT/claude/skills/code-quality/bin/code-guard" \
+        GUARD_WEEKLY_SECURITY_LOCAL_TIMEOUT=8 \
+        "$WEEKLY" --project "$project" --security-audit --agent opencode --no-push > "$out" 2>&1 || rc=$?
+    if [ "$rc" -ne 13 ] || ! grep -qF "lief in den Timeout (8s); zuletzt abgeschlossene Stufe: $stage." "$out"; then
+        cat "$out" >&2
+        echo "FEHLER: Ablauf in Stufe $hang: Exit $rc, erwartet 13 mit Limit und Stufe $stage" >&2
+        exit 1
+    fi
+    if [ "$(wc -l < "$AGENT_PIDS")" -ne 3 ]; then
+        echo 'FEHLER: Der Schein-Agent hat nicht alle drei Prozesse gestartet.' >&2
+        exit 1
+    fi
+    while read -r pid; do
+        # Ein Zombie wartet nur noch auf das Abholen durch init und läuft nicht mehr.
+        if [ -r "/proc/$pid/stat" ] && ! grep -q '^State:[[:space:]]*Z' "/proc/$pid/status" 2>/dev/null; then
+            echo "FEHLER: Agentenprozess $pid läuft nach dem Limit weiter." >&2
+            exit 1
+        fi
+    done < "$AGENT_PIDS"
+    # Alle beendet: Die Nummern können neu vergeben werden, also nicht mehr anfassen.
+    rm "$AGENT_PIDS"
+}
+
+# Beide Fälle sind unabhängig und warten nur auf das Limit, also gleichzeitig.
+expect_expired plan bedrohungsmodell &
+first=$!
+expect_expired historie keine &
+second=$!
+failed=0
+wait "$first" || failed=1
+wait "$second" || failed=1
+[ "$failed" -eq 0 ]
+echo 'OK: monatlicher Sicherheitszustand und Wochenreport getrennt, Gesamtlimits und Abbruch geprüft'

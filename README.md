@@ -360,6 +360,16 @@ Der monatliche Sicherheits-Turnus akzeptiert `--security-profile` und
 0 3 1 * * /pfad/zum/repo/claude/skills/code-quality/bin/guard-security-all --security-profile deep --agent claude >> /var/log/guard-security-all.log 2>&1
 ```
 
+Für das ganze Audit gilt im Turnus ein Gesamtlimit. Mit dem lokalen Modell über
+`opencode` sind es 43200 Sekunden (12 Stunden), weil ein vollständiges Audit mit
+einer wiederholten Stufe knapp sechs Stunden dauert.
+`GUARD_WEEKLY_SECURITY_LOCAL_TIMEOUT` ändert diesen Wert in ganzen Sekunden; 0 hebt
+das Limit auf. Mit Claude und Codex bleiben es 1800 Sekunden für `quick`, 5400 für
+`standard`, 10800 für `deep` und 14400 für die cf-Engine. `--guard-timeout N` hat
+immer Vorrang. Läuft das Limit ab, endet `guard-weekly` mit Exit 13, nennt Limit
+und zuletzt abgeschlossene Stufe und beendet alle noch laufenden Agentenprozesse
+des Audits (unter Linux auch solche in einer eigenen Sitzung).
+
 `--dry-run` zeigt die geplanten Aufrufe. Ein Projektfehler stoppt die weiteren
 Projekte nicht; die Zusammenfassung enthält jeden Exit-Code.
 

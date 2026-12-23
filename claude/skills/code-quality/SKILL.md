@@ -584,6 +584,9 @@ Pfaden (Vorgabe `~/.config/code-guard/projects.txt`). Beispiel-Crontab:
 0 3 1 * * /pfad/zum/repo/claude/skills/code-quality/bin/guard-security-all --security-profile deep --agent claude >> /var/log/guard-security-all.log 2>&1
 ```
 
+Mit dem lokalen Modell gilt für das ganze Audit ein Limit von 12 Stunden,
+änderbar über `GUARD_WEEKLY_SECURITY_LOCAL_TIMEOUT` (Sekunden).
+
 ## Der wöchentliche Turnus
 
 Neben dem Audit von Hand gibt es den unbeaufsichtigten Lauf:
