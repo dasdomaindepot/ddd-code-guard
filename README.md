@@ -378,6 +378,12 @@ Grenzen. Nach jedem abgebrochenen Audit stehen die Dateien unter `docs/security`
 die das Audit schreibt, wieder auf dem Stand davor; neu angelegte werden entfernt.
 So startet der nächste Lauf normal.
 
+Ist das Audit gelungen, bleiben Fundspeicher und Coverage-Ledger auch nach einem
+späteren Abbruch erhalten; `.gitignore` und Report gehen bis zum Commit auf den Stand
+davor zurück. Fällt Vikunja beim Anlegen der Todos aus (Exit 16), merkt sich
+`guard-weekly` die Funde ohne Todo in `guard-weekly-pending-todos` im Git-Verzeichnis
+und holt genau diese im nächsten Lauf nach.
+
 `--dry-run` zeigt die geplanten Aufrufe. Ein Projektfehler stoppt die weiteren
 Projekte nicht; die Zusammenfassung enthält jeden Exit-Code.
 

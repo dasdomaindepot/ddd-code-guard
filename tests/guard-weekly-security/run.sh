@@ -37,6 +37,10 @@ if [ "$audit" -eq 1 ]; then
         echo '{"fingerabdruck":"sha256:0000000000000000000000000000000000000000000000000000000000000001","status":"verworfen","datei":"app.py","zeile":1,"beschreibung":"geprüft"}' > "$project/docs/security/findings.jsonl"
     fi
     echo '# Sicherheitsbericht' > "$project/docs/security/audit-report.md"
+    if [[ "$*" =~ --profile\ (standard|deep) ]]; then
+        echo 'coverage-ledger.json' >> "$project/docs/security/.gitignore"
+        echo '[]' > "$project/docs/security/coverage-ledger.json"
+    fi
     if [ "${STUB_ABORT:-}" = yes ]; then
         echo 'coverage-ledger.json' >> "$project/docs/security/.gitignore"
         exit 2
@@ -364,23 +368,56 @@ os.execv(sys.argv[1], sys.argv[1:])' \
     expect_next_run "$project"
 }
 
-# Das Signal trifft den Turnus nach der Messung: einmal, während der Agent den
-# Wochenreport schreibt, einmal beim Anlegen der Todos nach dem Audit. Die
-# Attrappen senden es selbst, der Zeitpunkt hängt also nicht vom Rechner ab.
+# `standard` und `deep` legen den Coverage-Ledger ab. Auf dem Ausgangsbranch gibt
+# es keine docs/security/.gitignore, die ihn verbirgt.
+expect_ledger_hidden() {
+    local profile="$1" project="$WORK/ledger-$1"
+    git clone -q "$WORK/origin.git" "$project" 2>/dev/null
+    expect_exit 0 "Audit mit $profile" "$project.out" \
+        "$WEEKLY" --project "$project" --security-audit --security-profile "$profile" --agent claude --no-push
+    [ "$(git -C "$project" rev-parse --abbrev-ref HEAD)" = main ]
+    [ -f "$project/docs/security/coverage-ledger.json" ]
+    if [ -n "$(git -C "$project" status --porcelain -uall)" ]; then
+        git -C "$project" status --porcelain -uall >&2
+        echo "FEHLER: Der Worktree ist nach einem Lauf mit $profile nicht sauber." >&2
+        exit 1
+    fi
+    expect_next_run "$project"
+}
+
+# Das Signal trifft den Turnus nach der Messung:
+#   report        während der Agent den Wochenreport schreibt
+#   todos         beim Anlegen der Todos nach dem Audit
+#   frontmatter   nach dem Audit, bevor der Report vorgemerkt ist
+#   commit        während git commit, das mit abbricht (wie bei Strg+C)
+#   audit-commit  ebenso im Sicherheits-Turnus
+#   committed     während git commit, das trotzdem zu Ende läuft
+# Die Attrappen senden es selbst, der Zeitpunkt hängt also nicht vom Rechner ab.
 expect_interrupted_later() {
-    local mode="$1" project="$WORK/later-$1" bin="$WORK/bin-$1"
-    local options=(--agent claude)
+    local mode="$1" project="$WORK/later-$1" bin="$WORK/bin-$1" targets='"$WEEKLY_PID"'
+    local options=(--agent opencode --security-audit)
     shift
     git clone -q "$WORK/origin.git" "$project" 2>/dev/null
     mkdir -p "$bin"
-    if [ "$mode" = report ]; then
-        printf '#!/bin/sh\nkill -TERM "$WEEKLY_PID"\nmkdir -p docs\necho Entwurf > docs/quality-report.md\n' > "$bin/claude"
-        chmod +x "$bin/claude"
-    else
-        options=(--agent opencode --security-audit --vikunja-project 81)
-        printf '#!/bin/sh\nkill -TERM "$WEEKLY_PID"\nexit 1\n' > "$bin/curl"
-        chmod +x "$bin/curl"
-    fi
+    case "$mode" in
+        report)
+            options=(--agent claude)
+            printf '#!/bin/sh\nkill -TERM "$WEEKLY_PID"\nmkdir -p docs\necho Entwurf > docs/quality-report.md\n' > "$bin/claude"
+            chmod +x "$bin/claude" ;;
+        todos)
+            options+=(--vikunja-project 81)
+            printf '#!/bin/sh\nkill -TERM "$WEEKLY_PID"\nexit 1\n' > "$bin/curl"
+            chmod +x "$bin/curl" ;;
+        frontmatter)
+            # Nur das Frontmatter braucht die Zeit in diesem Format.
+            printf '#!/bin/sh\n[ "$1" != -Iseconds ] || kill -TERM "$WEEKLY_PID"\nexec "%s" "$@"\n' "$(command -v date)" > "$bin/date"
+            chmod +x "$bin/date" ;;
+        commit|audit-commit|committed)
+            [ "$mode" != commit ] || options=(--agent none)
+            [ "$mode" = committed ] || targets+=' "$PPID"'
+            printf '#!/bin/sh\n[ -z "$WEEKLY_PID" ] || kill -TERM %s\n' "$targets" > "$project/.git/hooks/pre-commit"
+            chmod +x "$project/.git/hooks/pre-commit" ;;
+    esac
     PATH="$bin:$PATH" VIKUNJA_BASE_URL=http://example.invalid VIKUNJA_API_TOKEN=testtoken \
         expect_exit 143 "TERM nach der Messung ($mode)" "$project.out" \
         bash -c 'export WEEKLY_PID=$$; exec "$@"' _ "$WEEKLY" --project "$project" --no-push "${options[@]}"
@@ -388,6 +425,13 @@ expect_interrupted_later() {
         || [ "$(git -C "$project" rev-parse --abbrev-ref HEAD)" != main ]; then
         git -C "$project" status --branch --porcelain -uall >&2
         echo "FEHLER: Der Worktree ist nach TERM ($mode) nicht aufgeräumt." >&2
+        exit 1
+    fi
+    if [ "$mode" = committed ]; then
+        git -C "$project" cat-file -e develop:docs/security/.gitignore
+        git -C "$project" cat-file -e develop:docs/security/audit-report.md
+    elif [ "$(git -C "$project" rev-parse develop)" != "$(git -C "$project" rev-parse main)" ]; then
+        echo "FEHLER: Nach TERM ($mode) gibt es unerwartet einen Commit." >&2
         exit 1
     fi
     expect_next_run "$project"
@@ -421,6 +465,12 @@ expect_interrupted INT 130 & cases+=("$!")
 expect_interrupted TERM 143 & cases+=("$!")
 expect_interrupted_later report & cases+=("$!")
 expect_interrupted_later todos & cases+=("$!")
+expect_interrupted_later frontmatter & cases+=("$!")
+expect_interrupted_later commit & cases+=("$!")
+expect_interrupted_later audit-commit & cases+=("$!")
+expect_interrupted_later committed & cases+=("$!")
+expect_ledger_hidden standard & cases+=("$!")
+expect_ledger_hidden deep & cases+=("$!")
 failed=0
 for case_pid in "${cases[@]}"; do
     wait "$case_pid" || failed=1

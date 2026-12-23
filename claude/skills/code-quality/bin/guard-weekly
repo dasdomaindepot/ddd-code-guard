@@ -503,6 +503,7 @@ commit_report() {
         return 0
     fi
 
+    COMMIT_BASE="$(git rev-parse HEAD)"
     git add -- "$REPORT" || { fail "git add fehlgeschlagen."; return 15; }
     if [ -n "$extra" ] && [ -e "$extra" ]; then
         git add -- "$extra" || { fail "git add fehlgeschlagen."; return 15; }
@@ -540,6 +541,8 @@ discard_report() {
     [ -f "$REPORT" ] || return 0
     mkdir -p docs/.guard
     cp -p "$REPORT" docs/.guard/quality-report.md 2>/dev/null
+    # Nach einem Abbruch während des Commits ist der Report schon vorgemerkt.
+    git reset --quiet -- "$REPORT"
     if git ls-files --error-unmatch -- "$REPORT" >/dev/null 2>&1; then
         git checkout --quiet -- "$REPORT"
     else
@@ -556,7 +559,8 @@ AUDIT_FILES=(
     docs/security/coverage-ledger.json
     docs/security/audit-report.md
 )
-AUDIT_SAVED=""      # Sicherung dieser Dateien, solange das Audit nicht gelungen ist
+AUDIT_SAVED=""      # Sicherung dieser Dateien, bis der Report committet ist
+COMMIT_BASE=""      # HEAD vor dem Vormerken des Reports
 AUDIT_RUN=""        # Laufkennung, solange Prozesse des Audits laufen können
 AUDIT_WAITING=0     # 1, solange das Audit der jüngste Hintergrundprozess ist
 AUDIT_LOG=""
@@ -583,6 +587,13 @@ discard_audit_backup() {
 restore_audit_files() {
     [ -n "$AUDIT_SAVED" ] || return 0
     local path saved failed=0
+    if [ -n "$COMMIT_BASE" ]; then
+        if [ "$(git rev-parse HEAD)" != "$COMMIT_BASE" ]; then
+            discard_audit_backup    # Der Commit ging noch durch.
+            return 0
+        fi
+        git reset --quiet -- "${AUDIT_FILES[@]}"
+    fi
     for path in "${AUDIT_FILES[@]}"; do
         saved="$AUDIT_SAVED/${path##*/}"
         if [ ! -e "$saved" ]; then
@@ -621,8 +632,8 @@ interrupted() {
     trap '' INT TERM
     fail "Signal $1 erhalten — der Turnus wird beendet und räumt auf."
     # Ein schon geschriebener, noch nicht committeter Report sperrte den nächsten
-    # Lauf. Solange die Audit-Sicherung gilt, setzt sie ihn zurück.
-    if [ -z "$AUDIT_SAVED" ] && grep -qxF -- "$REPORT" <<<"$(dirty_paths)"; then
+    # Lauf. Während des Audits setzt ihn die Sicherung der Audit-Dateien zurück.
+    if [ -z "$AUDIT_RUN" ] && grep -qxF -- "$REPORT" <<<"$(dirty_paths)"; then
         discard_report
     fi
     cleanup
@@ -759,6 +770,34 @@ stop_audit_processes() {
     [ -z "$pids" ] || fail "Agentenprozesse ließen sich nicht beenden: $(printf '%s' "$pids" | tr '\n' ' ')"
 }
 
+# Funde, deren Todo noch aussteht, je Zeile ein Fingerabdruck. Der Fundspeicher
+# allein genügt nicht: Dort gilt ein Fund als bekannt, auch wenn Vikunja beim
+# Anlegen ausfiel. Der Merkzettel liegt im Git-Verzeichnis, also nie im Worktree.
+PENDING_FILE="$(git rev-parse --git-path guard-weekly-pending-todos)"
+PENDING_TODOS=""
+
+save_pending_todos() {
+    if [ -z "$PENDING_TODOS" ]; then
+        rm -f -- "$PENDING_FILE"
+        return
+    fi
+    printf '%s\n' "$PENDING_TODOS" > "$PENDING_FILE.tmp" && mv -f -- "$PENDING_FILE.tmp" "$PENDING_FILE"
+}
+
+# Merkt alle offenen und bedingten Funde vor, die noch nicht als bekannt gelten.
+record_pending_todos() {
+    PENDING_TODOS="$(jq -r 'select(.status == "offen" or .status == "bedingt") | .fingerabdruck' "$FINDINGS_FILE")" || return 1
+    PENDING_TODOS="$(grep -vxF -f <(printf '%s\n' "$KNOWN_FINGERPRINTS") <<<"$PENDING_TODOS")"
+    save_pending_todos
+}
+
+# Streicht einen Fund sofort nach dem Anlegen, damit ein Abbruch in der Liste
+# die schon erledigten nicht wiederholt.
+clear_pending_todo() {
+    PENDING_TODOS="$(grep -vxF -- "$1" <<<"$PENDING_TODOS")"
+    save_pending_todos
+}
+
 SIDE_EFFECT_FILES=""
 if [ "$SECURITY_AUDIT" -eq 1 ]; then
     # Der Tiefenscan ist statisch: kein Docker, kein --boot.
@@ -773,6 +812,14 @@ if [ "$SECURITY_AUDIT" -eq 1 ]; then
     FINDINGS_FILE="docs/security/findings.jsonl"
     KNOWN_FINGERPRINTS="$(jq -r '.fingerabdruck // empty' "$FINDINGS_FILE" 2>/dev/null || true)"
     KNOWN_CONDITIONAL="$(jq -r 'select(.status == "bedingt") | .fingerabdruck' "$FINDINGS_FILE" 2>/dev/null || true)"
+    if [ -e "$PENDING_FILE" ]; then
+        if ! PENDING_TODOS="$(cat -- "$PENDING_FILE")"; then
+            fail "Die Liste ausstehender Todos ($PENDING_FILE) ist nicht lesbar — kein Audit."
+            exit 13
+        fi
+        # Ausstehende Funde gelten noch nicht als bekannt.
+        KNOWN_FINGERPRINTS="$(grep -vxF -f <(printf '%s\n' "$PENDING_TODOS") <<<"$KNOWN_FINGERPRINTS")"
+    fi
     if ! save_audit_files; then
         fail "Die vorhandenen Dateien unter docs/security ließen sich nicht sichern — kein Audit."
         exit 13
@@ -843,12 +890,21 @@ if [ "$SECURITY_AUDIT" -eq 1 ]; then
         exit 13
     fi
     # Beim Zurückwechseln auf den Ausgangsbranch kann die neue .gitignore
-    # verschwinden. Der lokale Fundspeicher muss dort trotzdem verborgen sein.
+    # verschwinden. Fundspeicher und Coverage-Ledger müssen dort trotzdem
+    # verborgen sein.
     local_exclude="$(git rev-parse --git-path info/exclude)"
     mkdir -p "$(dirname "$local_exclude")"
-    if ! grep -qxF '/docs/security/findings.jsonl' "$local_exclude" 2>/dev/null; then
-        printf '\n/docs/security/findings.jsonl\n' >> "$local_exclude"
+    for local_file in /docs/security/findings.jsonl /docs/security/coverage-ledger.json; do
+        grep -qxF -- "$local_file" "$local_exclude" 2>/dev/null \
+            || printf '\n%s\n' "$local_file" >> "$local_exclude"
+    done
+    if [ -n "$VIKUNJA_PROJECT" ] && ! record_pending_todos; then
+        fail "Die ausstehenden Todos ließen sich nicht in $PENDING_FILE vermerken — die Funde werden verworfen."
+        exit 13
     fi
+    # Ab hier bleiben Fundspeicher und Ledger auch nach einem Abbruch erhalten.
+    # Zurückgesetzt wird nur noch, was sonst den nächsten Lauf sperrt.
+    AUDIT_FILES=(docs/security/.gitignore docs/security/audit-report.md)
     # Der Audit legt ggf. docs/security/.gitignore neu an, damit findings.jsonl
     # lokal bleibt. Das ist eine erwartete Folge des Laufs und darf bei der
     # Commit-Pruefung nicht als Fremdbefund durchgehen.
@@ -1205,6 +1261,7 @@ create_todos() {
             [ "$fstatus" != "bedingt" ] || title2="[Guard] $PROJECT_NAME: Prüfen: Sicherheitsfund ($fp)"
             existing2="${open_by_check[$fp]:-}"
             if [ -n "$existing2" ]; then
+                clear_pending_todo "$fp" || { fail "Konnte $PENDING_FILE nicht fortschreiben."; errors=$((errors + 1)); }
                 if [ "$fstatus" = "bedingt" ]; then
                     desc2="<p>Weiterhin bedingt $run_info; offene Voraussetzung prüfen.</p>"
                 else
@@ -1239,6 +1296,7 @@ create_todos() {
             body2="$(jq -n --arg t "$title2" --arg d "$desc2" '{title: $t, description: $d}')"
             if vikunja_call PUT "/projects/$VIKUNJA_PROJECT/tasks" "$body2" >/dev/null; then
                 created=$((created + 1))
+                clear_pending_todo "$fp" || { fail "Konnte $PENDING_FILE nicht fortschreiben."; errors=$((errors + 1)); }
             else
                 fail "Anlegen von \"$title2\" fehlgeschlagen."; errors=$((errors + 1))
             fi
@@ -1293,7 +1351,7 @@ if [ -n "$VIKUNJA_PROJECT" ]; then
         # sein Zustand steuert den naechsten Turnus wie beim Gate-Lauf.
         :
     else
-        discard_audit_backup    # Das Audit selbst gelang; seine Funde bleiben.
+        # Die Funde bleiben; .gitignore und Report setzt cleanup zurück.
         discard_report
         exit "$todo_exit"
     fi
@@ -1307,7 +1365,6 @@ fi
 # Das Frontmatter setzt immer dieses Script. Der Zustand entscheidet, ob
 # naechste Woche geprueft wird; er darf nicht davon abhaengen, ob ein Modell
 # einen YAML-Block sauber reproduziert hat.
-discard_audit_backup
 mark_open
 log "Report geschrieben und als offen markiert."
 
@@ -1315,6 +1372,7 @@ log "Report geschrieben und als offen markiert."
 
 if [ "$NO_COMMIT" -eq 1 ]; then
     log "--no-commit: der Report bleibt uncommitted liegen."
+    discard_audit_backup
     exit 0
 fi
 
@@ -1323,4 +1381,8 @@ if [ "$SECURITY_AUDIT" -eq 1 ]; then
 else
     commit_report "chore(guard): Qualitaets-Report vom $(date '+%Y-%m-%d') ($VERDICT)"
 fi
-exit $?
+commit_exit=$?
+# Erst jetzt: Ein Signal bis hierher setzt .gitignore und Report noch zurück.
+# Scheitert der Commit von sich aus, bleiben beide zur Ansicht liegen.
+discard_audit_backup
+exit "$commit_exit"

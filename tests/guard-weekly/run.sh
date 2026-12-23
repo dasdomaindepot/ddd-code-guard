@@ -171,6 +171,13 @@ class H(BaseHTTPRequestHandler):
         data = json.loads(body)
         if self.path.endswith("/comments"):
             return self._send(201, {"id": 1, "comment": data["comment"]})
+        # Titelteile in vikunja.fail lassen genau diese Tasks scheitern.
+        try:
+            with open(log_path.rsplit("/", 1)[0] + "/vikunja.fail") as f:
+                if any(l.strip() and l.strip() in data["title"] for l in f):
+                    return self._send(500, {"message": "gestört"})
+        except FileNotFoundError:
+            pass
         t = {"id": len(tasks) + 100, "title": data["title"], "done": False}
         tasks.append(t); self._send(201, t)
 s = HTTPServer(("127.0.0.1", 0), H)
@@ -434,6 +441,65 @@ expect "done gesetzt" 'grep -q "^POST /tasks/100 .*\"done\":true" "$WORK/vikunja
 printf '%s\n' "{\"fingerabdruck\":\"$FP_OFF\",\"status\":\"offen\",\"severity\":\"HIGH\",\"datei\":\"app.py\",\"zeile\":9,\"beschreibung\":\"Wieder gemeldet\"}" > "$WORK/sec.jsonl"
 STUB_FINDINGS_FILE="$WORK/sec.jsonl" run_weekly "$R" --agent opencode --security-audit --vikunja-project 81 --force
 expect "bekannter Fingerabdruck ohne neuen Task" 'grep -q "0 Tasks angelegt, 0 kommentiert, 0 geschlossen" <<<"$OUT"'
+unset VIKUNJA_BASE_URL VIKUNJA_API_TOKEN
+
+echo "l1) Vikunja fällt mitten in der Liste aus -> nächster Lauf holt nur das fehlende Todo nach"
+R="$(new_repo)"
+FP_THREE="sha256:0000000000000000000000000000000000000000000000000000000000000003"
+for fp in "$FP_OFF" "$FP_DIS" "$FP_THREE"; do
+    printf '%s\n' "{\"fingerabdruck\":\"$fp\",\"status\":\"offen\",\"severity\":\"HIGH\",\"datei\":\"app.py\",\"zeile\":9,\"beschreibung\":\"Fund\"}"
+done > "$WORK/three.jsonl"
+SEC=(--agent opencode --security-audit --vikunja-project 81)
+touch "$WORK/vikunja.reset"
+: > "$WORK/vikunja.log"
+echo "$FP_DIS" > "$WORK/vikunja.fail"
+export VIKUNJA_BASE_URL="$VIKUNJA_URL" VIKUNJA_API_TOKEN=testtoken
+STUB_FINDINGS_FILE="$WORK/three.jsonl" run_weekly "$R" "${SEC[@]}"
+expect "Exit 16" '[ "$RC" -eq 16 ]'
+expect "zwei von drei angelegt" 'grep -q "2 Tasks angelegt, 0 kommentiert" <<<"$OUT"'
+expect "Worktree sauber, auf main" 'clean "$R" && [ "$(git -C "$R" rev-parse --abbrev-ref HEAD)" = main ]'
+expect "Funde bleiben gespeichert" 'cmp -s "$WORK/three.jsonl" "$R/docs/security/findings.jsonl"'
+echo eigen > "$R/docs/security/eigen.md"
+run_weekly "$R" "${SEC[@]}"
+expect "fremde Datei sperrt weiterhin" '[ "$RC" -eq 10 ] && [ "$(cat "$R/docs/security/eigen.md")" = eigen ]'
+rm "$R/docs/security/eigen.md"
+# Die beiden angelegten Tasks sind inzwischen abgearbeitet, der Agent meldet
+# nichts Neues: Nur der gemerkte Fund darf noch ein Todo bekommen.
+rm "$WORK/vikunja.fail"
+touch "$WORK/vikunja.reset"
+: > "$WORK/vikunja.log"
+run_weekly "$R" "${SEC[@]}"
+expect "nächster Lauf Exit 0" '[ "$RC" -eq 0 ]'
+expect "genau das fehlende Todo" 'grep -q "1 Tasks angelegt, 0 kommentiert" <<<"$OUT" && grep -qF "Sicherheitsfund ($FP_DIS)" "$WORK/vikunja.log" && ! grep -qF -e "$FP_OFF" -e "$FP_THREE" "$WORK/vikunja.log"'
+touch "$WORK/vikunja.reset"
+run_weekly "$R" "${SEC[@]}" --force
+expect "danach gilt jeder Fund als bekannt" '[ "$RC" -eq 0 ] && grep -q "0 Tasks angelegt, 0 kommentiert" <<<"$OUT"'
+expect "Worktree sauber" 'clean "$R"'
+
+echo "l2) Vikunja ganz weg, auch über einen Lauf ohne Todo-Modus -> alle Todos kommen nach"
+R="$(new_repo)"
+export VIKUNJA_API_TOKEN=falsch
+STUB_FINDINGS_FILE="$WORK/three.jsonl" run_weekly "$R" "${SEC[@]}"
+expect "Exit 16" '[ "$RC" -eq 16 ]'
+run_weekly "$R" "${SEC[@]}"
+expect "zweiter Ausfall wieder Exit 16" '[ "$RC" -eq 16 ]'
+run_weekly "$R" --agent opencode --security-audit
+expect "Lauf ohne Todo-Modus Exit 0" '[ "$RC" -eq 0 ]'
+export VIKUNJA_API_TOKEN=testtoken
+# Ein Task entstand trotz Fehlermeldung oder von Hand: kommentieren, nicht verdoppeln.
+printf '700\t[Guard] clone: Sicherheitsfund (%s)\n' "$FP_OFF" > "$WORK/vikunja.seed"
+run_weekly "$R" "${SEC[@]}" --force
+expect "zwei angelegt, einer kommentiert" '[ "$RC" -eq 0 ] && grep -q "2 Tasks angelegt, 1 kommentiert" <<<"$OUT"'
+touch "$WORK/vikunja.reset"
+run_weekly "$R" "${SEC[@]}" --force
+expect "kein Todo doppelt" '[ "$RC" -eq 0 ] && grep -q "0 Tasks angelegt, 0 kommentiert" <<<"$OUT"'
+
+echo "l3) unlesbarer Merkzettel -> Abbruch vor dem Audit statt doppelter Todos"
+mkdir "$R/.git/guard-weekly-pending-todos"
+: > "$WORK/guard-stub.log"
+STUB_LOG="$WORK/guard-stub.log" run_weekly "$R" "${SEC[@]}" --force
+expect "Exit 13 ohne Audit" '[ "$RC" -eq 13 ] && [ ! -s "$WORK/guard-stub.log" ]'
+expect "Meldung nennt die Datei" 'grep -q "guard-weekly-pending-todos" <<<"$OUT"'
 unset VIKUNJA_BASE_URL VIKUNJA_API_TOKEN
 
 echo "m) codex als Report-Agent im Gate-Turnus"
