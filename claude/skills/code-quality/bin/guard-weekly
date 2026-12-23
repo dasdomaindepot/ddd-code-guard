@@ -40,6 +40,7 @@
 #   14  abgebrochen: der Agent fehlt oder hat keinen Report geschrieben
 #   15  abgebrochen: nach dem Lauf lagen fremde Aenderungen im Worktree
 #   16  Todo-Modus: Vikunja nicht erreichbar oder ohne Zugangsdaten
+#  130  abgebrochen durch INT (Strg+C), 143 durch TERM; aufgeräumt wird trotzdem
 
 set -uo pipefail
 
@@ -419,7 +420,9 @@ if [ -n "$TOLERATED" ]; then
 fi
 
 ORIGINAL_BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null)"
-RESTORE_BRANCH=0
+# Schon vor dem Wechsel gesetzt, damit auch ein Signal währenddessen zurückführt.
+# Ohne Wechsel tut restore_branch nichts.
+RESTORE_BRANCH=1
 PRESERVE_DIR=""
 TOLERATED_SAVED=()
 
@@ -445,8 +448,10 @@ preserve_tolerated() {
         [ -n "$PRESERVE_DIR" ] || PRESERVE_DIR="$(mktemp -d)"
         mkdir -p "$PRESERVE_DIR/$(dirname "$path")"
         cp -p "$path" "$PRESERVE_DIR/$path" || continue
-        git checkout --quiet -- "$path" || continue
+        # Vor dem Zurücksetzen vermerken: Ein Signal dazwischen beendet das
+        # Script, und die Datei muss trotzdem zurückkommen.
         TOLERATED_SAVED+=("$path")
+        git checkout --quiet -- "$path" || continue
     done < <(git status --porcelain -uall 2>/dev/null)
 
     [ ${#TOLERATED_SAVED[@]} -eq 0 ] \
@@ -528,13 +533,105 @@ restore_branch() {
         || fail "Konnte nicht auf $ORIGINAL_BRANCH zurueckwechseln — bitte selbst nachsehen."
 }
 
-# Erst den Branch zuruecksetzen, dann die Dateien: sonst raeumt der Wechsel die
-# gerade zurueckgeschriebenen Inhalte gleich wieder weg.
+# Der Report bleibt im Todo-Modus und nach einem Signal nie im Baum stehen: der
+# naechste Lauf verlangt einen sauberen Worktree. Bis dahin liegt eine Kopie
+# neben den Logs.
+discard_report() {
+    [ -f "$REPORT" ] || return 0
+    mkdir -p docs/.guard
+    cp -p "$REPORT" docs/.guard/quality-report.md 2>/dev/null
+    if git ls-files --error-unmatch -- "$REPORT" >/dev/null 2>&1; then
+        git checkout --quiet -- "$REPORT"
+    else
+        rm -f "$REPORT"
+    fi
+}
+
+# Alles, was das Audit neben der Guard-Ablage schreibt. Bricht es ab, bliebe
+# davon mindestens die neue .gitignore ungetrackt liegen, und der nächste Lauf
+# scheiterte an der Dirty-Sperre.
+AUDIT_FILES=(
+    docs/security/.gitignore
+    docs/security/findings.jsonl
+    docs/security/coverage-ledger.json
+    docs/security/audit-report.md
+)
+AUDIT_SAVED=""      # Sicherung dieser Dateien, solange das Audit nicht gelungen ist
+AUDIT_RUN=""        # Laufkennung, solange Prozesse des Audits laufen können
+AUDIT_WAITING=0     # 1, solange das Audit der jüngste Hintergrundprozess ist
+AUDIT_LOG=""
+
+save_audit_files() {
+    local dir path
+    dir="$(mktemp -d)" || return 1
+    for path in "${AUDIT_FILES[@]}"; do
+        [ -e "$path" ] || continue
+        cp -p "$path" "$dir/${path##*/}" || { rm -rf "$dir"; return 1; }
+    done
+    # Erst die vollständige Sicherung zählt: Eine fehlende Datei gilt beim
+    # Zurücksetzen als vom Audit angelegt und wird entfernt.
+    AUDIT_SAVED="$dir"
+}
+
+discard_audit_backup() {
+    # Erst abmelden: Eine halb gelöschte Sicherung darf nie als Vorlage dienen.
+    local dir="$AUDIT_SAVED"
+    AUDIT_SAVED=""
+    [ -z "$dir" ] || rm -rf "$dir"
+}
+
+restore_audit_files() {
+    [ -n "$AUDIT_SAVED" ] || return 0
+    local path saved failed=0
+    for path in "${AUDIT_FILES[@]}"; do
+        saved="$AUDIT_SAVED/${path##*/}"
+        if [ ! -e "$saved" ]; then
+            rm -f -- "$path" || { fail "Konnte $path nicht entfernen."; failed=1; }
+        elif ! cmp -s "$saved" "$path"; then
+            cp -p "$saved" "$path" || { fail "Konnte $path nicht zurückschreiben."; failed=1; }
+        fi
+    done
+    if [ "$failed" -eq 1 ]; then
+        fail "Die Sicherung der Audit-Dateien liegt in $AUDIT_SAVED."
+        AUDIT_SAVED=""
+    fi
+    discard_audit_backup
+}
+
+# Zuerst die Audit-Prozesse beenden, damit sie nichts mehr schreiben. Dann den
+# Branch zuruecksetzen, dann die Dateien: sonst raeumt der Wechsel die gerade
+# zurueckgeschriebenen Inhalte gleich wieder weg.
 cleanup() {
+    trap '' INT TERM    # Das Aufräumen läuft immer zu Ende.
+    if [ -n "$AUDIT_RUN" ]; then
+        # Auch ohne /proc erreicht `timeout` so noch seine Prozessgruppe.
+        [ "$AUDIT_WAITING" -eq 0 ] || kill -s TERM "$!" 2>/dev/null
+        stop_audit_processes "$AUDIT_RUN"
+        AUDIT_RUN=""
+    fi
+    [ -z "$AUDIT_LOG" ] || rm -f "$AUDIT_LOG"
+    restore_audit_files
     restore_branch
     restore_tolerated
 }
-trap cleanup EXIT INT TERM
+
+# Räumt auf und endet dann am Signal selbst: Nur so erkennt auch eine aufrufende
+# Shell den Abbruch und startet nicht das nächste Projekt.
+interrupted() {
+    trap '' INT TERM
+    fail "Signal $1 erhalten — der Turnus wird beendet und räumt auf."
+    # Ein schon geschriebener, noch nicht committeter Report sperrte den nächsten
+    # Lauf. Solange die Audit-Sicherung gilt, setzt sie ihn zurück.
+    if [ -z "$AUDIT_SAVED" ] && grep -qxF -- "$REPORT" <<<"$(dirty_paths)"; then
+        discard_report
+    fi
+    cleanup
+    trap - EXIT "$1"
+    kill -s "$1" "$$"
+}
+trap cleanup EXIT
+trap 'interrupted INT' INT
+trap 'interrupted TERM' TERM
 
 preserve_tolerated
 
@@ -557,7 +654,6 @@ git fetch --quiet origin 2>/dev/null || log "Hinweis: 'git fetch' ging nicht dur
 
 if git show-ref --verify --quiet "refs/heads/$TARGET_BRANCH"; then
     git checkout --quiet "$TARGET_BRANCH" || { fail "Wechsel auf $TARGET_BRANCH fehlgeschlagen."; exit 12; }
-    RESTORE_BRANCH=1
 
     # Erst dem eigenen Remote-Stand folgen, dann dem Hauptbranch.
     for upstream in "origin/$TARGET_BRANCH" "${MAIN_BRANCH:+origin/$MAIN_BRANCH}"; do
@@ -579,13 +675,11 @@ if git show-ref --verify --quiet "refs/heads/$TARGET_BRANCH"; then
 elif git show-ref --verify --quiet "refs/remotes/origin/$TARGET_BRANCH"; then
     log "Lege $TARGET_BRANCH aus origin/$TARGET_BRANCH an."
     git checkout --quiet -b "$TARGET_BRANCH" "origin/$TARGET_BRANCH" || { fail "Anlegen von $TARGET_BRANCH fehlgeschlagen."; exit 12; }
-    RESTORE_BRANCH=1
 elif [ -n "$MAIN_BRANCH" ]; then
     base="origin/$MAIN_BRANCH"
     git show-ref --verify --quiet "refs/remotes/$base" || base="$MAIN_BRANCH"
     log "$TARGET_BRANCH gibt es noch nicht — wird aus $base angelegt."
     git checkout --quiet -b "$TARGET_BRANCH" "$base" || { fail "Anlegen von $TARGET_BRANCH aus $base fehlgeschlagen."; exit 12; }
-    RESTORE_BRANCH=1
 else
     fail "Weder $TARGET_BRANCH noch main/master gefunden."
     exit 12
@@ -645,7 +739,7 @@ audit_processes() {
         | sed -E 's|^/proc/([0-9]+)/environ$|\1|'
 }
 
-# Beendet, was vom Audit nach dem Zeitlimit übrig ist. `timeout` erreicht nur
+# Beendet, was vom Audit nach einem Abbruch übrig ist. `timeout` erreicht nur
 # seine eigene Prozessgruppe und wartet nur auf das Audit selbst: Ein Agent, der
 # TERM ignoriert oder in einer eigenen Sitzung läuft, bliebe sonst stehen.
 stop_audit_processes() {
@@ -679,19 +773,34 @@ if [ "$SECURITY_AUDIT" -eq 1 ]; then
     FINDINGS_FILE="docs/security/findings.jsonl"
     KNOWN_FINGERPRINTS="$(jq -r '.fingerabdruck // empty' "$FINDINGS_FILE" 2>/dev/null || true)"
     KNOWN_CONDITIONAL="$(jq -r 'select(.status == "bedingt") | .fingerabdruck' "$FINDINGS_FILE" 2>/dev/null || true)"
-    AUDIT_RUN="$$-$(date +%s%N)"
+    if ! save_audit_files; then
+        fail "Die vorhandenen Dateien unter docs/security ließen sich nicht sichern — kein Audit."
+        exit 13
+    fi
     AUDIT_LOG="$(mktemp)"
     # Die Ausgabe läuft weiter live durch; die Kopie nennt bei Ablauf des Limits
     # die letzte Stufe. Keine Pipe: Sie würde auf jeden Prozess warten, der die
     # Ausgabe noch offen hält. Ungepuffert, damit keine Stufenzeile verloren geht.
+    exec {AUDIT_OUT}> >(exec tee "$AUDIT_LOG")
+    AUDIT_TEE=$!
+    AUDIT_RUN="$$-$(date +%s%N)"
+    # Im Hintergrund, weil die Shell ein Signal sonst erst nach dem Ende des
+    # Audits behandelt; `wait` dagegen kehrt dann sofort zurück.
+    AUDIT_WAITING=1
     env GUARD_WEEKLY_AUDIT_RUN="$AUDIT_RUN" PYTHONUNBUFFERED=1 \
         timeout "$GUARD_TIMEOUT" "$CODE_GUARD" \
         --security-audit --weekly-report --project "$PROJECT_DIR" --agent "$AGENT" \
         --profile "$SECURITY_PROFILE" --engine "$SECURITY_ENGINE" \
-        > >(exec tee "$AUDIT_LOG")
+        >&"$AUDIT_OUT" {AUDIT_OUT}>&- &
+    exec {AUDIT_OUT}>&-
+    wait "$!"
     GUARD_EXIT=$?
-    AUDIT_TEE=$!
-    [ "$GUARD_EXIT" -ne 124 ] || stop_audit_processes "$AUDIT_RUN"
+    AUDIT_WAITING=0
+    if [ "$GUARD_EXIT" -ne 0 ]; then
+        stop_audit_processes "$AUDIT_RUN"
+        restore_audit_files
+    fi
+    AUDIT_RUN=""
     # tee schreibt den Rest noch weg; ein fremder Prozess mit offener Ausgabe
     # darf den Turnus aber nicht aufhalten.
     for ((i = 0; i < 20; i++)); do
@@ -700,6 +809,7 @@ if [ "$SECURITY_AUDIT" -eq 1 ]; then
     done
     LAST_STAGE="$(sed -nE 's/^Stufe ([^:]+): vorhanden.*/\1/p' "$AUDIT_LOG" | tail -n 1)"
     rm -f "$AUDIT_LOG"
+    AUDIT_LOG=""
     case "$GUARD_EXIT" in
         0)   log "Sicherheits-Tiefenprüfung fertig (Exit $GUARD_EXIT)." ;;
         2)   fail "Die Sicherheits-Tiefenprüfung wurde abgebrochen; bei Codex auch Kontingent prüfen."
@@ -1175,19 +1285,6 @@ create_todos() {
     return 0
 }
 
-# Der Report bleibt im Todo-Modus nie im Baum stehen: der naechste Lauf
-# verlangt einen sauberen Worktree. Bis dahin liegt eine Kopie neben den Logs.
-discard_report() {
-    [ -f "$REPORT" ] || return 0
-    mkdir -p docs/.guard
-    cp -p "$REPORT" docs/.guard/quality-report.md 2>/dev/null
-    if git ls-files --error-unmatch -- "$REPORT" >/dev/null 2>&1; then
-        git checkout --quiet -- "$REPORT"
-    else
-        rm -f "$REPORT"
-    fi
-}
-
 if [ -n "$VIKUNJA_PROJECT" ]; then
     create_todos
     todo_exit=$?
@@ -1196,6 +1293,7 @@ if [ -n "$VIKUNJA_PROJECT" ]; then
         # sein Zustand steuert den naechsten Turnus wie beim Gate-Lauf.
         :
     else
+        discard_audit_backup    # Das Audit selbst gelang; seine Funde bleiben.
         discard_report
         exit "$todo_exit"
     fi
@@ -1209,6 +1307,7 @@ fi
 # Das Frontmatter setzt immer dieses Script. Der Zustand entscheidet, ob
 # naechste Woche geprueft wird; er darf nicht davon abhaengen, ob ein Modell
 # einen YAML-Block sauber reproduziert hat.
+discard_audit_backup
 mark_open
 log "Report geschrieben und als offen markiert."
 

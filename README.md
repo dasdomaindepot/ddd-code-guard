@@ -367,8 +367,16 @@ einer wiederholten Stufe knapp sechs Stunden dauert.
 das Limit auf. Mit Claude und Codex bleiben es 1800 Sekunden für `quick`, 5400 für
 `standard`, 10800 für `deep` und 14400 für die cf-Engine. `--guard-timeout N` hat
 immer Vorrang. Läuft das Limit ab, endet `guard-weekly` mit Exit 13, nennt Limit
-und zuletzt abgeschlossene Stufe und beendet alle noch laufenden Agentenprozesse
-des Audits (unter Linux auch solche in einer eigenen Sitzung).
+und zuletzt abgeschlossene Stufe und beendet die noch laufenden Agentenprozesse
+des Audits. Unter Linux findet es über `/proc` auch solche in einer eigenen Sitzung,
+sofern sie die Umgebung des Audits geerbt haben. Nicht erfasst werden Prozesse, die
+mit geleerter Umgebung in einer eigenen Prozessgruppe laufen. Auf Systemen ohne
+`/proc` erreicht das Limit nur die Prozessgruppe des Audits.
+
+Strg+C (INT) und TERM beenden `guard-weekly` während des Audits mit denselben
+Grenzen. Nach jedem abgebrochenen Audit stehen die Dateien unter `docs/security`,
+die das Audit schreibt, wieder auf dem Stand davor; neu angelegte werden entfernt.
+So startet der nächste Lauf normal.
 
 `--dry-run` zeigt die geplanten Aufrufe. Ein Projektfehler stoppt die weiteren
 Projekte nicht; die Zusammenfassung enthält jeden Exit-Code.

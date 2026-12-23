@@ -62,7 +62,10 @@ run_guard() {
     fi
     test -z "$(ls -A "$TMPDIR")"
     test ! -e docs/.guard/running
-    ! grep -Eq 'Traceback|Übernommener Beispieltext' "$work/stdout" "$work/stderr"
+    if grep -E 'Traceback|Übernommener Beispieltext' "$work/stdout" "$work/stderr" >&2; then
+        echo 'Die Ausgabe enthält einen Traceback oder den Text einer Ausnahme.' >&2
+        return 1
+    fi
 }
 result=docs/.guard/results.json
 before="$(git status --porcelain=v1 -uall)"
