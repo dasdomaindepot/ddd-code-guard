@@ -6,6 +6,7 @@ gespeicherten Namen. Geprüft werden die Aufträge samt Referenzen und der Weg b
 Wie gut ein echtes Modell die Aufträge befolgt, kann dieser Test nicht zeigen.
 """
 import importlib.machinery
+import itertools
 import json
 import os
 from pathlib import Path
@@ -211,10 +212,11 @@ check("Gruppe und eine Zusatzstelle", merged(
 assert merged(({"k1": 1}, [(["k1"], 1, "offen", "a"), (["k1"], 7, "bedingt", "b"), (["k1"], 8, "offen", "b")]),
               ({"k2": 2}, [(["k2"], 2, "offen", "c"), (["k2"], 7, "erledigt", "d")])) == [
     (1, "offen", ["k1"]), (7, "bedingt", ["k1", "k2"]), (8, "offen", ["k1"]), (2, "offen", ["k2"])]
-# Ein Zusatzeintrag verbindet getrennte Funde nicht; unbrauchbare Kandidatenangaben stören nicht.
-assert merged(({"k1": 5, "k2": 5}, [(["k1"], 5, "bedingt", "a"), (["k2"], 5, "verworfen", "b")]),
-              ({"k3": [1]}, [(["k3"], 1, "erledigt", "c"), (["k3"], 5, "offen", "c")])) == [
-    (5, "offen", ["k1", "k3"]), (5, "verworfen", ["k2"]), (1, "erledigt", ["k3"])]
+# Unterscheidet ein Paket zwei Namen, passt ein dritter zu keinem; unbrauchbare Kandidatenangaben stören nicht.
+check("Dritter Name neben zwei Kandidaten", merged(
+    ({"k1": 5, "k2": 5}, [(["k1"], 5, "bedingt", "a"), (["k2"], 5, "verworfen", "b")]),
+    ({"k3": [1]}, [(["k3"], 1, "erledigt", "c"), (["k3"], 5, "offen", "c")])),
+    [(5, "bedingt", ["k1"]), (5, "verworfen", ["k2"]), (1, "erledigt", ["k3"]), (5, "offen", ["k3"])])
 
 with tempfile.TemporaryDirectory() as directory:
     base = Path(directory)
@@ -344,6 +346,60 @@ with tempfile.TemporaryDirectory() as directory:
             ({"k2": 7}, [(["k2"], 7, "verworfen", "d")]),
             ({"k1": 1}, [own, *(extra(name, {"stelle": "k2"} if name == "b" else {}) for name in names)]))),
             [("c", "offen", "Fehler c"), ("d", "offen", "Fehler b")])
+    # Unterscheidet irgendein Paket den Namen der Zielgruppe von einem weiteren, geht ein dritter Name dort
+    # nicht auf. Das gilt in jeder Reihenfolge der Pakete, sonst verdrängt er eine der Beschreibungen.
+    def packet(number, *names, candidate=None, **changes):
+        """Paket mit Zusatzeinträgen an Zeile 7; "candidate" nennt den Namen, der dort eigener Kandidat ist."""
+        rest, spot = f"r{number}", f"s{number}"
+        return ({rest: number, **({spot: 7} if candidate else {})},
+                [([rest], number, "verworfen", "x"),
+                 *(([spot if name == candidate else rest], 7, "offen", name,
+                    {"beschreibung": f"Fehler {name}", **changes}) for name in names)])
+
+    three = [*both_names, ("d", "offen", "Fehler d")]
+    third = packet(2, "d", severity="HIGH")
+    for case, packets, expected in (
+            ("Kandidat und Zusatzeintrag", (packet(1, "b", "c", candidate="b"), third), three),
+            ("zwei Zusatzeinträge", (packet(1, "b", "c"), third), three),
+            ("drittes Paket trennt b und c", (packet(1, "b", candidate="b"), third, packet(3, "b", "c")), three),
+            ("drittes Paket trennt d und c", (packet(1, "b", candidate="b"), third, packet(3, "d", "c")), three),
+            ("Kandidaten zweier Pakete", (packet(1, "b", candidate="b"), third, packet(3, "c", candidate="c")), three),
+            # Die Kennung der Stelle ordnet eindeutig zu, c bleibt ein eigener Fund.
+            ("mit Kennung", (packet(1, "b", "c", candidate="b"), packet(2, "d", severity="HIGH", stelle="s1")),
+             [("b", "offen", "Fehler d"), ("c", "offen", "Fehler c")]),
+            # Nennt jedes Paket nur einen Namen, ist es weiterhin ein Fund mit dem strengsten Urteil.
+            ("je Paket ein Name", (packet(1, "b", candidate="b"), third, packet(3, "c")), [("b", "offen", "Fehler d")])):
+        for number, ordered in enumerate(itertools.permutations(packets), 1):
+            check(f"Dritter Name, {case}, Reihenfolge {number}", described(judged(*ordered)), expected)
+            store = Store(base / f"dritter-{case}-{number}")
+            for attempt in (1, 2):
+                store.run(*ordered)
+                check(f"Dritter Name, {case}, Reihenfolge {number}, Fundspeicher {attempt}", described(store.items), expected)
+            check(f"Dritter Name, {case}, Reihenfolge {number}, Report",
+                  (store.report.count("| a.php:7 |"), "| HIGH | a.php:7 |" in store.report), (len(expected), True))
+
+    # Grenze: Ist a offen gespeichert und verwirft ein Paket a, bekommt b mit gleicher oder geringerer Schwere
+    # keinen eigenen Eintrag. Bei offen bleibt a samt Text stehen, bei bedingt übernimmt a Status und Text.
+    text = {"beschreibung": "Neu"}
+    for status, change, expected in (
+            ("offen", {**text, "severity": "HIGH"}, ("a", "offen", "HIGH", "Meldung")),
+            ("offen", {**text, "severity": "LOW"}, ("a", "offen", "HIGH", "Meldung")),
+            ("bedingt", {**text, "offene_voraussetzung": "Herkunft"}, ("a", "bedingt", None, "Neu"))):
+        store = Store(base / f"grenze-{status}-{change.get('severity')}")
+        store.run(({"k1": 5}, [(["k1"], 5, "offen", "a", {"severity": "HIGH"})]))
+        store.run(*pair("verworfen", status, changes=[change]))
+        check(f"Grenze {status} {change.get('severity')}",
+              [(item["symbol"], item["status"], item.get("severity"), item["beschreibung"])
+               for item in store.items if item["zeile"] == 5], [expected])
+    # Ist a bedingt gespeichert, geht ein bedingtes b ebenso darin auf; ein offenes b macht a offen.
+    for status, change, expected in (
+            ("bedingt", {**text, "offene_voraussetzung": "Herkunft"}, ("a", "bedingt", "Meldung")),
+            ("offen", text, ("a", "offen", "Neu"))):
+        store = Store(base / f"grenze-aus-bedingt-{status}")
+        store.run(({"k1": 5}, [(["k1"], 5, "bedingt", "a", {"offene_voraussetzung": "Rolle"})]))
+        store.run(*pair("verworfen", status, changes=[change]))
+        check(f"Grenze aus bedingt, {status}", [(item["symbol"], item["status"], item["beschreibung"])
+                                                for item in store.items if item["zeile"] == 5], [expected])
     # Ein verworfener Fund einer anderen Stelle verdeckt keinen offenen, auch bei gleichem Namen.
     store = Store(base / "nachbar")
     neighbour = lambda first, second: (({"k1": 5, "k2": 9}, [(["k1"], 5, first, "a"), (["k2"], 9, second, "b")]),

@@ -89,8 +89,14 @@ und eine gefahrlose Prüfung durch den Betreiber. Bei `erledigt` nennt
 Fehlalarm. `belege` kann weitere projekt-relative `pfad:zeile`-Angaben enthalten.
 Haben mehrere Funde eines Laufs dieselbe Kennung, vergibt das Script
 unterscheidbare Werte. Ein Fund kann bei erneutem Auftreten mit demselben Fingerabdruck aktualisiert werden.
-Ein anderer Name an derselben Zeile ergibt einen eigenen Eintrag, auch neben einem verworfenen. Die
-Datei bleibt lokal, auch wenn sie nur scheinbar harmlose Details enthält.
+Meldet ein späterer Lauf dieselbe Zeile nur unter einem anderen Namen, entsteht ein eigener
+Eintrag, auch neben einem verworfenen. Innerhalb eines Laufs führt das Script Urteile
+mehrerer Pakete zu derselben Datei, Zeile und Fehlerklasse dagegen auch bei verschiedenen
+Namen zusammen, wenn die Zuordnung eindeutig ist. Trifft ein so zusammengeführter Fund auf
+einen offenen Eintrag, bekommt der anders benannte Fund bei gleicher oder geringerer Schwere
+keinen eigenen Eintrag, auch nicht als bedingter und selbst dann nicht, wenn das Urteil unter
+dem gespeicherten Namen verwirft. Die Einzelheiten stehen in der README unter „Statischer
+Sicherheits-Audit“. Die Datei bleibt lokal, auch wenn sie nur scheinbar harmlose Details enthält.
 
 Eine öffentliche Kurzliste ist für das Diff-Review nicht erforderlich. Falls
 ein Projekt sie zusätzlich braucht, darf jeder Eintrag ausschließlich

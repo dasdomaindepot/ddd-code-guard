@@ -282,15 +282,18 @@ eigenen Kandidaten. Die Gegenprüfung verwirft die Senke erst, wenn sie jeden We
 dorthin widerlegt hat. Dabei beurteilt ein Paket auch Schreibstellen, die Kandidaten
 eines anderen Pakets sind. Das Script führt solche Zusatzeinträge mit dem Fund an
 derselben Datei und Zeile mit derselben Fehlerklasse zusammen; gängige Synonyme wie
-„Cross-Site Scripting“ und „xss“ zählen als gleich. Benennt ein Paket die Klasse anders,
+„Cross-Site Scripting“ und „xss“ zählen als gleich. Das gilt auch, wenn die Pakete die
+Stelle verschieden benennen (`symbol`), solange jedes dort nur einen Namen nennt und nur ein
+Fund in Frage kommt. Benennt ein Paket die Klasse anders,
 entsteht trotzdem nur ein Fund, wenn es als `stelle` die `kandidat_id` nennt, die das
 Script dieser Schreibstelle gegeben hat. Andere Dateien und Zeilen bleiben immer eigene
 Funde, auch wenn ein Urteil eine ganze Gruppe umfasst. Eine andere Fehlerklasse an
 derselben Zeile bleibt ein eigener Fund, wenn die `stelle` fehlt oder ein Paket dort
 selbst mehrere Klassen unterscheidet. Nennt ein Paket an einer Zeile mehrere Funde
-derselben Klasse mit verschiedenen Namen, bleiben auch sie getrennt. Im Fund eines anderen
-Pakets geht davon nur der gleichnamige auf oder der einzige, der die `stelle` nennt. Im
-Zweifel stehen also zwei Funde da. Auch zwei
+derselben Klasse mit verschiedenen Namen, bleiben auch sie getrennt. Mit Urteilen anderer
+Pakete führt das Script sie nur bei gleichem Namen zusammen oder wenn die `stelle` genau
+einen davon zuordnet. Ein dritter Name aus einem anderen Paket wird sonst ein eigener Fund,
+unabhängig von der Reihenfolge der Pakete. Im Zweifel stehen also mehrere Funde da. Auch zwei
 Kandidaten der Suche an derselben Zeile bleiben getrennt, wenn die Urteile
 verschiedene Namen tragen.
 
@@ -323,11 +326,22 @@ Fund nur bei genau gleichem Fingerabdruck zu einem gespeicherten Eintrag. Heißt
 Stelle in einem späteren Lauf anders, entsteht deshalb ein zweiter Eintrag, und der alte
 bleibt unverändert stehen. Trifft ein neuer Fund einen erledigten oder verworfenen mit
 demselben Fingerabdruck, behält dieser seinen Status und der Report nennt
-ihn unter „Erneut gemeldete abgeschlossene Funde“. Ein Eintrag verdeckt keinen anders
-benannten Fund: Würde ein zusammengeführter Fund auf einen abgeschlossenen Eintrag oder
-einen offenen mit geringerer Schwere treffen, legt das Script das strengere Urteil unter
+ihn unter „Erneut gemeldete abgeschlossene Funde“. Ein abgeschlossener Eintrag oder ein
+offener mit geringerer Schwere verdeckt keinen anders benannten Fund: Würde ein
+zusammengeführter Fund auf ihn treffen, legt das Script das strengere Urteil unter
 seinem eigenen Namen daneben ab. Bei gleichem Namen bleibt ein offener Eintrag samt Schwere
-und Beschreibung stehen. Ältere Einträge mit einem vom
+und Beschreibung stehen.
+
+Eine Grenze bleibt: Ist eine Stelle unter Name a offen gespeichert und führt der Lauf ein
+Urteil zu a mit einem anders benannten Fund b zusammen, bekommt b bei gleicher oder
+geringerer Schwere keinen eigenen Eintrag, auch nicht als bedingter Fund. Das gilt selbst
+dann, wenn das Urteil zu a verwirft. Ist b offen, bleibt a mit seiner bisherigen
+Beschreibung offen, und der Text von b steht nur in der Ausgabedatei des Pakets. Ist b
+bedingt und a im Lauf verworfen, wird a bedingt und übernimmt den Text von b. Ist a
+bedingt gespeichert, geht b ebenso darin auf, ein offenes b macht a offen. Ein eigener
+Eintrag, den b aus einem früheren Lauf schon hat, bleibt bestehen.
+
+Ältere Einträge mit einem vom
 Agenten gelieferten Fingerabdruck bleiben samt Status erhalten; derselbe Fund kann
 daneben einmal neu erscheinen.
 

@@ -1135,10 +1135,13 @@ def merge_verdicts(checked):
     "checked" enthält je Paket (Einträge, gültige Urteile). Jedes Paket beurteilt alle
     Schreibstellen einer Senke, auch Kandidaten anderer Pakete. Ein Fund entsteht nur aus
     Urteilen mit gleicher Datei und Zeile. Zusatzeinträge gehen dort im Fund mit gleicher
-    Fehlerklasse auf, bei anders benannter Klasse nur über die kandidat_id der Stelle.
+    Fehlerklasse auf, auch unter anderem Namen, bei anders benannter Klasse nur über die
+    kandidat_id der Stelle.
     Nennt ein Paket an einer Stelle mehrere Namen, unterscheidet es die Funde bewusst: Sie werden
-    nie miteinander vereint und gehen im Fund eines anderen Pakets nur bei gleichem Namen auf
-    oder wenn genau einer davon die kandidat_id der Stelle nennt.
+    nie miteinander vereint. Ein anderer Name geht dann in keinem davon auf, und keiner davon in
+    einem anders benannten Fund, egal welches Paket zuerst kommt. Ausnahme: Die kandidat_id der
+    Stelle verbindet genau zwei Namen eindeutig. Ein anderer Name, der ohne sie zu mehreren
+    Funden passt, bleibt ebenfalls ein eigener Fund.
     Urteile über eigene Kandidaten verschiedener Pakete gelten nur bei zusätzlich gleichem
     Namen als ein Fund, innerhalb eines Pakets bleiben sie getrennt.
     Welches Urteil gilt, legt combine() fest: Eine einzelne Verwerfung darf keinen belegten Weg
@@ -1182,20 +1185,29 @@ def merge_verdicts(checked):
             return False
         if named_in(new, group):
             return True
-        # Unter anderem Namen nur, wenn das Paket hier keinen zweiten Namen nennt, der ebenso gut passt.
-        rivals = [item for item in verdicts if item["paket"] == new["paket"] and item["gleich"] == new["gleich"] and
-                  item["name"] != new["name"]]
-        if shares_site(new, group):
-            rivals = [item for item in rivals if shares_site(item, group)]
-        return new["art"] > 0 and not rivals
+        # Unter anderem Namen nur, wenn kein Paket einen der beteiligten Namen von einem weiteren unterscheidet,
+        # der ebenso gut passt. Das gilt für beide Seiten und unabhängig von der Reihenfolge der Pakete.
+        site = shares_site(new, group)
+        return new["art"] > 0 and not any(
+            not site or shares_site(rival, other)
+            for side, other in (([new], group), (group, [new]))
+            for item in side for rival in rivals.get((item["gleich"], item["name"]), ()))
 
+    # Je Stelle und Name die Urteile, die dasselbe Paket dort unter einem anderen Namen abgibt.
+    rivals = {}
+    for item in verdicts:
+        for other in verdicts:
+            if (item["paket"], item["gleich"]) == (other["paket"], other["gleich"]) and item["name"] != other["name"]:
+                rivals.setdefault((item["gleich"], item["name"]), []).append(other)
     groups = []
     for verdict in sorted(verdicts, key=order):
         matching = [group for group in groups if belongs(verdict, group)]
-        if matching:
-            min(matching, key=lambda group: (not shares_site(verdict, group), not named_in(verdict, group),
-                                             min(item["rang"] for item in group))).append(verdict)
+        certain = [group for group in matching if shares_site(verdict, group) or named_in(verdict, group)]
+        if certain or len(matching) == 1:
+            min(certain or matching, key=lambda group: (not shares_site(verdict, group), not named_in(verdict, group),
+                                                        min(item["rang"] for item in group))).append(verdict)
         else:
+            # Passt ein anderer Name zu mehreren Funden gleich gut, bleibt das Urteil ein eigener Fund.
             groups.append([verdict])
     # Verschieden benannte Klassen derselben kandidat_id vereinen. Führt ein Paket dort selbst
     # mehrere Funde auf, unterscheidet es die Klassen bewusst, und alle bleiben getrennt.
