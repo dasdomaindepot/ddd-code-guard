@@ -256,19 +256,30 @@ with tempfile.TemporaryDirectory() as directory:
         return [(item["fingerabdruck"], item["status"]) for item in store.items if item["zeile"] == 5]
 
     rejected_twice = ("verworfen", "verworfen")
+    # Nennt der erste Lauf nur einen der Namen offen, heißt der Eintrag so. Der andere wird kein Alias.
+    for first, own, new in ((("offen", "verworfen"), "a", "b"), (("verworfen", "offen"), "b", "a")):
+        store = Store(base / f"wechsel-getrennt-{own}")
+        for statuses, expected in (
+                (first, {own: "offen"}), (first, {own: "offen"}), (first[::-1], {own: "verworfen", new: "offen"}),
+                *((statuses, {own: "verworfen", new: "verworfen"}) for statuses in (rejected_twice, first, first[::-1]))):
+            store.run(*pair(*statuses))
+            check(f"Wechsel nach {first}: {statuses}", entries(store),
+                  [(value(name), status) for name, status in expected.items()])
+    # Nennt der erste Lauf beide Namen offen, bleibt es bei einem Eintrag.
     for first in (("offen", "verworfen"), ("verworfen", "offen")):
         store = Store(base / f"wechsel-{first[0]}")
-        # Im ersten Lauf bestimmt der eigene Kandidat den Wert, nicht das Urteil, das gewinnt.
+        # Bei gleichem Status bestimmt der eigene Kandidat den Wert.
         for statuses, names, expected in (
+                (("offen", "offen"), "ab", {"a": "offen"}),
                 (first, "ab", {"a": "offen"}), (first[::-1], "ab", {"a": "offen"}),
                 (rejected_twice, "ab", {"a": "verworfen"}),
                 # Beide Namen sind bekannt: Die Verwerfung gilt weiter, egal welcher Name wieder offen heißt.
                 (("verworfen", "offen"), "ab", {"a": "verworfen"}),
                 (("offen", "verworfen"), "ba", {"a": "verworfen"}),
                 (rejected_twice, "ab", {"a": "verworfen"}),
-                # Zwei neue Namen werden zusammen ein eigener Eintrag.
-                (("verworfen", "offen"), ("neu", "anders"), {"a": "verworfen", "neu": "offen"}),
-                (("offen", "verworfen"), "ab", {"a": "verworfen", "neu": "offen"})):
+                # Zwei neue Namen werden zusammen ein eigener Eintrag mit dem Namen des offenen Urteils.
+                (("verworfen", "offen"), ("neu", "anders"), {"a": "verworfen", "anders": "offen"}),
+                (("offen", "verworfen"), "ab", {"a": "verworfen", "anders": "offen"})):
             store.run(*pair(*statuses, names))
             check(f"Wechsel nach {first}: {statuses} {names}", entries(store),
                   [(value(name), status) for name, status in expected.items()])
@@ -350,7 +361,7 @@ with tempfile.TemporaryDirectory() as directory:
         check(f"Zwei Namen {names}, einer mit Kennung", described(judged(
             ({"k2": 7}, [(["k2"], 7, "verworfen", "d")]),
             ({"k1": 1}, [own, *(extra(name, {"stelle": "k2"} if name == "b" else {}) for name in names)]))),
-            [("c", "offen", "Fehler c"), ("d", "offen", "Fehler b")])
+            both_names)
     # Unterscheidet irgendein Paket den Namen der Zielgruppe von einem weiteren, geht ein dritter Name dort
     # nicht auf. Das gilt in jeder Reihenfolge der Pakete, sonst verdrängt er eine der Beschreibungen.
     def packet(number, *names, candidate=None, **changes):
@@ -467,6 +478,35 @@ with tempfile.TemporaryDirectory() as directory:
                              ("offen", ("a", 6, "verworfen", None))):
         store.run(lone((6, status, "b")))
         check(f"Bekannter Name {status}, danach {expected[2]}", brief(store), [expected])
+    # Ein Lauf führt „a offen“ oder „a bedingt“ mit einem schwächeren Urteil zu b zusammen: b wird kein Alias, und
+    # auch der Eintrag heißt nicht b. Nennt der nächste Lauf nur b, bleibt a mit eigenem Text stehen.
+    def beside(first, second):
+        """Zwei Pakete beurteilen Zeile 5 als (Status, Name, Abweichungen); dem ersten gehört der Kandidat."""
+        return (({"k1": 5}, [(["k1"], 5, *first)]), ({"k2": 1}, [(["k2"], 1, "verworfen", "c"), (["k2"], 5, *second)]))
+
+    own_text = {"beschreibung": "Eigener Text"}
+    for (status, change), weaker, existing, swapped, turned, line in itertools.product(
+            (("offen", {**own_text, "severity": "HIGH"}), ("bedingt", {**own_text, "offene_voraussetzung": "Rolle"})),
+            ("verworfen", "erledigt", "bedingt"), (False, True), (False, True), (False, True), (5, 6)):
+        if weaker == status or weaker == "bedingt" and existing:
+            continue  # Neben einem gespeicherten a bekommt ein bedingtes b schon im selben Lauf einen Eintrag.
+        name = f"Schwächeres b, a {status}, b {weaker}, {existing=} {swapped=} {turned=} {line=}"
+        store = Store(base / name)
+        if existing:
+            store.run(lone((5, status, "a", change)))
+        other = {"beschreibung": "Anderer Text", **({"offene_voraussetzung": "Herkunft"} if weaker == "bedingt" else {})}
+        packets = [(status, "a", change), (weaker, "b", other)]
+        packets = beside(*(packets[::-1] if swapped else packets))
+        store.run(*(packets[::-1] if turned else packets))
+        for attempt in (0, 1, 2):
+            if attempt:
+                store.run(lone((line, weaker, "b", other)))
+            check(f"{name}, Lauf {attempt}", ([
+                (item["symbol"], item["zeile"], item["status"], item.get("severity"), item["beschreibung"], "aliasse" in item)
+                for item in store.items if item["symbol"] != "c"], "**Verdikt:** RED" in store.report),
+                ([("a", 5, status, change.get("severity"), "Eigener Text", False),
+                  *([("b", line, weaker, None if weaker == "bedingt" else "ungeprüft", "Anderer Text", False)]
+                    if attempt else [])], status == "offen"))
     # Aliasse vergibt nur das Script, eine Angabe des Agenten zählt nicht.
     check("Alias vom Agenten", audit.normalize_finding({"aliasse": [value("b")], "symbol": "a"}), {"symbol": "a"})
     # Ein bekannter Name verdeckt trotzdem keine höhere Schwere.
@@ -537,6 +577,24 @@ with tempfile.TemporaryDirectory() as directory:
             store.run(lone(*(following[::-1] if flipped else following)))
             check(name, sorted((item["zeile"], item["status"]) for item in store.items), sorted(expected))
             check(f"{name}, Kennungen", len({item["fingerabdruck"] for item in store.items}), len(expected))
+    # Grenze: Meldet ein Lauf statt des einzigen Eintrags nur einen anderen Fund gleichen Namens auf anderer Zeile,
+    # überschreibt ein Statuswechsel Status und Text; abgeschlossene Einträge bleiben, auch bei höherer Schwere.
+    kinds = {"LOW": ("offen", {"severity": "LOW"}), "HIGH": ("offen", {"severity": "HIGH"}),
+             "bedingt": ("bedingt", {"offene_voraussetzung": "Rolle"}), "verworfen": ("verworfen", {}), "erledigt": ("erledigt", {})}
+    for old_kind, new_kind in itertools.product(kinds, repeat=2):
+        name = f"Anderer Fund, {old_kind} dann {new_kind}"
+        (old_status, old_change), (new_status, new_change) = kinds[old_kind], kinds[new_kind]
+        store = Store(base / name)
+        store.run(lone((5, old_status, "a", {**old_change, "beschreibung": "Alt"})))
+        store.run(lone((9, new_status, "a", {**new_change, "beschreibung": "Neu"})))
+        kept, taken = (5, old_status, "Alt"), (9, new_status, "Neu")
+        closed = old_status in audit.CLOSED
+        expected = [kept] if closed or old_status == new_status else [taken]
+        if (old_kind, new_kind) == ("LOW", "HIGH"):
+            expected = [kept, taken]
+        check(name, [(item["zeile"], item["status"], item["beschreibung"]) for item in store.items], expected)
+        if closed and new_status == "offen":
+            check(f"{name}, Report", f"- {value('a')}: bleibt {old_status}, in diesem Lauf als offen gemeldet" in store.report, True)
     # Mit höherer Schwere wird auf keiner Zeile etwas verdeckt, auch wenn sie nach der Verschiebung verworfen heißt.
     store = Store(base / "verschoben-schwerer")
     store.run(lone((4, "offen", "a"), (5, "verworfen", "a")))
@@ -567,6 +625,54 @@ with tempfile.TemporaryDirectory() as directory:
                     lost.append((sequence, item["symbol"], item["zeile"]))
             stored = after
     check("Verlorene offene Funde", lost[:3], [])
+
+    # Dasselbe mit zusammengeführten Läufen und Aliassen, alle Folgen aus drei Läufen. Ein gespeicherter offener oder
+    # bedingter Eintrag verliert Status und Text nur durch ein Urteil unter seinem Namen oder unter einem, den ein
+    # früherer Lauf an derselben Zeile neben einem bekannten Namen und mindestens so streng beurteilt hat.
+    options = [("offen", {"severity": "HIGH"}), ("bedingt", {"offene_voraussetzung": "Rolle"}), ("verworfen", {})]
+    runs = [(lone((line, status, name, {**change, "beschreibung": f"{name} allein"})),) for status, change in options
+            for name, line in (("a", 5), ("b", 5), ("b", 6))] + [
+        beside(*((status, name, {**change, "beschreibung": f"{name} gemeinsam"}) for name, (status, change) in zip(names, chosen)))
+        for names in ("ab", "ba") for chosen in itertools.product(options, repeat=2)]
+    results, order, lost, learned = [judged(*packets) for packets in runs], audit.FINDING_STATUS.index, [], 0
+    for sequence in itertools.product(range(len(runs)), repeat=3):
+        stored, trusted = {}, {}
+        for number in sequence:
+            verdicts = [item for finding in results[number] for item in finding["urteile"]]
+            findings = audit.assign_fingerprints(results[number], stored)
+            after = {item["fingerabdruck"]: item for item in audit.merge_findings(stored, findings)}
+            for key, before in stored.items():
+                changed = [after[key].get(field) != before.get(field) for field in ("status", "severity", "beschreibung")]
+                if before["status"] in ("offen", "bedingt") and any(changed) and not any(
+                        item["fingerabdruck"] in trusted[key] and item["status"] == after[key]["status"] for item in verdicts):
+                    lost.append(("gespeichert", sequence, before["symbol"]))
+            # Jedes offene Urteil steht offen im Speicher, außer einer seiner bekannten Namen ist abgeschlossen.
+            for finding in findings:
+                kept = after[finding["fingerabdruck"]]
+                for item in finding["urteile"]:
+                    if item["status"] == "offen" and kept["status"] != "offen" and not (
+                            finding["fingerabdruck"] in stored and item["fingerabdruck"] in trusted[finding["fingerabdruck"]]):
+                        lost.append(("gemeldet", sequence, item["symbol"]))
+            if {item["fingerabdruck"] for item in verdicts if item["status"] == "offen"} - {
+                    item["fingerabdruck"] for finding in findings for item in finding["urteile"]}:
+                lost.append(("ohne Fund", sequence))
+            named = {audit.fingerprint_of(entry) for entry in after.values()}
+            for key, entry in after.items():
+                known = trusted.setdefault(key, {audit.fingerprint_of(entry)})
+                # Ein neuer Eintrag trägt einen Namen, den ein Urteil mit seinem Status genannt hat.
+                if key not in stored and not any(audit.fingerprint_of(item) == audit.fingerprint_of(entry) and
+                                                 item["status"] == entry["status"] for item in verdicts):
+                    lost.append(("falsch benannt", sequence, entry["symbol"]))
+                for item in verdicts:
+                    # Ein Name mit eigenem Eintrag gehört zu keinem anderen.
+                    if item["fingerabdruck"] not in named and order(item["status"]) <= order(entry["status"]) and any(
+                            other["fingerabdruck"] in known for other in verdicts if other["zeile"] == item["zeile"]):
+                        known.add(item["fingerabdruck"])
+                if not set(entry.get("aliasse", ())) <= known:
+                    lost.append(("fremder Alias", sequence, entry["symbol"]))
+                learned += "aliasse" in entry
+            stored = after
+    check("Verlorene offene Funde bei zusammengeführten Läufen", (lost[:3], learned > 0), ([], True))
 
     # Bestehende Fundspeicher ohne Aliasse bleiben Byte für Byte gleich, ungültige Aliasse brechen ab.
     store = Store(base / "altbestand-ohne-aliasse")
@@ -604,8 +710,8 @@ with tempfile.TemporaryDirectory() as directory:
     for name, change in (("Kennung", {"fehlerklasse": "ungeschützte Ausgabe", "stelle": "k1"}),
                          ("Synonym", {"fehlerklasse": "Cross-Site Scripting"})):
         store = Store(base / f"klasse-{name}")
-        for statuses, expected in ((("verworfen", "offen"), "offen"), (("offen", "verworfen"), "offen"),
-                                   (rejected_twice, "verworfen")):
+        for statuses, expected in ((("offen", "offen"), "offen"), (("verworfen", "offen"), "offen"),
+                                   (("offen", "verworfen"), "offen"), (rejected_twice, "verworfen")):
             store.run(*pair(*statuses, changes=[change]))
             check(f"Klasse über {name}, {statuses}", entries(store), [(value("a"), expected)])
         # Klasse und Name sind schon gemeinsam zugeordnet: Die Verwerfung bleibt. Eine neue Klasse steht daneben.
@@ -627,7 +733,7 @@ with tempfile.TemporaryDirectory() as directory:
     # Derselbe Ablauf mit dem ganzen Script und zwei Paketen: andere Klasse, anderer Name, wechselnde Urteile.
     root, place = base / "laeufe", (row(3), 2)
     renamed = {"fehlerklasse": "Ungeschützte Ausgabe", "symbol": "Reihe03::speichern"}
-    workspace, *_ = run(root, files=files, verdicts={"1": {f"{row(3)}:2": rejected}, "2": {f"{row(3)}:2": renamed}})
+    workspace, *_ = run(root, files=files, verdicts={"1": {}, "2": {f"{row(3)}:2": renamed}})
     lines = (root / "docs/security/findings.jsonl").read_text().splitlines()
     first = [item for item in map(json.loads, lines) if (item["datei"], item["zeile"]) == place]
     check("Ganzer Lauf", [(item["fehlerklasse"], item["status"]) for item in first], [("xss", "offen")])

@@ -439,12 +439,16 @@ def combine(verdicts):
     """Macht aus den Urteilen zu einer Stelle einen Fund.
 
     Es gilt das strengste Urteil, bei Gleichstand das erste. Klasse, Name und Fingerabdruck
-    kommen immer aus dem ersten, damit sie nicht davon abhängen, welches Urteil gewinnt.
+    kommen aus dem ersten Urteil mit dem geltenden Status, unabhängig von der Schwere: Hieße ein
+    offener Fund wie ein verworfenes Urteil, schlösse ihn dessen Wiederholung im nächsten Lauf.
+    Sind alle Urteile abgeschlossen, zählt das erste.
     "urteile" behält die einzelnen Urteile bis zum Abgleich mit dem Fundspeicher.
     """
-    finding = {**min(verdicts, key=strictness),
+    strictest = min(verdicts, key=strictness)
+    named = next(item for item in verdicts if item["status"] == strictest["status"] or strictest["status"] in CLOSED)
+    finding = {**strictest,
                "kandidaten": list(dict.fromkeys(name for item in verdicts for name in item["kandidaten"])),
-               **{key: verdicts[0][key] for key in ("fehlerklasse", "symbol", "fingerabdruck")}, "urteile": verdicts}
+               **{key: named[key] for key in ("fehlerklasse", "symbol", "fingerabdruck")}, "urteile": verdicts}
     finding.pop("stelle", None)
     return finding
 
@@ -534,7 +538,8 @@ def assign_fingerprints(findings, previous):
 
     Weitere Funde mit gleichem Fingerabdruck erhalten eine laufende Nummer. Führt der Lauf
     mehrere Namen zu einem Fund zusammen, lernt dessen Eintrag die übrigen als Aliasse, sofern
-    Name und Eintrag eindeutig sind.
+    Name und Eintrag eindeutig sind. Bleibt der Eintrag offen oder bedingt, lernt er keinen Namen
+    mit einem schwächeren Urteil: Dessen Wiederholung würde ihn sonst schließen oder herabstufen.
     """
     owners, groups, result = known_names(previous), {}, []
     parts = [part for finding in findings for part in split_known(finding, owners)]
@@ -559,8 +564,12 @@ def assign_fingerprints(findings, previous):
                     number += 1
                 value, number = numbered(number), number + 1
             finding = {**finding, "fingerabdruck": value}
-            if len(group) == 1 and len(stored) < 2 and value == base and group[0][1]:
-                finding["aliasse"] = group[0][1]
+            learned = group[0][1]
+            if finding["status"] not in CLOSED and not (entry and entry["status"] in CLOSED):
+                weaker = {item["fingerabdruck"] for item in finding.get("urteile", ()) if item["status"] != finding["status"]}
+                learned = [name for name in learned if name not in weaker]
+            if len(group) == 1 and len(stored) < 2 and value == base and learned:
+                finding["aliasse"] = learned
             result.append(finding)
     return result
 

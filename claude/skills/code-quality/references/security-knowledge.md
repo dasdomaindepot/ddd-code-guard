@@ -94,8 +94,9 @@ Fehlerklasse auch bei verschiedenen Namen zusammen, wenn die Zuordnung eindeutig
 Fingerabdrücke der übrigen Namen stehen dann im optionalen Feld `aliasse` des Eintrags (Liste
 aus `sha256:`-Werten, vergibt nur das Script). Über Läufe hinweg gehört ein Fund nur über den
 Fingerabdruck oder einen Alias zu einem Eintrag, nie über Zeile, Zeilentext oder Fehlerklasse
-allein. Eine Verwerfung gilt auch für die Aliasse. Ein offener oder bedingter Fund unter
-einem unbekannten Namen bekommt immer einen eigenen Eintrag, ein offener mit bekanntem Namen
+allein. Eine Verwerfung gilt auch für die Aliasse. Ein offener oder bedingter Eintrag lernt nur
+Namen, deren Urteile seinen Status haben, nie die verworfener oder erledigter Urteile. Ein
+offener oder bedingter Fund unter einem unbekannten Namen bekommt immer einen eigenen Eintrag, ein offener mit bekanntem Namen
 und höherer Schwere als der offene Eintrag ebenso. Bei mehreren gleichnamigen Funden schließt
 oder verdeckt das Script einen offenen nur bei eindeutiger Zuordnung, im Zweifel bleiben
 mehrere Einträge stehen. Einträge ohne `aliasse` gelten unverändert. Die Einzelheiten stehen

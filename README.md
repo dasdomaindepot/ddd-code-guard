@@ -299,9 +299,10 @@ verschiedene Namen tragen.
 
 Beim Zusammenführen gilt das strengste Urteil in der Reihenfolge offen, bedingt,
 erledigt, verworfen, bei offenen Funden die höchste Schwere. Klasse, Name und
-Fingerabdruck stammen dagegen aus dem Urteil des Pakets, dem der Kandidat gehört,
-sonst aus dem ersten. Der Report nennt die Zahl der zusammengeführten Stellen und bei
-widersprüchlichen Urteilen Datei:Zeile und den Status je Paket.
+Fingerabdruck stammen aus dem ersten Urteil mit dem geltenden Status, bei abgeschlossenen
+aus dem ersten überhaupt. Das Paket, dem der Kandidat gehört, geht dabei vor. Der Report
+nennt die Zahl der zusammengeführten Stellen und bei widersprüchlichen Urteilen Datei:Zeile
+und den Status je Paket.
 
 Vor der Dublettenstufe nummeriert das Script die Kandidaten der Suche mit
 `kandidat_id`. Der Agent nennt nur Gruppen dieser IDs, den Originaltext setzt das
@@ -328,12 +329,19 @@ allein ordnen nie zu.
 - **Aliasse:** Führt ein Lauf Urteile mit verschiedenen Namen zu einem Eintrag zusammen,
   speichert das Script die Fingerabdrücke der übrigen Namen in dessen Feld `aliasse`. Später
   zählt jeder dieser Namen wie der des Eintrags, eine Verwerfung bleibt also bestehen und
-  gilt für alle. Hat ein Name schon einen eigenen Eintrag, nennt ihn der Lauf in mehreren
-  Funden oder hat der Name des Eintrags mehrere Funde, lernt das Script keinen Alias.
+  gilt für alle. Bleibt der Eintrag offen oder bedingt, werden nur Namen gespeichert, deren
+  Urteile denselben Status haben: Ein verworfenes oder erledigtes Urteil wird dort nie zum
+  Alias, denn seine Wiederholung würde den Eintrag sonst schließen. Ein abgeschlossener Eintrag
+  lernt die Namen abgeschlossener Urteile. Keinen Alias lernt das Script außerdem, wenn
+  - der Name schon zu einem Eintrag gehört oder der Lauf ihn in mehreren Funden nennt,
+  - der Lauf zum Namen des Eintrags mehrere Funde nennt,
+  - zum Namen des Eintrags mehrere Einträge gespeichert sind oder gerade ein weiterer entsteht.
 - **Unbekannter Name:** Ein offener oder bedingter Fund unter einem Namen, den der Eintrag
   nicht kennt, bekommt immer einen eigenen Eintrag, auch bei gleicher oder geringerer Schwere
-  und auch, wenn der Lauf ihn mit dem bekannten Namen zusammengeführt hat. Ein erledigtes oder
-  verworfenes Urteil unter unbekanntem Namen geht im Eintrag auf, sein Name wird Alias.
+  und auch, wenn der Lauf ihn mit dem bekannten Namen zusammengeführt hat. Hat der Lauf ein
+  erledigtes oder verworfenes Urteil unter unbekanntem Namen mit genau einem bekannten Eintrag
+  zusammengeführt, bekommt es keinen eigenen Eintrag. Meldet ein späterer Lauf nur diesen Namen und
+  ist er kein Alias geworden, entsteht ein eigener Eintrag, und der offene bleibt stehen.
 - **Höhere Schwere:** Ein offener Eintrag behält bei gleicher oder geringerer Schwere seine
   Schwere und Beschreibung. Meldet ein Lauf denselben Namen mit höherer Schwere, entsteht
   ein weiterer Eintrag mit eigener Schwere und Beschreibung.
@@ -358,10 +366,19 @@ Im Zweifel entsteht ein weiterer Eintrag, und der offene bleibt stehen. Findet a
 kein Lauf eine eindeutige Zuordnung, setzt man den Status in `findings.jsonl` von Hand auf
 `verworfen` oder `erledigt`.
 
-Eine Grenze bleibt: Meldet ein Lauf einen bekannten Eintrag nicht mehr, dafür aber einen
-anderen Fund mit demselben Namen und höchstens gleicher Schwere, hält das Script ihn für
-den alten auf verschobener Zeile. Der Eintrag behält dann seinen Text und, falls er
-abgeschlossen war, seinen Status.
+Eine Grenze bleibt: Kennt das Script zu einem Namen nur einen Eintrag und meldet ein Lauf statt
+seiner einen einzigen anderen Fund mit demselben Namen oder einem Alias, hält das Script ihn für
+den alten auf verschobener Zeile:
+
+- Ein offener Eintrag behält Status und Text, wenn der andere Fund offen ist und höchstens
+  gleiche Schwere hat. Höhere Schwere bekommt einen eigenen Eintrag. Ein bedingter Eintrag
+  bleibt ebenso stehen, wenn der andere Fund bedingt ist.
+- Wechselt der Status, werden Status und Text des Eintrags überschrieben: Ist der andere Fund
+  verworfen, erledigt oder bedingt, wird ein offener Eintrag dadurch geschlossen oder
+  herabgestuft. Ein bedingter Eintrag wird ebenso geschlossen oder offen.
+- Ein abgeschlossener Eintrag behält Status und Text immer, auch wenn der andere Fund offen ist
+  und eine höhere Schwere hat. Der Report nennt ihn dann unter „Erneut gemeldete abgeschlossene
+  Funde“.
 
 Einträge ohne `aliasse` aus früheren Läufen gelten unverändert weiter. Ältere Einträge mit einem vom
 Agenten gelieferten Fingerabdruck bleiben samt Status erhalten; derselbe Fund kann
