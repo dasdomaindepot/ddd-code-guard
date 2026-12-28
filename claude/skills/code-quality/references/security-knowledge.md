@@ -92,10 +92,12 @@ unterscheidbare Werte. Ein Fund kann bei erneutem Auftreten mit demselben Finger
 Meldet ein späterer Lauf dieselbe Zeile nur unter einem anderen Namen, entsteht ein eigener
 Eintrag, auch neben einem verworfenen. Innerhalb eines Laufs führt das Script Urteile
 mehrerer Pakete zu derselben Datei, Zeile und Fehlerklasse dagegen auch bei verschiedenen
-Namen zusammen, wenn die Zuordnung eindeutig ist. Trifft ein so zusammengeführter Fund auf
-einen offenen Eintrag, bekommt der anders benannte Fund bei gleicher oder geringerer Schwere
+Namen zusammen, wenn die Zuordnung eindeutig ist. Den Namen stellt
+das Urteil über den eigenen Kandidaten, sonst das erste. Ist das der Name eines offen
+gespeicherten Eintrags, bekommt der anders benannte Fund bei gleicher oder geringerer Schwere
 keinen eigenen Eintrag, auch nicht als bedingter und selbst dann nicht, wenn das Urteil unter
-dem gespeicherten Namen verwirft. Die Einzelheiten stehen in der README unter „Statischer
+dem gespeicherten Namen verwirft. Stellt dagegen der neue, anders benannte Fund den Namen,
+bekommt er einen eigenen Eintrag. Die Einzelheiten stehen in der README unter „Statischer
 Sicherheits-Audit“. Die Datei bleibt lokal, auch wenn sie nur scheinbar harmlose Details enthält.
 
 Eine öffentliche Kurzliste ist für das Diff-Review nicht erforderlich. Falls

@@ -400,6 +400,36 @@ with tempfile.TemporaryDirectory() as directory:
         store.run(*pair("verworfen", status, changes=[change]))
         check(f"Grenze aus bedingt, {status}", [(item["symbol"], item["status"], item["beschreibung"])
                                                 for item in store.items if item["zeile"] == 5], [expected])
+    # Umgekehrte Richtung: Stellt b als eigener Kandidat den Namen, bekommt b immer einen eigenen Eintrag.
+    # Das Urteil zu a wird abgetrennt und schließt den gespeicherten Eintrag a.
+    def reversed_pair(status, change, other=("verworfen", {"beschreibung": "Geprüft"}), line=5):
+        return (({"k1": line}, [(["k1"], line, status, "b", {**text, **change})]),
+                ({"k2": 1}, [(["k2"], 1, "verworfen", "c"), (["k2"], line, other[0], "a", other[1])]))
+
+    def texts(store):
+        return [(item["symbol"], item["zeile"], item["status"], item.get("severity"), item["beschreibung"])
+                for item in store.items if item["symbol"] in ("a", "b")]
+
+    for before, saved in (("offen", {"severity": "HIGH"}), ("bedingt", {"offene_voraussetzung": "Rolle"})):
+        for status, change in (("offen", {"severity": "HIGH"}), ("offen", {"severity": "LOW"}),
+                               ("bedingt", {"offene_voraussetzung": "Herkunft"})):
+            name = f"Grenze umgekehrt, a {before}, b {status} {change.get('severity')}"
+            store = Store(base / name)
+            store.run(({"k1": 5}, [(["k1"], 5, before, "a", saved)]))
+            for attempt in (1, 2):
+                store.run(*reversed_pair(status, change))
+                check(f"{name}, Lauf {attempt}", texts(store), [
+                    ("a", 5, "verworfen", None, "Geprüft"), ("b", 5, status, change.get("severity"), "Neu")])
+    # Auf anderer Zeile oder mit strengerem Urteil zu a bleibt der Eintrag a stehen, b trägt das strengste Urteil.
+    for case, packets, expected in (
+            ("andere Zeile", reversed_pair("offen", {"severity": "LOW"}, line=6), ("b", 6, "offen", "LOW", "Neu")),
+            ("strengeres a", reversed_pair("offen", {"severity": "LOW"},
+                                           ("offen", {"severity": "HIGH", "beschreibung": "Schwerer"})),
+             ("b", 5, "offen", "HIGH", "Schwerer"))):
+        store = Store(base / f"grenze-umgekehrt-{case}")
+        store.run(({"k1": 5}, [(["k1"], 5, "offen", "a", {"severity": "MEDIUM"})]))
+        store.run(*packets)
+        check(f"Grenze umgekehrt, {case}", texts(store), [("a", 5, "offen", "MEDIUM", "Meldung"), expected])
     # Ein verworfener Fund einer anderen Stelle verdeckt keinen offenen, auch bei gleichem Namen.
     store = Store(base / "nachbar")
     neighbour = lambda first, second: (({"k1": 5, "k2": 9}, [(["k1"], 5, first, "a"), (["k2"], 9, second, "b")]),

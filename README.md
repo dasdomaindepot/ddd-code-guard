@@ -332,14 +332,22 @@ zusammengeführter Fund auf ihn treffen, legt das Script das strengere Urteil un
 seinem eigenen Namen daneben ab. Bei gleichem Namen bleibt ein offener Eintrag samt Schwere
 und Beschreibung stehen.
 
-Eine Grenze bleibt: Ist eine Stelle unter Name a offen gespeichert und führt der Lauf ein
-Urteil zu a mit einem anders benannten Fund b zusammen, bekommt b bei gleicher oder
-geringerer Schwere keinen eigenen Eintrag, auch nicht als bedingter Fund. Das gilt selbst
-dann, wenn das Urteil zu a verwirft. Ist b offen, bleibt a mit seiner bisherigen
-Beschreibung offen, und der Text von b steht nur in der Ausgabedatei des Pakets. Ist b
-bedingt und a im Lauf verworfen, wird a bedingt und übernimmt den Text von b. Ist a
-bedingt gespeichert, geht b ebenso darin auf, ein offenes b macht a offen. Ein eigener
-Eintrag, den b aus einem früheren Lauf schon hat, bleibt bestehen.
+Eine Grenze bleibt: Eine Stelle ist unter Name a offen oder bedingt gespeichert, und der
+Lauf führt ein Urteil zu a mit einem neuen, anders benannten Fund b zusammen. Dann
+entscheidet, wessen Name nach der Regel oben für die zusammengeführte Stelle gilt:
+
+- **Name a:** Ist a offen gespeichert, bekommt b bei gleicher oder geringerer Schwere keinen
+  eigenen Eintrag, auch nicht als bedingter Fund und selbst dann nicht, wenn das Urteil zu a
+  verwirft. Ist b offen, bleibt a mit seiner bisherigen Beschreibung offen, und der Text
+  von b steht nur in der Ausgabedatei des Pakets. Ist b bedingt und a im Lauf verworfen,
+  wird a bedingt und übernimmt den Text von b. Ist a bedingt gespeichert, geht b ebenso
+  darin auf, ein offenes b macht a offen.
+- **Name b:** b bekommt immer einen eigenen Eintrag. Das Urteil zu a wird abgetrennt und
+  führt den Eintrag a fort, eine Verwerfung schließt ihn also. Liegt die Stelle inzwischen auf
+  einer anderen Zeile oder ist das Urteil zu a strenger als der offene Eintrag, bleibt a
+  unverändert, und das strengste Urteil steht unter b.
+
+Ein eigener Eintrag, den b aus einem früheren Lauf schon hat, bleibt bestehen.
 
 Ältere Einträge mit einem vom
 Agenten gelieferten Fingerabdruck bleiben samt Status erhalten; derselbe Fund kann

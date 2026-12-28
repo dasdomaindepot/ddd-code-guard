@@ -1146,6 +1146,8 @@ def merge_verdicts(checked):
     Namen als ein Fund, innerhalb eines Pakets bleiben sie getrennt.
     Welches Urteil gilt, legt combine() fest: Eine einzelne Verwerfung darf keinen belegten Weg
     verdecken. Zuerst steht dabei das Urteil über den eigenen Kandidaten.
+    Wann ein anders benanntes Urteil neben einem gespeicherten Eintrag ein eigener Fund wird und
+    wann nicht, legt erst split_stored() fest.
     """
     verdicts, places = [], {}
     for entries, _ in checked:
