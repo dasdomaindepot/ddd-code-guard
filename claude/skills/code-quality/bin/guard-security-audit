@@ -391,7 +391,7 @@ def normalize_finding(entry):
     if not isinstance(entry, dict):
         return entry
     finding = {key: value for key, value in entry.items()
-               if key != "fingerabdruck" and not (value is None and key in ("severity", "belege"))}
+               if key not in ("fingerabdruck", "aliasse") and not (value is None and key in ("severity", "belege"))}
     if "begruendung" in finding:
         reason = finding.pop("begruendung")
         finding["begründung"] = finding.get("begründung") or reason
@@ -428,28 +428,6 @@ def class_name(text):
     return CLASS_SYNONYMS.get(name, name)
 
 
-def separate_duplicates(findings, previous):
-    """Gibt verschiedenen Funden mit gleichem Fingerabdruck eigene, stabile Werte.
-
-    Weitere Funde erhalten in Zeilenfolge eine laufende Nummer. Ein offener Fund meidet
-    dabei Werte gespeicherter abgeschlossener Funde, solange ein anderer frei ist.
-    """
-    groups, result = {}, []
-    for finding in findings:
-        groups.setdefault(finding["fingerabdruck"], []).append(finding)
-    for base, group in groups.items():
-        free, value = [], base
-        while len(free) < len(group) or value in previous:
-            free.append(value)
-            value = "sha256:" + hashlib.sha256(f"{base}#{len(free) + 1}".encode()).hexdigest()
-        for finding in sorted(group, key=lambda item: item["zeile"]):
-            closed = finding["status"] in CLOSED
-            chosen = min(free, key=lambda item: item in previous and (previous[item]["status"] in CLOSED) != closed)
-            free.remove(chosen)
-            result.append({**finding, "fingerabdruck": chosen})
-    return result
-
-
 def strictness(finding):
     """Ordnet Urteile, das strengste zuerst: Reihenfolge von FINDING_STATUS, bei offen die höchste Schwere."""
     # Nur bei offen ist severity geprüft; abgeschlossene Urteile können dort alles enthalten.
@@ -471,44 +449,120 @@ def combine(verdicts):
     return finding
 
 
-def hides(stored, verdict):
-    """Prüft, ob merge_findings() ein offenes oder bedingtes Urteil hinter diesem Eintrag verschwinden ließe."""
-    return (stored is not None and stored["status"] != "bedingt" and verdict["status"] not in CLOSED and
-            strictness(verdict) < strictness(stored))
+def known_names(previous):
+    """Nennt zu jedem gespeicherten Fingerabdruck und Alias den Eintrag; mehrdeutige Aliasse gelten nicht."""
+    owners = {}
+    for key, entry in previous.items():
+        for name in entry.get("aliasse", ()):
+            owners.setdefault(name, set()).add(key)
+    return {**{name: min(keys) for name, keys in owners.items() if len(keys) == 1}, **{key: key for key in previous}}
 
 
-def split_stored(finding, previous):
-    """Trennt anders benannte Urteile ab, die der gespeicherte Eintrag des Funds verdecken würde.
+def split_known(finding, owners):
+    """Teilt einen Fund nach den gespeicherten Einträgen, die seine Urteile nennen.
 
-    Ein gespeicherter Eintrag gilt nur für seinen eigenen Namen. Ist er abgeschlossen oder offen
-    mit geringerer Schwere, wird ein strengeres Urteil mit anderem Namen ein eigener Fund. Ist
-    die Stelle unter dem anderen Namen schon offen gespeichert, führt das Urteil diesen Eintrag
-    weiter und kann ihn auch abschließen.
+    Ein Eintrag gilt nur für seine bekannten Namen. Ein offenes oder bedingtes Urteil unter einem
+    Namen, den er nicht kennt, wird ein eigener Fund: Sonst ginge es mit dem Eintrag verloren.
     """
-    verdicts = finding.get("urteile")
+    verdicts, parts = finding.get("urteile"), {}
     if not verdicts:
-        return [finding]
-    stored, base, names = previous.get(finding["fingerabdruck"]), verdicts[0]["fingerabdruck"], set()
+        return [{**finding, "fingerabdruck": owners.get(finding["fingerabdruck"], finding["fingerabdruck"])}]
     for item in verdicts:
-        own = previous.get(item["fingerabdruck"])
-        continues = (own is not None and own["status"] not in CLOSED and not hides(own, item) and
-                     (own["datei"], own["zeile"]) == (item["datei"], item["zeile"]))
-        if item["fingerabdruck"] != base and (hides(stored, item) or continues):
-            names.add(item["fingerabdruck"])
-    parts = {}
-    for item in verdicts:
-        parts.setdefault(item["fingerabdruck"] if item["fingerabdruck"] in names else base, []).append(item)
-    return [combine(part) for part in parts.values()]
+        parts.setdefault(owners.get(item["fingerabdruck"]), []).append(item)
+    rest = parts.pop(None, [])
+    if len(parts) == 1:
+        for part in parts.values():
+            part += [item for item in rest if item["status"] in CLOSED]
+        rest = [item for item in rest if item["status"] not in CLOSED]
+    return [*({**combine(sorted(part, key=lambda item: item["fingerabdruck"] != owner)), "fingerabdruck": owner}
+              for owner, part in parts.items()), *([combine(rest)] if rest else [])]
+
+
+def pair_entries(findings, stored):
+    """Ordnet gleichnamige Funde eines Laufs den gespeicherten Einträgen dieses Namens zu.
+
+    Liefert (Fund, Eintrag oder None für einen neuen) in Zeilenfolge. Gleiche Zeilen gehen vor,
+    danach zählt die Zeilenfolge. Ob sich Zeilen verschoben haben, ist nicht bekannt. Deshalb
+    schließt oder verdeckt ein Paar einen offenen Fund nur, wenn die Zuordnung eindeutig ist.
+    Im Zweifel entsteht ein neuer Eintrag.
+    """
+    def closed(item):
+        return item["status"] in CLOSED
+
+    lines, old_lines = [item["zeile"] for item in findings], [item.get("zeile") for item in stored]
+    # Der Lauf nennt jede gespeicherte Zeile: Eine Verschiebung ist dann unwahrscheinlich.
+    complete = (set(old_lines) <= set(lines) and
+                all(len(set(group)) == len(group) for group in (lines, old_lines)))
+    # Zusätzlich ist keine Zeile neu, und was offen gespeichert ist, bleibt offen.
+    unchanged = complete and len(lines) == len(old_lines) and (
+        {item["zeile"] for item in stored if not closed(item)} <= {item["zeile"] for item in findings if not closed(item)})
+    # Auch ohne gleiche Zeilen eindeutig: Alle Einträge sind abgeschlossen oder kein Fund ist mehr offen.
+    all_closed = all(map(closed, stored)) and len(findings) <= len(stored)
+    none_open = all(item["status"] != "offen" for item in findings) and len(findings) >= len(stored)
+    single = len(findings) == len(stored) == 1
+
+    def fits(new, old):
+        same_line = new["zeile"] == old.get("zeile")
+        if closed(new) and closed(old):
+            return True
+        if new["status"] == old["status"]:  # Ein Eintrag mit geringerer Schwere verdeckt den Fund nicht.
+            return strictness(new) >= strictness(old)
+        if closed(old):
+            return all_closed or same_line and unchanged
+        return single or same_line and complete or new["status"] != "offen" and none_open
+
+    pairs, waiting = [], sorted(findings, key=lambda item: (item["zeile"], strictness(item)))
+    free = sorted(stored, key=lambda item: item.get("zeile") or 0)
+    for by_line in (True, False):
+        # Gibt es mehr Funde als Einträge, ist offen, welcher davon neu ist: Alle offenen bleiben sichtbar.
+        crowded, left = not by_line and len(waiting) > len(free), []
+        for item in waiting:
+            fitting = [old for old in free if fits(item, old) and (
+                item["zeile"] == old.get("zeile") if by_line else closed(item) or not crowded)]
+            if fitting:
+                chosen = min(fitting, key=lambda old: (old["status"] != item["status"], strictness(old) != strictness(item)))
+                free.remove(chosen)
+                pairs.append((item, chosen))
+            else:
+                left.append(item)
+        waiting = left
+    return sorted([*pairs, *((item, None) for item in waiting)], key=lambda pair: pair[0]["zeile"])
 
 
 def assign_fingerprints(findings, previous):
-    """Ordnet Funde den gespeicherten zu, nur über den genau gleichen Fingerabdruck."""
-    while True:
-        assigned = separate_duplicates(findings, previous)
-        parts = [split_stored(finding, previous) for finding in assigned]
-        if all(len(part) == 1 for part in parts):
-            return assigned
-        findings = [finding for part in parts for finding in part]
+    """Ordnet Funde den gespeicherten zu, nur über gespeicherte Fingerabdrücke und Aliasse.
+
+    Weitere Funde mit gleichem Fingerabdruck erhalten eine laufende Nummer. Führt der Lauf
+    mehrere Namen zu einem Fund zusammen, lernt dessen Eintrag die übrigen als Aliasse, sofern
+    Name und Eintrag eindeutig sind.
+    """
+    owners, groups, result = known_names(previous), {}, []
+    parts = [part for finding in findings for part in split_known(finding, owners)]
+    names = [list(dict.fromkeys(item["fingerabdruck"] for item in part.get("urteile", [part]))) for part in parts]
+    claimed = Counter(name for group in names for name in group)
+    for part, known in zip(parts, names):
+        learned = [name for name in known if name != part["fingerabdruck"] and name not in owners and claimed[name] == 1]
+        groups.setdefault(part["fingerabdruck"], []).append((part, learned))
+    for base, group in groups.items():
+        def numbered(number):
+            return base if number == 1 else "sha256:" + hashlib.sha256(f"{base}#{number}".encode()).hexdigest()
+
+        number = 1
+        while numbered(number) in previous:
+            number += 1
+        stored = [previous[numbered(item)] for item in range(1, number)]
+        for finding, entry in pair_entries([part for part, _ in group], stored):
+            if entry:
+                value = entry["fingerabdruck"]
+            else:
+                while numbered(number) in previous:
+                    number += 1
+                value, number = numbered(number), number + 1
+            finding = {**finding, "fingerabdruck": value}
+            if len(group) == 1 and len(stored) < 2 and value == base and group[0][1]:
+                finding["aliasse"] = group[0][1]
+            result.append(finding)
+    return result
 
 
 COVERAGE_FILES_HINT = ('"dateien" enthält nur vorhandene Dateien als projekt-relative Pfade, '
@@ -1206,8 +1260,8 @@ def merge_verdicts(checked):
     Namen als ein Fund, innerhalb eines Pakets bleiben sie getrennt.
     Welches Urteil gilt, legt combine() fest: Eine einzelne Verwerfung darf keinen belegten Weg
     verdecken. Zuerst steht dabei das Urteil über den eigenen Kandidaten.
-    Wann ein anders benanntes Urteil neben einem gespeicherten Eintrag ein eigener Fund wird und
-    wann nicht, legt erst split_stored() fest.
+    Den Abgleich mit gespeicherten Einträgen macht erst assign_fingerprints(). Urteile unter einem
+    Namen, den der Eintrag nicht kennt, werden dort wieder abgetrennt, wenn sie nicht abgeschlossen sind.
     """
     verdicts, places = [], {}
     for entries, _ in checked:
@@ -1404,6 +1458,10 @@ def load_previous(finding_file):
         if item["status"] in ("offen", "bedingt") and (not valid_relative(item.get("datei")) or
                 type(item.get("zeile")) is not int or item["zeile"] < 1):
             invalid("datei oder zeile")
+        names = item.get("aliasse", [])
+        if not isinstance(names, list) or not all(
+                isinstance(name, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", name) for name in names):
+            invalid("aliasse")
         previous[item["fingerabdruck"]] = item
     return previous
 
@@ -1450,8 +1508,10 @@ def merge_findings(previous, findings):
         if not existing:
             merged[fingerprint] = finding
         elif existing.get("status") in ("offen", "bedingt") and finding["status"] != existing["status"]:
-            # Offene und bedingte Funde dürfen ihren Status wechseln.
-            merged[fingerprint] = {**existing, **finding}
+            # Offene und bedingte Funde dürfen ihren Status wechseln. Klasse und Name gehören zum
+            # Fingerabdruck und bleiben, auch wenn der Lauf die Stelle unter einem Alias nennt.
+            merged[fingerprint] = {**existing, **finding,
+                                   **{key: existing[key] for key in ("fehlerklasse", "symbol") if key in existing}}
             if finding["status"] != "offen":
                 merged[fingerprint].pop("severity", None)
             if finding["status"] != "bedingt":
@@ -1460,6 +1520,9 @@ def merge_findings(previous, findings):
             # Bereits erledigte oder verworfene Funde bleiben endgültig so.
             # Auch ein erneut offener Fund behält seine geprüften Metadaten.
             merged[fingerprint] = existing
+        if existing and finding.get("aliasse"):
+            names = dict.fromkeys([*existing.get("aliasse", ()), *finding["aliasse"]])
+            merged[fingerprint] = {**merged[fingerprint], "aliasse": list(names)}
     return list(merged.values())
 
 

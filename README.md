@@ -321,35 +321,49 @@ entfallen die Aufrufe für Dubletten und Gegenprüfung.
 
 Den Fingerabdruck eines Funds berechnet das Script aus Datei, Fehlerklasse und dem
 Namen der Funktion, Route oder Einstellung mit der Ursache, ohne Zeilennummer.
-Verschiedene Funde mit denselben Angaben bleiben getrennt. Über Läufe hinweg gehört ein
-Fund nur bei genau gleichem Fingerabdruck zu einem gespeicherten Eintrag. Heißt eine
-Stelle in einem späteren Lauf anders, entsteht deshalb ein zweiter Eintrag, und der alte
-bleibt unverändert stehen. Trifft ein neuer Fund einen erledigten oder verworfenen mit
-demselben Fingerabdruck, behält dieser seinen Status und der Report nennt
-ihn unter „Erneut gemeldete abgeschlossene Funde“. Ein abgeschlossener Eintrag oder ein
-offener mit geringerer Schwere verdeckt keinen anders benannten Fund: Würde ein
-zusammengeführter Fund auf ihn treffen, legt das Script das strengere Urteil unter
-seinem eigenen Namen daneben ab. Bei gleichem Namen bleibt ein offener Eintrag samt Schwere
-und Beschreibung stehen.
+Über Läufe hinweg gehört ein Fund nur dann zu einem gespeicherten Eintrag, wenn dieser den
+Fingerabdruck schon kennt, als eigenen oder als Alias. Zeile, Zeilentext und Fehlerklasse
+allein ordnen nie zu.
 
-Eine Grenze bleibt: Eine Stelle ist unter Name a offen oder bedingt gespeichert, und der
-Lauf führt ein Urteil zu a mit einem neuen, anders benannten Fund b zusammen. Dann
-entscheidet, wessen Name nach der Regel oben für die zusammengeführte Stelle gilt:
+- **Aliasse:** Führt ein Lauf Urteile mit verschiedenen Namen zu einem Eintrag zusammen,
+  speichert das Script die Fingerabdrücke der übrigen Namen in dessen Feld `aliasse`. Später
+  zählt jeder dieser Namen wie der des Eintrags, eine Verwerfung bleibt also bestehen und
+  gilt für alle. Hat ein Name schon einen eigenen Eintrag, nennt ihn der Lauf in mehreren
+  Funden oder hat der Name des Eintrags mehrere Funde, lernt das Script keinen Alias.
+- **Unbekannter Name:** Ein offener oder bedingter Fund unter einem Namen, den der Eintrag
+  nicht kennt, bekommt immer einen eigenen Eintrag, auch bei gleicher oder geringerer Schwere
+  und auch, wenn der Lauf ihn mit dem bekannten Namen zusammengeführt hat. Ein erledigtes oder
+  verworfenes Urteil unter unbekanntem Namen geht im Eintrag auf, sein Name wird Alias.
+- **Höhere Schwere:** Ein offener Eintrag behält bei gleicher oder geringerer Schwere seine
+  Schwere und Beschreibung. Meldet ein Lauf denselben Namen mit höherer Schwere, entsteht
+  ein weiterer Eintrag mit eigener Schwere und Beschreibung.
+- **Abgeschlossene Einträge:** Trifft ein neuer Fund einen erledigten oder verworfenen Eintrag,
+  behält dieser seinen Status, und der Report nennt ihn unter „Erneut gemeldete
+  abgeschlossene Funde“.
 
-- **Name a:** Ist a offen gespeichert, bekommt b bei gleicher oder geringerer Schwere keinen
-  eigenen Eintrag, auch nicht als bedingter Fund und selbst dann nicht, wenn das Urteil zu a
-  verwirft. Ist b offen, bleibt a mit seiner bisherigen Beschreibung offen, und der Text
-  von b steht nur in der Ausgabedatei des Pakets. Ist b bedingt und a im Lauf verworfen,
-  wird a bedingt und übernimmt den Text von b. Ist a bedingt gespeichert, geht b ebenso
-  darin auf, ein offenes b macht a offen.
-- **Name b:** b bekommt immer einen eigenen Eintrag. Das Urteil zu a wird abgetrennt und
-  führt den Eintrag a fort, eine Verwerfung schließt ihn also. Liegt die Stelle inzwischen auf
-  einer anderen Zeile oder ist das Urteil zu a strenger als der offene Eintrag, bleibt a
-  unverändert, und das strengste Urteil steht unter b.
+Mehrere Funde mit demselben Namen in einer Datei bleiben getrennt. Das Script ordnet sie
+zuerst nach gleicher Zeile und dann nach Zeilenfolge zu. Weil sich Zeilen verschoben haben
+können, schließt oder verdeckt es dabei nur, was eindeutig ist:
 
-Ein eigener Eintrag, den b aus einem früheren Lauf schon hat, bleibt bestehen.
+- Ein Urteil schließt einen offenen Eintrag auf derselben Zeile oder stuft ihn auf bedingt
+  zurück, wenn der Lauf alle gespeicherten Zeilen dieses Namens nennt und keine doppelt vorkommt. Ist kein Fund des
+  Namens mehr offen und sind es mindestens so viele wie Einträge, schließt es auch auf
+  anderen Zeilen.
+- Ein abgeschlossener Eintrag gilt für einen erneut offenen Fund, wenn alle Einträge des
+  Namens abgeschlossen sind und der Lauf nicht mehr Funde als Einträge nennt. Sonst gilt er
+  nur auf derselben Zeile, und nur wenn der Lauf genau die gespeicherten Zeilen nennt und dort
+  alles offen meldet, was nicht abgeschlossen gespeichert ist.
 
-Ältere Einträge mit einem vom
+Im Zweifel entsteht ein weiterer Eintrag, und der offene bleibt stehen. Findet auch später
+kein Lauf eine eindeutige Zuordnung, setzt man den Status in `findings.jsonl` von Hand auf
+`verworfen` oder `erledigt`.
+
+Eine Grenze bleibt: Meldet ein Lauf einen bekannten Eintrag nicht mehr, dafür aber einen
+anderen Fund mit demselben Namen und höchstens gleicher Schwere, hält das Script ihn für
+den alten auf verschobener Zeile. Der Eintrag behält dann seinen Text und, falls er
+abgeschlossen war, seinen Status.
+
+Einträge ohne `aliasse` aus früheren Läufen gelten unverändert weiter. Ältere Einträge mit einem vom
 Agenten gelieferten Fingerabdruck bleiben samt Status erhalten; derselbe Fund kann
 daneben einmal neu erscheinen.
 

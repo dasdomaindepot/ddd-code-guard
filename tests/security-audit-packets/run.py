@@ -164,9 +164,10 @@ with tempfile.TemporaryDirectory() as directory:
     project.run("ein-offener", found=1).verdict("GREEN")
     assert project.findings() == [legacy, dismissed], project.findings()
     assert f"- {stored[0]['fingerabdruck']}: bleibt verworfen, in diesem Lauf als offen gemeldet (app.py:2)" in project.report
-    # Beim Doppelfund weicht ein offener Fund auf einen freien Wert aus, einer trifft den verworfenen.
+    # Beim Doppelfund ist unklar, welcher der beiden der verworfene ist: Beide bleiben offen sichtbar.
     project.run("doppelt", found=2).verdict("YELLOW")
-    assert [item["status"] for item in project.findings()] == ["erledigt", "verworfen", "offen", "verworfen"]
+    assert [(item["status"], item["beschreibung"]) for item in project.findings()[1:]] == [
+        ("verworfen", "Erster"), ("offen", "Erster"), ("offen", "Zweiter"), ("verworfen", "Teilaspekt")]
 
     # Beschädigte Altdaten und unbrauchbare Ziele brechen vor dem ersten Aufruf ab.
     old = {**stored[0]}

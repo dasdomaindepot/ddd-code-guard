@@ -89,16 +89,17 @@ und eine gefahrlose Prüfung durch den Betreiber. Bei `erledigt` nennt
 Fehlalarm. `belege` kann weitere projekt-relative `pfad:zeile`-Angaben enthalten.
 Haben mehrere Funde eines Laufs dieselbe Kennung, vergibt das Script
 unterscheidbare Werte. Ein Fund kann bei erneutem Auftreten mit demselben Fingerabdruck aktualisiert werden.
-Meldet ein späterer Lauf dieselbe Zeile nur unter einem anderen Namen, entsteht ein eigener
-Eintrag, auch neben einem verworfenen. Innerhalb eines Laufs führt das Script Urteile
-mehrerer Pakete zu derselben Datei, Zeile und Fehlerklasse dagegen auch bei verschiedenen
-Namen zusammen, wenn die Zuordnung eindeutig ist. Den Namen stellt
-das Urteil über den eigenen Kandidaten, sonst das erste. Ist das der Name eines offen
-gespeicherten Eintrags, bekommt der anders benannte Fund bei gleicher oder geringerer Schwere
-keinen eigenen Eintrag, auch nicht als bedingter und selbst dann nicht, wenn das Urteil unter
-dem gespeicherten Namen verwirft. Stellt dagegen der neue, anders benannte Fund den Namen,
-bekommt er einen eigenen Eintrag. Die Einzelheiten stehen in der README unter „Statischer
-Sicherheits-Audit“. Die Datei bleibt lokal, auch wenn sie nur scheinbar harmlose Details enthält.
+Innerhalb eines Laufs führt das Script Urteile mehrerer Pakete zu derselben Datei, Zeile und
+Fehlerklasse auch bei verschiedenen Namen zusammen, wenn die Zuordnung eindeutig ist. Die
+Fingerabdrücke der übrigen Namen stehen dann im optionalen Feld `aliasse` des Eintrags (Liste
+aus `sha256:`-Werten, vergibt nur das Script). Über Läufe hinweg gehört ein Fund nur über den
+Fingerabdruck oder einen Alias zu einem Eintrag, nie über Zeile, Zeilentext oder Fehlerklasse
+allein. Eine Verwerfung gilt auch für die Aliasse. Ein offener oder bedingter Fund unter
+einem unbekannten Namen bekommt immer einen eigenen Eintrag, ein offener mit bekanntem Namen
+und höherer Schwere als der offene Eintrag ebenso. Bei mehreren gleichnamigen Funden schließt
+oder verdeckt das Script einen offenen nur bei eindeutiger Zuordnung, im Zweifel bleiben
+mehrere Einträge stehen. Einträge ohne `aliasse` gelten unverändert. Die Einzelheiten stehen
+in der README unter „Statischer Sicherheits-Audit“. Die Datei bleibt lokal, auch wenn sie nur scheinbar harmlose Details enthält.
 
 Eine öffentliche Kurzliste ist für das Diff-Review nicht erforderlich. Falls
 ein Projekt sie zusätzlich braucht, darf jeder Eintrag ausschließlich
