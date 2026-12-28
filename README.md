@@ -279,7 +279,13 @@ Report nennt je Stufe „keine“, „gemeldet“, „keine Antwort“ oder
 Füllen mehrere Stellen dieselbe gefährliche Senke, etwa eine ungeschützte Ausgabe von
 Meldungen im Layout, meldet die Suche jede Schreibstelle mit veränderlichem Wert als
 eigenen Kandidaten. Die Gegenprüfung verwirft die Senke erst, wenn sie jeden Weg
-dorthin widerlegt hat.
+dorthin widerlegt hat. Dabei beurteilt ein Paket auch Schreibstellen, die Kandidaten
+eines anderen Pakets sind. Das Script führt solche Zusatzeinträge mit dem Fund an
+derselben Datei und Zeile mit derselben Fehlerklasse zusammen. Es gilt das strengste
+Urteil in der Reihenfolge offen, bedingt, erledigt, verworfen, bei offenen Funden die
+höchste Schwere. Der Report nennt die Zahl der zusammengeführten Stellen und bei
+widersprüchlichen Urteilen Datei:Zeile und den Status je Paket. Andere Zeilen oder
+Fehlerklassen einer Datei bleiben eigene Funde.
 
 Vor der Dublettenstufe nummeriert das Script die Kandidaten der Suche mit
 `kandidat_id`. Der Agent nennt nur Gruppen dieser IDs, den Originaltext setzt das
@@ -341,9 +347,9 @@ brechen vor dem ersten Agentenaufruf mit Exit 2 ab, ohne den Inhalt auszugeben.
 `--profile quick|standard|deep` wählt die Prüftiefe; `quick` ist die Vorgabe
 mit sechs Stufen und Qwen4. `standard` und `deep` verwenden Claude oder Codex.
 `--deep` ist ein Alias für `--profile deep`. Der Plan schreibt einen
-Coverage-Ledger mit mindestens acht Einheiten. Vier Such-Batches prüfen die
-Einheiten, ein Kritiker ergänzt übersehene Oberflächen. `deep` bearbeitet neue
-Einheiten in genau einer weiteren Suchwelle; `standard` stellt sie zurück.
+Coverage-Ledger mit mindestens acht Einheiten. Vier Such-Batches prüfen nur ihre
+Einheiten samt allen Schreibstellen der Senken darin, ein Kritiker ergänzt
+übersehene Oberflächen. `deep` bearbeitet neue Einheiten in genau einer weiteren Suchwelle; `standard` stellt sie zurück.
 Der lokale Ledger `docs/security/coverage-ledger.json` speichert Status,
 Quellhash und Laufdatum. Unveränderte abgedeckte Einheiten bleiben sichtbar,
 geänderte und offene Einheiten erhalten Vorrang. Der öffentliche Report nennt

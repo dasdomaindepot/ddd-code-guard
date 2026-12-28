@@ -28,6 +28,7 @@ if os.environ.get('STUB_QUOTA') == stage:
     print('Usage limit reached', file=sys.stderr)
     sys.exit(9)
 path = pathlib.Path(output)
+(path.parent / f'prompt-{stage}').write_text(message)
 if stage == 'plan':
     path.write_text('Konkreter Plan\n')
     count = int(os.environ.get('STUB_COUNT', '8'))
@@ -102,6 +103,25 @@ expect_search_answers() {
     fi
 }
 
+# Der zusammengesetzte Auftrag jedes Suchlaufs nennt einen einzigen Umfang: die Coverage-Einheiten
+# samt aller Schreibstellen ihrer Senken. Nichts darin weitet ihn auf Plan oder Projekt aus.
+expect_search_scope() {
+    local label file text
+    for label in "$@"; do
+        file="docs/.guard/security-audit/prompt-$label"
+        for text in 'Bearbeite ausschließlich diese Coverage-Einheiten: [{"id": ' \
+            'Verfolge jede gefährliche Senke rückwärts zu allen Stellen' \
+            'Schreibstellen der Senken deiner Einheiten gehören dazu, auch in Dateien außerhalb der Einheiten'; do
+            grep -Fq -- "$text" "$file" || { echo "Suchauftrag $label ohne: $text" >&2; exit 1; }
+        done
+        for text in 'keine Einschränkung' 'Mindestumfang' 'Sicherheitsverdachten im gesamten Projekt' \
+            'Sicherheitsprüfung des gesamten Projekts'; do
+            if grep -Fq -- "$text" "$file"; then echo "Suchauftrag $label widerspricht sich: $text" >&2; exit 1; fi
+        done
+    done
+    rm -f docs/.guard/security-audit/prompt-suche-*
+}
+
 STUB_COUNT=8 STUB_DUPLICATE='' STUB_OMIT='' STUB_EXTRA='' STUB_QUOTA='' STUB_MUTATE=''
 run_audit
 [ "$RC" -eq 0 ] || { cat "$WORK/output"; exit 1; }
@@ -123,6 +143,7 @@ STUB_OMIT='' STUB_EXTRA=yes run_audit
 [ "$RC" -eq 0 ]
 [ "$(grep -c '^claude:suche-5$' docs/.guard/security-audit/calls)" -eq 1 ]
 expect_search_answers "${FOUR_ANSWERS[@]}" 'suche-5=keine'
+expect_search_scope suche-1 suche-2 suche-3 suche-4 suche-5
 STUB_OMIT=yes STUB_EXTRA=yes run_audit
 [ "$RC" -eq 0 ]
 jq -e 'any(.[]; .id == "neu" and .status == "zurückgestellt")' docs/security/coverage-ledger.json >/dev/null
@@ -131,6 +152,7 @@ STUB_OMIT='' STUB_EXTRA=yes run_audit --profile standard
 unset STUB_PROFILE
 [ "$RC" -eq 0 ]
 expect_search_answers "${FOUR_ANSWERS[@]}"
+expect_search_scope suche-1 suche-2 suche-3 suche-4
 jq -e 'any(.[]; .id == "neu" and .status == "zurückgestellt")' docs/security/coverage-ledger.json >/dev/null
 [ "$(grep -c '^claude:suche-5$' docs/.guard/security-audit/calls)" -eq 2 ]
 

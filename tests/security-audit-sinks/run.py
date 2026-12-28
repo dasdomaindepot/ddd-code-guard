@@ -41,9 +41,9 @@ SCOPE = ("Es geht nur um diese Vorgaben an dich. Widersprüche innerhalb des gep
          "Code, Tests, Konfiguration, Doku und Aufgabenlisten, gehören nicht in diese Antwort. ")
 
 
-def run(root, without=(), agent="opencode"):
+def run(root, without=(), agent="opencode", files=FILES, verdicts=None):
     root.mkdir()
-    for name, text in FILES.items():
+    for name, text in files.items():
         (root / name).parent.mkdir(parents=True, exist_ok=True)
         (root / name).write_text(text)
     for command in (["init", "-q"], ["add", "."],
@@ -54,7 +54,8 @@ def run(root, without=(), agent="opencode"):
     stub.chmod(0o755)
     done = subprocess.run(
         [sys.executable, str(SKILL / "bin/guard-security-audit"), "--project", str(root), "--agent", agent],
-        env={**os.environ, "GUARD_SECURITY_AGENT_STUB": str(stub), "OHNE_REGELN": json.dumps(list(without))},
+        env={**os.environ, "GUARD_SECURITY_AGENT_STUB": str(stub), "OHNE_REGELN": json.dumps(list(without)),
+             "URTEILE": json.dumps(verdicts or {})},
         capture_output=True, text=True)
     assert done.returncode == 0, done.stdout + done.stderr
     workspace = root / "docs/.guard/security-audit"
@@ -77,7 +78,7 @@ with tempfile.TemporaryDirectory() as directory:
                for stage in ("historie", "bedrohungsmodell", "plan", "suche", "dubletten", "gegenpruefung-paket-1")}
     assert audit.PLAN_SINKS in prompts["plan"]
     task = prompts["suche"].rpartition("Nur diese Stufe: ")[2]
-    for part in (audit.SEARCH_SINKS, "Ausgabe von Meldungen im Layout", "gespeicherte Namen und Texte",
+    for part in (audit.SEARCH_ALL + audit.SEARCH_SINKS, "Ausgabe von Meldungen im Layout", "gespeicherte Namen und Texte",
                  "Inhalte importierter Dateien", "wer den Wert verfassen und wer das Ergebnis sehen"):
         assert part in task, part
     # Die eingefügten Referenzen der Suche beschreiben beide Klassen.
@@ -105,5 +106,82 @@ with tempfile.TemporaryDirectory() as directory:
     _, found, stored, report = run(base / "ohne", without=[audit.SEARCH_SINKS, audit.VERIFY_SINKS, AUTHOR, SCOPE])
     assert found == [(IMPORT, 3)] and stored == {(IMPORT, 3): "verworfen"}, (found, stored)
     assert "- suche: gemeldet (" in report, report
+
+    # 18 Schreibstellen ergeben zwei Pakete, und beide beurteilen alle Schreibstellen im Projekt.
+    # Beete.php füllt die Senke an zwei Stellen derselben Klasse: gleiche Datei, zwei echte Funde.
+    row = "src/Controller/Reihe{:02}.php".format
+    beds = "src/Controller/Beete.php"
+    files = {**FILES, beds: "<?php\n$this->addFlash('info', $beet->getName());\n$this->addFlash('info', $beet->getSorte());\n",
+             **{row(number): "<?php\n$this->addFlash('info', $reihe->getName());\n" for number in range(1, 15)}}
+    places = [(beds, 2), (beds, 3), *both, *((row(number), 2) for number in range(1, 15))]
+    rejected = {"status": "verworfen", "begründung": "Betrifft nur denselben Nutzer"}
+    open_question = {"status": "bedingt", "offene_voraussetzung": "Herkunft der Namen"}
+    verdicts = {
+        "1": {f"{IMPORT}:3": rejected,                      # eigener Kandidat verworfen, Paket 2 offen
+              f"{row(14)}:2": {"severity": "HIGH"},         # fremde Stelle, höhere Schwere
+              f"{row(13)}:2": rejected, f"{row(1)}:2": rejected, f"{row(2)}:2": open_question},
+        "2": {f"{STORED}:3": rejected, f"{row(13)}:2": open_question, f"{row(1)}:2": rejected,
+              f"{row(2)}:2": rejected, f"{row(3)}:2": {"symbol": "Reihe03::speichern"},
+              # Andere Fehlerklasse an derselben Zeile ist ein eigener Fund.
+              "weitere": [{"datei": STORED, "zeile": 3, "fehlerklasse": "datenabfluss", "status": "offen",
+                           "severity": "LOW", "angreifer": "Gast", "grenze": "Rolle", "wirkung": "Fremder Name"}]}}
+    root = base / "pakete"
+    workspace, found, _, report = run(root, files=files, verdicts=verdicts)
+    assert sorted(found) == sorted(places) and (workspace / "06-gegenpruefung-paket-2.json").is_file(), found
+    stored = [json.loads(line) for line in (root / "docs/security/findings.jsonl").read_text().splitlines()]
+    seen = sorted((item["datei"], item["zeile"], item["fehlerklasse"]) for item in stored)
+    assert seen == sorted([*((*place, "xss") for place in places), (STORED, 3, "datenabfluss")]), seen
+    assert len({item["fingerabdruck"] for item in stored}) == len(stored)
+    # Es gilt das strengste Urteil: offen, bedingt, erledigt, verworfen; bei offen die höchste Schwere.
+    xss = {(item["datei"], item["zeile"]): item for item in stored if item["fehlerklasse"] == "xss"}
+    expected = {**dict.fromkeys(places, "offen"), (row(1), 2): "verworfen", (row(2), 2): "bedingt", (row(13), 2): "bedingt"}
+    assert {place: item["status"] for place, item in xss.items()} == expected, xss
+    assert xss[(row(14), 2)]["severity"] == "HIGH" and "severity" not in xss[(row(13), 2)]
+    assert f"| MEDIUM | {IMPORT}:3 |" in report and report.count(f"| {IMPORT}:3 |") == 1, report
+    # Der Report nennt die widersprüchlichen Stellen, ohne Inhalte.
+    assert "- Mehrfach beurteilte Stellen zusammengeführt: 18, davon widersprüchlich: 4" in report, report
+    assert f"- {IMPORT}:3: offen gilt (Paket 1: verworfen, Paket 2: offen)" in report, report
+    assert f"- {row(13)}:2: bedingt gilt (Paket 1: verworfen, Paket 2: bedingt)" in report, report
+    # Ein zweiter Lauf legt nichts Neues an.
+    audit_again = [(item["fingerabdruck"], item["status"]) for item in stored]
+    subprocess.run([sys.executable, str(SKILL / "bin/guard-security-audit"), "--project", str(root)], check=True,
+                   env={**os.environ, "GUARD_SECURITY_AGENT_STUB": str(base / "agent"), "OHNE_REGELN": "[]",
+                        "URTEILE": json.dumps(verdicts)}, capture_output=True)
+    again = [json.loads(line) for line in (root / "docs/security/findings.jsonl").read_text().splitlines()]
+    assert [(item["fingerabdruck"], item["status"]) for item in again] == audit_again, again
+
+
+def merged(*packets):
+    """Führt Urteile zusammen; je Paket (Kandidaten als {ID: Zeile}, Urteile als (IDs, Zeile, Status, Name))."""
+    checked = []
+    for places, verdicts in packets:
+        entries = [{"kandidat_id": name, "datei": "a.php", "zeile": line} for name, line in places.items()]
+        items = [{"kandidaten": ids, "datei": "a.php", "zeile": line, "fehlerklasse": "xss", "symbol": symbol,
+                  "status": status, "severity": "LOW" if status == "offen" else "ungeprüft"}
+                 for ids, line, status, symbol in verdicts]
+        checked.append((entries, [{**item, "fingerabdruck": audit.fingerprint_of(item)} for item in items]))
+    findings, _ = audit.merge_verdicts(checked)
+    return [(item["zeile"], item["status"], item["kandidaten"]) for item in findings]
+
+
+# Zwei eigene Kandidaten eines Pakets hat ein Aufruf bewusst getrennt, auch an derselben Zeile.
+assert merged(({"k1": 5, "k2": 5}, [(["k1"], 5, "offen", "a"), (["k2"], 5, "verworfen", "a")])) == [
+    (5, "offen", ["k1"]), (5, "verworfen", ["k2"])]
+# Dieselbe Stelle steht unerkannt doppelt in der Suche: ein Fund, sofern auch der Name gleich ist.
+assert merged(({"k1": 5}, [(["k1"], 5, "verworfen", "a")]), ({"k2": 5}, [(["k2"], 5, "offen", "A()")])) == [
+    (5, "offen", ["k1", "k2"])]
+assert len(merged(({"k1": 5}, [(["k1"], 5, "offen", "a")]), ({"k2": 5}, [(["k2"], 5, "offen", "b")]))) == 2
+# Das Urteil einer Gruppe steht für alle ihre Stellen, ein Zusatzeintrag dort gehört dazu.
+assert merged(({"k1": 5, "k2": 9}, [(["k1", "k2"], 5, "verworfen", "a")]),
+              ({"k3": 1}, [(["k3"], 1, "verworfen", "c"), (["k3"], 9, "offen", "b")])) == [
+    (9, "offen", ["k1", "k2", "k3"]), (1, "verworfen", ["k3"])]
+# Zwei Pakete finden eine Stelle, die kein Kandidat ist; die Nachbarzeile bleibt ein eigener Fund.
+assert merged(({"k1": 1}, [(["k1"], 1, "offen", "a"), (["k1"], 7, "bedingt", "b"), (["k1"], 8, "offen", "b")]),
+              ({"k2": 2}, [(["k2"], 2, "offen", "c"), (["k2"], 7, "erledigt", "d")])) == [
+    (1, "offen", ["k1"]), (7, "bedingt", ["k1", "k2"]), (8, "offen", ["k1"]), (2, "offen", ["k2"])]
+# Ein Zusatzeintrag verbindet getrennte Funde nicht; unbrauchbare Kandidatenangaben stören nicht.
+assert merged(({"k1": 5, "k2": 5}, [(["k1"], 5, "bedingt", "a"), (["k2"], 5, "verworfen", "b")]),
+              ({"k3": [1]}, [(["k3"], 1, "erledigt", "c"), (["k3"], 5, "offen", "c")])) == [
+    (5, "offen", ["k1", "k3"]), (5, "verworfen", ["k2"]), (1, "erledigt", ["k3"])]
 
 print("OK: Schreibstellen gemeinsamer Senken und Grenze der Widerspruchsfrage")

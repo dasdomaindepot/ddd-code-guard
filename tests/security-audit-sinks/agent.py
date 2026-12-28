@@ -58,6 +58,15 @@ elif stage.startswith("gegenpruefung-paket-"):
         else:
             entry.update(status="verworfen", begründung="Betrifft nur denselben Nutzer")
         result.append(entry)
+    # URTEILE weicht je Paket ab: andere Status, andere Namen und weitere Einträge an einer Stelle.
+    special = json.loads(os.environ.get("URTEILE", "{}")).get(stage.rpartition("-")[2], {})
+    for entry in result:
+        change = special.get(f"{entry['datei']}:{entry['zeile']}", {})
+        if change.get("status", "offen") != "offen":
+            for key in ("severity", "angreifer", "grenze", "wirkung"):
+                entry.pop(key)
+        entry.update(change)
+    result += [{**result[0], **extra} for extra in special.get("weitere", [])]
 else:
     result = "Ergebnis vorhanden"
 output.write_text(json.dumps(result, ensure_ascii=False) + "\n")

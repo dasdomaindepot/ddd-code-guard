@@ -82,8 +82,12 @@ VERDICT_RULES = (
 PLAN_SINKS = (
     "Für jede gemeinsame Senke, die mehrere Stellen füllen, planst du die Suche nach allen Schreibstellen im "
     "ganzen Projekt und schränkst sie nicht auf eine Art von Werten ein. ")
+# Umfang der Suche: ein Suchlauf für alles oder parallele Suchläufe mit festen Coverage-Einheiten.
+SEARCH_ALL = (
+    "Suche entlang des Plans nach belegbaren Sicherheitsverdachten im gesamten Projekt. "
+    "Der Plan ist der Mindestumfang, keine Einschränkung. ")
+SEARCH_UNITS = "Suche in den unten genannten Coverage-Einheiten nach belegbaren Sicherheitsverdachten. "
 SEARCH_SINKS = (
-    "Der Plan ist der Mindestumfang, keine Einschränkung. "
     "Verfolge jede gefährliche Senke rückwärts zu allen Stellen, die sie füllen, nicht nur zur ersten. Das gilt "
     "besonders für gemeinsame Senken wie die Ausgabe von Meldungen im Layout, Mail-Vorlagen, Hilfsfunktionen für "
     "HTML, Abfragen, Befehle und Dateipfade: Suche deren Aufrufe im ganzen Projekt. "
@@ -94,7 +98,9 @@ SEARCH_SINKS = (
 VERIFY_SINKS = (
     "Verwirf eine Senke oder Gruppe erst, wenn jeder Weg dorthin widerlegt ist: Suche dafür alle Schreibstellen im "
     "ganzen Projekt, auch solche, die kein Kandidat nennt. Hat eine davon einen eigenen gültigen Weg, bekommt sie "
-    "einen eigenen Eintrag mit ihrer Datei und Zeile und der kandidat_id der Senke. Nenne die geprüften "
+    "einen eigenen Eintrag mit ihrer Datei und Zeile und der kandidat_id der Senke. Steht die Schreibstelle in "
+    "04-suche.json, übernimm datei und zeile unverändert von dort; fehlerklasse ist die der Senke. Beurteilen "
+    "mehrere Pakete dieselbe Stelle, führt das Script die Urteile zusammen. Nenne die geprüften "
     "Schreibstellen in belege. ")
 NO_CONTRADICTIONS = "Keine Widersprüche"
 UNANSWERED = "Nicht beantwortet"
@@ -472,7 +478,9 @@ def search_batch(agent, project, workspace, baseline, selected, units, label):
     ids = [unit["id"] for unit in units]
     message = prompt("suche", output, workspace, selected, True) + (
         "\n\nBearbeite ausschließlich diese Coverage-Einheiten: " + json.dumps(units, ensure_ascii=False) +
-        '. Schreibe statt der Liste ein JSON-Objekt {"einheiten":[{"id":"...","status":"abgedeckt|kandidat|blockiert","begründung":"..."}],"kandidaten":[]}; '
+        ". Alle Schreibstellen der Senken deiner Einheiten gehören dazu, auch in Dateien außerhalb der Einheiten. "
+        "Was der Plan sonst nennt, ist nicht dein Auftrag. "
+        'Schreibe statt der Liste ein JSON-Objekt {"einheiten":[{"id":"...","status":"abgedeckt|kandidat|blockiert","begründung":"..."}],"kandidaten":[]}; '
         "kandidaten enthält die Liste im oben gezeigten Format. Jede bearbeitete ID genau einmal; ungelöste Einheiten auslassen."
     )
     return output, ids, *run_attempts(agent, label, project, output, message, baseline)
@@ -623,8 +631,9 @@ def prompt(stage, output, workspace, selected=(), deep=False, embed=False):
         place = "als Text in diesem Auftrag" if stage == "historie" else f"ausgewertet in `{history}`"
         sources = ("Lies bei Bedarf auch Altdaten und Migrationen. Git- und Shell-Werkzeuge sind hier nicht "
                    f"verfügbar; die Git-Historie steht {place}. ")
+    batch = deep and stage == "suche"  # Diese Suchläufe bekommen ihre Coverage-Einheiten in search_batch().
     common = (
-        "Führe ausschließlich eine statische Sicherheitsprüfung des gesamten Projekts aus. "
+        f"Führe ausschließlich eine statische Sicherheitsprüfung {'' if batch else 'des gesamten Projekts '}aus. "
         f"{sources}"
         "Führe keinen Projektcode, keine Tests, keine Builds und keine Netzwerkbefehle aus. "
         "Ändere keine Projektdatei außer den angegebenen Ausgabedateien. "
@@ -644,7 +653,7 @@ def prompt(stage, output, workspace, selected=(), deep=False, embed=False):
         "historie": "Untersuche die lokale Git-Historie auf frühere Sicherheitsfixes und relevante Fehlerklassen. Schreibe eine knappe Markdown-Liste mit Commit und Schutzmaßnahme; falls leer, schreibe 'Keine belegten Fixes'.",
         "bedrohungsmodell": f"Lies zuerst `{history}`. Erstelle aus dem Projekt ein Bedrohungsmodell mit Angreifern, kritischen Werten, Vertrauensgrenzen und heiklen Stellen.",
         "plan": f"Plane konkrete statische Suchpfade über das gesamte Projekt anhand von Historie und Bedrohungsmodell. Nenne auch Migrationen und Altdaten. {PLAN_SINKS}Keine Reproduktion.",
-        "suche": f"Suche entlang des Plans nach belegbaren Sicherheitsverdachten im gesamten Projekt. {SEARCH_SINKS}Schreibe eine JSON-Liste von Objekten; bei keinen Kandidaten []. Jeder Kandidat nennt Datei, Zeile und Codepfad. "
+        "suche": f"{SEARCH_UNITS if batch else SEARCH_ALL}{SEARCH_SINKS}Schreibe eine JSON-Liste von Objekten; bei keinen Kandidaten []. Jeder Kandidat nennt Datei, Zeile und Codepfad. "
                  f"Beispiel: {CANDIDATE_EXAMPLE}. "
                  "Die Suche vergibt keinen Status: Was Referenzen confirmed, needs_validation oder bedingt gültig nennen, ist hier gleichermaßen ein Kandidat. Es wird nichts ausgeführt, auch wenn eine Referenz das verlangt.",
         "dubletten": f"Lies `{found}`; jeder Kandidat dort hat eine kandidat_id. Nenne nur Gruppen von mindestens zwei Kandidaten mit derselben Ursache und derselben Behebung. Schreibe eine JSON-Liste mit einem Objekt je Gruppe, das nur kandidaten enthält, die Liste ihrer kandidat_id. "
@@ -1032,12 +1041,79 @@ def run_packet(agent, stage, project, output, message, baseline, known):
     return 0, kept + valid, max(len(broken), returned - len(valid))
 
 
+def merge_verdicts(checked):
+    """Führt mehrere Urteile zu derselben Stelle zusammen; liefert (Urteile, Berichtszeilen).
+
+    "checked" enthält je Paket (Einträge, gültige Urteile). Jedes Paket beurteilt alle
+    Schreibstellen einer Senke, auch Kandidaten anderer Pakete. Ein solcher Zusatzeintrag liegt
+    an keiner Stelle seiner genannten Kandidaten und geht im Fund mit gleicher Datei, Zeile und
+    Fehlerklasse auf. Urteile über eigene Kandidaten verschiedener Pakete gelten nur bei
+    zusätzlich gleichem Namen als ein Fund, innerhalb eines Pakets bleiben sie getrennt.
+    Es gilt das strengste Urteil in der Reihenfolge von FINDING_STATUS, bei offen die höchste
+    Schwere, sonst das erste: Eine einzelne Verwerfung darf keinen belegten Weg verdecken.
+    """
+    verdicts = []
+    for packet, (entries, findings) in enumerate(checked, 1):
+        places = {}
+        for entry in entries:
+            for item in [entry] if "kandidat_id" in entry else entry["einzelkandidaten"]:
+                name, item = item["kandidat_id"], normalize_finding(item)
+                if isinstance(item.get("datei"), str) and type(item.get("zeile")) is int:
+                    places[name] = (item["datei"], item["zeile"])
+        named = Counter(name for finding in findings for name in finding["kandidaten"])
+        for finding in findings:
+            place, ids = (finding["datei"], finding["zeile"]), finding["kandidaten"]
+            # Stellen, für die nur dieses Urteil des Pakets steht, etwa die übrigen einer Gruppe.
+            covered = {places[name] for name in ids if name in places and named[name] == 1}
+            own = place in (places.get(name) for name in ids) or any(
+                name not in places and named[name] == 1 for name in ids)
+            # Nur bei offen ist severity geprüft; abgeschlossene Urteile können dort alles enthalten.
+            severity = SEVERITIES.index(finding["severity"]) if finding["status"] == "offen" else 0
+            verdicts.append({
+                "nummer": len(verdicts), "paket": packet, "fund": finding, "stelle": place, "deckt": covered,
+                "klasse": slug(finding["fehlerklasse"]), "eigen": own,
+                "rang": (FINDING_STATUS.index(finding["status"]), severity, len(verdicts))})
+
+    def same(new, old):
+        if new["klasse"] != old["klasse"]:
+            return False
+        if new["eigen"]:
+            return (new["paket"] != old["paket"] and new["stelle"] == old["stelle"] and
+                    new["fund"]["fingerabdruck"] == old["fund"]["fingerabdruck"])
+        return new["stelle"] == old["stelle"] or new["paket"] != old["paket"] and new["stelle"] in old["deckt"]
+
+    groups = []
+    # Eigene Kandidaten zuerst, dann verschobene Urteile, zuletzt reine Zusatzeinträge.
+    for verdict in sorted(verdicts, key=lambda item: (not item["eigen"], not item["deckt"])):
+        matching = [group for group in groups if any(same(verdict, item) for item in group) and not (
+            verdict["eigen"] and any(item["paket"] == verdict["paket"] for item in group))]
+        if matching:
+            min(matching, key=lambda group: min(item["rang"] for item in group)).append(verdict)
+        else:
+            groups.append([verdict])
+    result, conflicts = [], []
+    for group in groups:
+        group.sort(key=lambda item: item["nummer"])
+    for group in sorted(groups, key=lambda group: group[0]["nummer"]):
+        best = min(group, key=lambda item: item["rang"])["fund"]
+        ids = list(dict.fromkeys(name for item in group for name in item["fund"]["kandidaten"]))
+        result.append({**best, "kandidaten": ids})
+        if len({item["fund"]["status"] for item in group}) > 1:
+            judged = ", ".join(f"Paket {item['paket']}: {item['fund']['status']}" for item in group)
+            conflicts.append(f"- {best['datei']}:{best['zeile']}: {best['status']} gilt ({judged})")
+    repeated = sum(len(group) > 1 for group in groups)
+    if not repeated:
+        return result, []
+    return result, [f"- Mehrfach beurteilte Stellen zusammengeführt: {repeated}, "
+                    f"davon widersprüchlich: {len(conflicts)}", *conflicts]
+
+
 def cross_check(agent, project, workspace, baseline, packets, build_prompt):
     """Lässt alle Pakete prüfen und gleicht die Urteile mit den Kandidaten-IDs ab.
 
     Liefert (Exit, Urteile, Berichtszeilen, ob Kandidaten oder Einträge offen blieben).
     """
-    findings, lines, incomplete = [], [], False
+    checked, lines, incomplete = [], [], False
     for number, (entries, ids) in enumerate(packets, 1):
         stage, output = packet_stage(number), packet_file(workspace, number)
         write_json(candidate_file(output), entries)
@@ -1053,8 +1129,11 @@ def cross_check(agent, project, workspace, baseline, packets, build_prompt):
             line += f" (`{output.relative_to(project)}`)"
         print(line, flush=True)
         lines.append(line)
-        findings.extend(verdicts)
-    return 0, findings, lines, incomplete
+        checked.append((entries, verdicts))
+    findings, merged = merge_verdicts(checked)
+    if merged:
+        print(*merged, sep="\n", flush=True)
+    return 0, findings, lines + merged, incomplete
 
 
 def number_candidates(path):
