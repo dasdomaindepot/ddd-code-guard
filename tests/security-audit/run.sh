@@ -187,7 +187,16 @@ import sys
 audit = importlib.machinery.SourceFileLoader("audit_conflicts", sys.argv[1]).load_module()
 cases = {
     "keine Antwort": ("", " \n"),
-    "keine": ("Keine Widersprüche", "Keine Widersprüche.\n"),
+    "keine": (
+        "Keine Widersprüche", "Keine Widersprüche.\n", "Keine Widersprüche...",
+        "# Widersprüche zwischen Auftrag, Referenzen und Script\n\nKeine Widersprüche\n\n"
+        "Geprüft wurden Ausgabeformat, erlaubte Dateien und Reihenfolge.\n"
+        "Auftrag, Referenzen und das aufrufende Script stimmen\nin allen Punkten überein.\n",
+        "## Ergebnis\r\n\r\n**Keine Widersprüche.** Auftrag und Script widersprechen sich nicht.\r\n",
+        "# Keine Widersprüche\n\n## Erläuterung\n\nGeprüft:\n- Auftrag\n- Referenzen\n- das aufrufende Script\n",
+        "**Ergebnis:** Es wurden keine Widersprüche gefunden.\n\n- Ausgabeformat: identisch\n- Reihenfolge: stimmt überein\n",
+        "Ich habe Auftrag, Referenzen und Script verglichen.\n\nKeine Widersprüche.",
+    ),
     "nicht beantwortet": (
         "Nicht beantwortet: Script fehlt",
         "Keine Widersprüche. Das aufrufende Script war nicht lesbar.",
@@ -206,6 +215,30 @@ cases = {
         "Auftrag: kein Zugriff auf das Netz. Referenz: Netzprüfung nötig",
         "Laut Auftrag kann der Agent das Laufzeitverhalten nicht prüfen, die Referenz verlangt es",
         "Der Agent darf laut Script keine Projektdatei ändern, die Referenz verlangt es",
+        # Verneinung an einer Stelle, Widerspruch an einer anderen.
+        "# Ausgabeformat\n\nKeine Widersprüche\n\n# Reihenfolge\n\nAuftrag: erst suchen. Script: erst planen.",
+        "# Ergebnis\n\nKeine Widersprüche\n\nAuftrag nennt Markdown, Script erwartet JSON.",
+        "Keine Widersprüche beim Ausgabeformat. Die Reihenfolge weicht ab.",
+        "Keine Widersprüche, aber das Script erwartet JSON",
+        "Keine Widersprüche bis auf die Reihenfolge",
+        "Keine weiteren Widersprüche",
+        "# Widerspruch zwischen Auftrag und Script\n\nSonst keine Widersprüche.",
+        "Keine Widersprüche\n\n# Widersprüche zwischen Auftrag und Script",
+        "Keine Widersprüche\n\nAuftrag und Script stimmen nicht überein.",
+        "Keine Widersprüche\n\nReihenfolge in Auftrag: Referenzen, Script. Reihenfolge in Script: Script, Referenzen.",
+        "- Widersprüche zwischen Auftrag und Script\n- Keine Widersprüche",
+        # Unklar: keine eindeutige Verneinung für alle Vorgaben.
+        "Keine Widersprüche\n\nAuftrag und Script stimmen in drei Punkten überein.",
+        "Keine Widersprüche\n\nAuftrag und Script widersprechen sich nicht in allen Punkten.",
+        "# Widersprüche",
+        "# Ergebnis\n\nAuftrag und Script geprüft.",
+        "Keine Widersprüche?",
+        "Vermutlich keine Widersprüche",
+        "~~Keine Widersprüche~~",
+        "Keine Widersprüche beim Ausgabeformat",
+        "Keine Widersprüche\n\nAuftrag und Script stimmen weitgehend überein.",
+        "Keine Widersprüche\n\nNur der Auftrag wurde geprüft.",
+        "Keine Widersprüche\n\nSiehe Anmerkung",
     ),
 }
 for expected, texts in cases.items():

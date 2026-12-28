@@ -137,20 +137,78 @@ UNREADABLE = re.compile(
     r"|\b(?:zugriff|zugang|berechtigung|lesen)\b[^\n]{0,120}\b(?:verweigert|abgelehnt|blockiert|gesperrt)\b"
     r"|\bpermission denied\b|\b(?:not|un)\s*(?:readable|accessible)\b"
     r"|\b(?:could not|couldn't|cannot|can't|unable to)\s+(?:be\s+)?(?:read|open|access)", re.IGNORECASE)
+# Erläuterungen zu "Keine Widersprüche". Erlaubt ist nur ein fester Wortschatz: Ein übersehener
+# Widerspruch wäre schlimmer als eine falsche Meldung, jedes unbekannte Wort gilt deshalb als Meldung.
+DENIAL = re.compile(
+    r"(?:(?:ergebnis|antwort): )?(?:(?:es wurden|ich habe) )?keine widersprüche(?: (?:gefunden|festgestellt|erkannt))?")
+TITLE_WORDS = frozenset(
+    "ergebnis antwort erläuterung begründung prüfung widerspruchsprüfung widerspruchsfrage widersprüche "
+    "zwischen auf zur der die das den dem und auftrag referenzen script aufrufendem aufrufenden "
+    "vorgaben anweisungen".split())
+LATE_TITLES = frozenset(("ergebnis", "erläuterung", "begründung", "prüfung"))
+# Steht für "keine Widersprüche", "widersprechen sich nicht" und Ähnliches mitten in einem Satz.
+AGREED = re.compile(r"\bkeine (?:widersprüche|abweichungen|konflikte)\b|\bwidersprechen sich nicht$")
+AGREEMENT = frozenset(
+    "einig geprüft geprüfte geprüften verglichen abgeglichen überein identisch einheitlich vereinbar "
+    "widerspruchsfrei decken zusammen".split())
+PLAIN_WORDS = AGREEMENT | frozenset(
+    "ich habe es wurde wurden ist sind sich und sowie der die das den dem in allen punkten quellen "
+    "auftrag referenz referenzen script aufrufende aufrufenden vorgaben anweisungen ausgabeformat "
+    "erlaubte erlaubten dateien reihenfolge stimmen stimmt passen vollständig miteinander zueinander "
+    "gefunden festgestellt erkannt erläuterung begründung ergebnis".split())
+LIST_ITEM = re.compile(
+    r"(?:(?:der|die|das) )?(?:aufrufende )?"
+    r"(?:auftrag|referenz(?:en)?|script|ausgabeformat|erlaubte dateien|reihenfolge)")
 
 
 def contradiction_file(output):
     return output.with_name(f"{output.stem}-widersprueche.md")
 
 
+def denies_contradictions(text):
+    """Prüft, ob eine Antwort Widersprüche eindeutig verneint, auch mit Überschrift und Erläuterung."""
+    blocks, wrapped = [], False
+    for raw in text.splitlines():
+        line = re.sub(r"^(?:#{1,6}|[-*+]|\d{1,2}[.)])\s+", "", raw.strip())
+        marked = line != raw.strip()
+        line = " ".join(re.sub(r"[*_`]", "", line).casefold().split())
+        alone = not line or raw.strip().startswith("#") or DENIAL.fullmatch(line.rstrip(".:"))
+        if wrapped and not marked and not alone:
+            blocks[-1][1] += f" {line}"
+        elif line:
+            blocks.append([raw.strip().startswith("#"), line])
+        wrapped = not alone
+    denied = False
+    for heading, block in blocks:
+        for sentence in filter(None, re.split(r"[.;:]*$|[.;] ", block)):
+            words = re.findall(r"\w+", sentence)
+            # Nach der Verneinung wäre eine Überschrift "Widersprüche zwischen ..." selbst eine Meldung.
+            titles = TITLE_WORDS if heading and not denied else LATE_TITLES
+            if DENIAL.fullmatch(sentence):
+                denied = True
+            elif not re.fullmatch(r"[\w ,:()]+", sentence):
+                return False
+            elif words and set(words) <= titles:
+                continue
+            elif not LIST_ITEM.fullmatch(sentence):
+                agreed = AGREED.search(sentence)
+                words = re.findall(r"\w+", AGREED.sub(" ", sentence))
+                if not set(words) <= PLAIN_WORDS or not (agreed or AGREEMENT & set(words)):
+                    return False
+    return denied
+
+
 def contradiction_state(text):
-    """Ordnet die Antwort eines Agenten auf die Widerspruchsfrage ein."""
+    """Ordnet die Antwort eines Agenten auf die Widerspruchsfrage ein.
+
+    Als "keine" gilt nur eine eindeutige Verneinung, im Zweifel ist die Antwort "gemeldet".
+    """
     text = text.strip()
     if not text:
         return "keine Antwort"
     if text.casefold().startswith(UNANSWERED.casefold()) or UNREADABLE.search(text):
         return "nicht beantwortet"
-    return "keine" if text.rstrip(".") == NO_CONTRADICTIONS else "gemeldet"
+    return "keine" if denies_contradictions(text) else "gemeldet"
 
 
 def packet_file(workspace, number):
