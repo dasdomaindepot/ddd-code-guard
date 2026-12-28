@@ -287,7 +287,10 @@ entsteht trotzdem nur ein Fund, wenn es als `stelle` die `kandidat_id` nennt, di
 Script dieser Schreibstelle gegeben hat. Andere Dateien und Zeilen bleiben immer eigene
 Funde, auch wenn ein Urteil eine ganze Gruppe umfasst. Eine andere Fehlerklasse an
 derselben Zeile bleibt ein eigener Fund, wenn die `stelle` fehlt oder ein Paket dort
-selbst mehrere Klassen unterscheidet. Im Zweifel stehen also zwei Funde da. Auch zwei
+selbst mehrere Klassen unterscheidet. Nennt ein Paket an einer Zeile mehrere Funde
+derselben Klasse mit verschiedenen Namen, bleiben auch sie getrennt. Im Fund eines anderen
+Pakets geht davon nur der gleichnamige auf oder der einzige, der die `stelle` nennt. Im
+Zweifel stehen also zwei Funde da. Auch zwei
 Kandidaten der Suche an derselben Zeile bleiben getrennt, wenn die Urteile
 verschiedene Namen tragen.
 
@@ -315,15 +318,16 @@ entfallen die Aufrufe für Dubletten und Gegenprüfung.
 
 Den Fingerabdruck eines Funds berechnet das Script aus Datei, Fehlerklasse und dem
 Namen der Funktion, Route oder Einstellung mit der Ursache, ohne Zeilennummer.
-Verschiedene Funde mit denselben Angaben bleiben getrennt. Liegt an derselben Datei und
-Zeile schon ein gespeicherter Fund, behält die Stelle dessen Fingerabdruck, auch wenn
-ein Urteil sie diesmal anders benennt. Dafür muss ein Name aus diesem Lauf passen oder
-die Zeile unverändert und die Fehlerklasse gleich sein; `zeilenkennung` speichert dazu
-den Hash der Zeile. Verschiebt sich die Zeile und ändert sich zugleich der Name, entsteht
-ein neuer Eintrag. Doppelte Einträge aus älteren Läufen räumt das Script nicht auf.
-Trifft ein neuer Fund
-einen erledigten oder verworfenen, behält dieser seinen Status und der Report nennt
-ihn unter „Erneut gemeldete abgeschlossene Funde“. Ältere Einträge mit einem vom
+Verschiedene Funde mit denselben Angaben bleiben getrennt. Über Läufe hinweg gehört ein
+Fund nur bei genau gleichem Fingerabdruck zu einem gespeicherten Eintrag. Heißt eine
+Stelle in einem späteren Lauf anders, entsteht deshalb ein zweiter Eintrag, und der alte
+bleibt unverändert stehen. Trifft ein neuer Fund einen erledigten oder verworfenen mit
+demselben Fingerabdruck, behält dieser seinen Status und der Report nennt
+ihn unter „Erneut gemeldete abgeschlossene Funde“. Ein Eintrag verdeckt keinen anders
+benannten Fund: Würde ein zusammengeführter Fund auf einen abgeschlossenen Eintrag oder
+einen offenen mit geringerer Schwere treffen, legt das Script das strengere Urteil unter
+seinem eigenen Namen daneben ab. Bei gleichem Namen bleibt ein offener Eintrag samt Schwere
+und Beschreibung stehen. Ältere Einträge mit einem vom
 Agenten gelieferten Fingerabdruck bleiben samt Status erhalten; derselbe Fund kann
 daneben einmal neu erscheinen.
 

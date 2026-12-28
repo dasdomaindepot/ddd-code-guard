@@ -247,30 +247,103 @@ with tempfile.TemporaryDirectory() as directory:
         return (({"k1": 5}, [(["k1"], 5, first, names[0])]),
                 ({"k2": 1}, [(["k2"], 1, "verworfen", "c"), (["k2"], 5, second, names[1], *changes)]))
 
+    def value(symbol, kind="xss"):
+        return audit.fingerprint_of({"datei": "a.php", "fehlerklasse": kind, "symbol": symbol})
+
     def entries(store):
         return [(item["fingerabdruck"], item["status"]) for item in store.items if item["zeile"] == 5]
 
+    rejected_twice = ("verworfen", "verworfen")
     for first in (("offen", "verworfen"), ("verworfen", "offen")):
         store = Store(base / f"wechsel-{first[0]}")
-        store.run(*pair(*first))
-        value = entries(store)[0][0]
-        for statuses, names, expected in ((first[::-1], ("a", "b"), "offen"), (("verworfen",) * 2, ("a", "b"), "verworfen"),
-                                          (("verworfen", "offen"), ("a", "b"), "verworfen"),
-                                          (("offen", "verworfen"), ("b", "a"), "verworfen"),
-                                          (("verworfen", "offen"), ("neu", "anders"), "verworfen")):
+        # Im ersten Lauf bestimmt der eigene Kandidat den Wert, nicht das Urteil, das gewinnt.
+        for statuses, names, expected in (
+                (first, "ab", {"a": "offen"}), (first[::-1], "ab", {"a": "offen"}),
+                (rejected_twice, "ab", {"a": "verworfen"}),
+                # Die Verwerfung von a gilt nur für a; b steht daneben offen und schließt über den eigenen Namen.
+                (("verworfen", "offen"), "ab", {"a": "verworfen", "b": "offen"}),
+                (("offen", "verworfen"), "ba", {"a": "verworfen", "b": "offen"}),
+                (rejected_twice, "ab", {"a": "verworfen", "b": "verworfen"}),
+                (("verworfen", "offen"), ("neu", "anders"), {"a": "verworfen", "b": "verworfen", "neu": "offen"}),
+                (("offen", "verworfen"), "ab", {"a": "verworfen", "b": "verworfen", "neu": "offen"})):
             store.run(*pair(*statuses, names))
-            check(f"Wechsel nach {first}: {statuses} {names}", entries(store), [(value, expected)])
+            check(f"Wechsel nach {first}: {statuses} {names}", entries(store),
+                  [(value(name), status) for name, status in expected.items()])
         check("Report nennt den erneut gemeldeten Fund",
-              f"- {value}: bleibt verworfen, in diesem Lauf als offen gemeldet (a.php:5)" in store.report, True)
-    # Verworfen im ersten Lauf bleibt maßgeblich, gleich welches Urteil den Altbestand benannt hat.
-    for name in ("a", "b"):
+              f"- {value('a')}: bleibt verworfen, in diesem Lauf als offen gemeldet (a.php:5)" in store.report, True)
+    # Ein verworfener Altbestand bleibt unverändert, das offene Urteil mit anderem Namen steht daneben.
+    for name, opened in ("ab", "ba"):
         store = Store(base / f"altbestand-{name}")
         old = {"status": "verworfen", "datei": "a.php", "zeile": 5, "fehlerklasse": "xss", "symbol": name,
                "beschreibung": "Alt", "begründung": "geprüft"}
         old["fingerabdruck"] = audit.fingerprint_of(old)
         (store.root / "docs/security/findings.jsonl").write_text(json.dumps(old) + "\n")
         store.run(*pair("verworfen", "offen"))
-        check(f"Altbestand {name}", [item for item in store.items if item["zeile"] == 5], [old])
+        check(f"Altbestand {name}", [item for item in store.items if item["fingerabdruck"] == value(name)], [old])
+        check(f"Altbestand {name}, offener Fund", entries(store), [(value(name), "verworfen"), (value(opened), "offen")])
+
+    # Ein gespeicherter Eintrag verdeckt keinen Fund mit anderem Namen, egal ob ihn ein Paket allein
+    # meldet oder ob ein anderes Paket dieselbe Stelle unter dem gespeicherten Namen verwirft.
+    high = {"severity": "HIGH", "beschreibung": "Anderer Fehler"}
+    alone = (({"k1": 5}, [(["k1"], 5, "offen", "b", high)]),)
+    for status in ("verworfen", "offen"):
+        for case, second in (("allein", alone), ("neben a", pair("verworfen", "offen", changes=[high])),
+                             ("neben offenem a", pair("offen", "offen", changes=[high]))):
+            for shifted in (False, True):
+                name = f"Verdeckt {status} {case} {'verschoben' if shifted else 'unverändert'}"
+                store = Store(base / name)
+                if shifted:  # Zeile 4 und 5 sind textgleich; danach steht die frühere Zeile 4 auf Zeile 5.
+                    (store.root / "a.php").write_text("oben();\n" * 3 + "gleich();\n" * 2)
+                store.run(({"k1": 5}, [(["k1"], 5, status, "a")]))
+                if shifted:
+                    (store.root / "a.php").write_text("neu();\n" + "oben();\n" * 3 + "gleich();\n" * 2)
+                for attempt in (1, 2):
+                    store.run(*second)
+                    found = [(item["status"], item["severity"], item["beschreibung"]) for item in store.items
+                             if item["fingerabdruck"] == value("b")]
+                    check(f"{name}, Lauf {attempt}", found, [("offen", "HIGH", "Anderer Fehler")])
+                    check(f"{name}, Lauf {attempt}, Report",
+                          (f"| {value('b')} | HIGH | a.php:5 |" in store.report, "**Verdikt:** RED" in store.report,
+                           len(entries(store))), (True, True, 2))
+    # Ist b mit geringerer Schwere gespeichert und a neu, bleibt das strengere Urteil unter a sichtbar.
+    store = Store(base / "strenger")
+    store.run(({"k1": 5}, [(["k1"], 5, "offen", "b")]))
+    store.run(*pair("verworfen", "offen", changes=[high]))
+    check("Strengeres Urteil", ([(item["symbol"], item["severity"]) for item in store.items if item["zeile"] == 5],
+                                "**Verdikt:** RED" in store.report), ([("b", "LOW"), ("a", "HIGH")], True))
+    # Dasselbe für einen bedingten Fund neben einer gespeicherten Verwerfung.
+    store = Store(base / "verdeckt-bedingt")
+    store.run(({"k1": 5}, [(["k1"], 5, "verworfen", "a")]))
+    store.run(*pair("verworfen", "bedingt", changes=[{"offene_voraussetzung": "Herkunft"}]))
+    check("Verdeckt bedingt", entries(store), [(value("a"), "verworfen"), (value("b"), "bedingt")])
+    check("Hilfsfelder", [key for item in store.items for key in ("urteile", "kandidaten", "stelle", "zeilenkennung",
+                                                                  "weitere_fehlerklassen") if key in item], [])
+
+    # Ein Paket nennt an einer Zeile zwei Namen derselben Klasse: zwei Funde, auch neben einem anderen Paket.
+    def described(findings):
+        return sorted((item["symbol"], item["status"], item["beschreibung"]) for item in findings if item["zeile"] == 7)
+
+    def extra(name, *changes):
+        return (["k1"], 7, "offen", name, {"beschreibung": f"Fehler {name}", **(changes[0] if changes else {})})
+
+    own = (["k1"], 1, "verworfen", "x")
+    both_names = [("b", "offen", "Fehler b"), ("c", "offen", "Fehler c")]
+    for names in ("bc", "cb"):
+        single = ({"k1": 1}, [own, *map(extra, names)])
+        check(f"Zwei Namen {names}", described(judged(single)), both_names)
+        store = Store(base / f"namen-{names}")
+        store.run(single)
+        check(f"Zwei Namen {names}, Fundspeicher", described(store.items), both_names)
+        # Das andere Paket nennt einen der beiden Namen oder einen dritten.
+        for other_name, expected in (("c", [both_names[0], ("c", "offen", "Fehler c")]),
+                                     ("d", sorted([("d", "verworfen", "Meldung"), *both_names]))):
+            check(f"Zwei Namen {names} neben {other_name}", described(judged(
+                ({"k2": 7}, [(["k2"], 7, "verworfen", other_name)]), single)), expected)
+        # Nur der Eintrag mit der Kennung der Stelle gehört zum Kandidaten, der andere ist ein eigener Fund.
+        check(f"Zwei Namen {names}, einer mit Kennung", described(judged(
+            ({"k2": 7}, [(["k2"], 7, "verworfen", "d")]),
+            ({"k1": 1}, [own, *(extra(name, {"stelle": "k2"} if name == "b" else {}) for name in names)]))),
+            [("c", "offen", "Fehler c"), ("d", "offen", "Fehler b")])
     # Ein verworfener Fund einer anderen Stelle verdeckt keinen offenen, auch bei gleichem Namen.
     store = Store(base / "nachbar")
     neighbour = lambda first, second: (({"k1": 5, "k2": 9}, [(["k1"], 5, first, "a"), (["k2"], 9, second, "b")]),
@@ -278,22 +351,19 @@ with tempfile.TemporaryDirectory() as directory:
     store.run(*neighbour("offen", "verworfen"))
     check("Nachbar mit gleichem Namen", store.run(*neighbour("verworfen", "verworfen")),
           [("a.php", 5, "offen"), ("a.php", 9, "verworfen")])
-    # Ist die Zeile inzwischen eine andere und der Name neu, gilt die alte Verwerfung nicht.
-    store = Store(base / "geändert")
-    store.run(({"k1": 5}, [(["k1"], 5, "verworfen", "a")]))
-    (store.root / "a.php").write_text("anders();\n" * 20)
-    check("Geänderte Zeile", store.run(({"k1": 5}, [(["k1"], 5, "offen", "neu")])),
-          [("a.php", 5, "offen"), ("a.php", 5, "verworfen")])
 
     # Verschieden benannte Klassen derselben Stelle: über die Kennung der Stelle oder ein bekanntes Synonym ein Fund.
     for name, change in (("Kennung", {"fehlerklasse": "ungeschützte Ausgabe", "stelle": "k1"}),
                          ("Synonym", {"fehlerklasse": "Cross-Site Scripting"})):
         store = Store(base / f"klasse-{name}")
         for statuses, expected in ((("verworfen", "offen"), "offen"), (("offen", "verworfen"), "offen"),
-                                   (("verworfen", "verworfen"), "verworfen"), (("verworfen", "offen"), "verworfen")):
+                                   (rejected_twice, "verworfen")):
             store.run(*pair(*statuses, changes=[change]))
-            check(f"Klasse über {name}, {statuses}", [status for _, status in entries(store)], [expected])
-        check(f"Klasse über {name} festgelegt", [item["fehlerklasse"] for item in store.items if item["zeile"] == 5], ["xss"])
+            check(f"Klasse über {name}, {statuses}", entries(store), [(value("a"), expected)])
+        # Ist xss verworfen, bleibt das offene Urteil unter seiner eigenen Klasse sichtbar.
+        store.run(*pair("verworfen", "offen", changes=[change]))
+        check(f"Klasse über {name}, nach der Verwerfung", entries(store),
+              [(value("a"), "verworfen"), (value("b", change["fehlerklasse"]), "offen")])
     # Echte verschiedene Klassen einer Zeile: ohne Kennung getrennt, ebenso wenn ein Paket beide unterscheidet.
     other = {"fehlerklasse": "datenabfluss"}
     check("Andere Klasse", Store(base / "klassen").run(*pair("offen", "offen", changes=[other])),
@@ -311,17 +381,18 @@ with tempfile.TemporaryDirectory() as directory:
     lines = (root / "docs/security/findings.jsonl").read_text().splitlines()
     first = [item for item in map(json.loads, lines) if (item["datei"], item["zeile"]) == place]
     check("Ganzer Lauf", [(item["fehlerklasse"], item["status"]) for item in first], [("xss", "offen")])
+    kinds = ("xss", renamed["fehlerklasse"])
     for number, (verdicts, expected) in enumerate((
-            ({"1": {f"{row(3)}:2": rejected}, "2": {f"{row(3)}:2": {**rejected, **renamed}}}, "verworfen"),
-            ({"1": {f"{row(3)}:2": rejected}, "2": {f"{row(3)}:2": renamed}}, "verworfen"),
-            ({"1": {f"{row(3)}:2": {}}, "2": {f"{row(3)}:2": {**rejected, **renamed}}}, "verworfen")), 2):
+            ({"1": {f"{row(3)}:2": rejected}, "2": {f"{row(3)}:2": {**rejected, **renamed}}}, ["verworfen"]),
+            ({"1": {f"{row(3)}:2": rejected}, "2": {f"{row(3)}:2": renamed}}, ["verworfen", "offen"]),
+            ({"1": {f"{row(3)}:2": {}}, "2": {f"{row(3)}:2": {**rejected, **renamed}}}, ["verworfen", "verworfen"])), 2):
         subprocess.run([sys.executable, str(SKILL / "bin/guard-security-audit"), "--project", str(root)], check=True,
                        env={**os.environ, "GUARD_SECURITY_AGENT_STUB": str(base / "agent"), "OHNE_REGELN": "[]",
                             "URTEILE": json.dumps(verdicts)}, capture_output=True)
         lines = (root / "docs/security/findings.jsonl").read_text().splitlines()
-        check(f"Ganzer Lauf {number}", [(item["fingerabdruck"], item["status"]) for item in map(json.loads, lines)
-                                        if (item["datei"], item["zeile"]) == place], [(first[0]["fingerabdruck"], expected)])
-        check(f"Ganzer Lauf {number}, Zahl der Funde", len(lines), len(places))
+        check(f"Ganzer Lauf {number}", [(item["fehlerklasse"], item["status"]) for item in map(json.loads, lines)
+                                        if (item["datei"], item["zeile"]) == place], list(zip(kinds, expected)))
+        check(f"Ganzer Lauf {number}, Zahl der Funde", len(lines), len(places) + len(expected) - 1)
 
 assert not problems, "\n".join(["", *problems])
 print("OK: Schreibstellen gemeinsamer Senken und Grenze der Widerspruchsfrage")
