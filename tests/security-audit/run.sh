@@ -196,6 +196,9 @@ cases = {
         "# Keine Widersprüche\n\n## Erläuterung\n\nGeprüft:\n- Auftrag\n- Referenzen\n- das aufrufende Script\n",
         "**Ergebnis:** Es wurden keine Widersprüche gefunden.\n\n- Ausgabeformat: identisch\n- Reihenfolge: stimmt überein\n",
         "Ich habe Auftrag, Referenzen und Script verglichen.\n\nKeine Widersprüche.",
+        "Keine Widersprüche\n\n**Erläuterung:**\nGeprüft wurden:\n1. Ausgabeformat\n2. Reihenfolge\n",
+        "# Widersprüche zwischen Auftrag und Script\n\nKeine Widersprüche\n\n"
+        "# Widersprüche zwischen Auftrag und Referenzen\n\nKeine Widersprüche\n",
     ),
     "nicht beantwortet": (
         "Nicht beantwortet: Script fehlt",
@@ -239,11 +242,35 @@ cases = {
         "Keine Widersprüche\n\nAuftrag und Script stimmen weitgehend überein.",
         "Keine Widersprüche\n\nNur der Auftrag wurde geprüft.",
         "Keine Widersprüche\n\nSiehe Anmerkung",
+        # Ein nackter Eintrag kann den Widerspruch benennen.
+        "# Widersprüche zwischen Auftrag und Script\n\n- Reihenfolge\n\n"
+        "# Widersprüche zwischen Auftrag und Referenzen\n\nKeine Widersprüche",
+        "## Widersprüche\n\n- Reihenfolge\n\n## Erlaubte Dateien\n\nKeine Widersprüche",
+        "Keine Widersprüche\n\n- Reihenfolge",
+        "- Keine Widersprüche\n- Ausgabeformat",
+        "Keine Widersprüche: Reihenfolge",
+        "Keine Widersprüche, Reihenfolge",
+        "Keine Widersprüche:\n- Reihenfolge",
+        "Keine Widersprüche\n\nReihenfolge",
+        "Keine Widersprüche\n\n# Reihenfolge",
+        "Keine Widersprüche. Ergebnis: Reihenfolge",
+        "Keine Widersprüche\n\nGeprüft und festgestellt: Reihenfolge",
+        "Keine Widersprüche\n\nAuftrag und Script widersprechen sich nicht; Reihenfolge",
+        # Die Prüfaussage deckt nur die Liste direkt darunter.
+        "Keine Widersprüche\n\nGeprüft:\n- Auftrag\n- Script\n\n## Erläuterung\n\n- Reihenfolge",
+        "Geprüft:\n- Auftrag\n- Keine Widersprüche\n- Reihenfolge",
+        "Keine Widersprüche\n\nGeprüft:\n- Ausgabeformat: identisch\n- Reihenfolge",
+        # Jeder Abschnitt über Widersprüche braucht seine eigene Verneinung.
+        "# Widersprüche zwischen Auftrag und Script\n\nGeprüft: Reihenfolge\n\n"
+        "# Widersprüche zwischen Auftrag und Referenzen\n\nKeine Widersprüche",
+        "# Widersprüche zwischen Auftrag und Script\n\nKeine Widersprüche\n\n"
+        "# Widersprüche zwischen Auftrag und Referenzen\n\nGeprüft: Reihenfolge",
+        "# Auftrag\n\nKeine Widersprüche\n\n# Script",
     ),
 }
-for expected, texts in cases.items():
-    for text in texts:
-        assert audit.contradiction_state(text) == expected, (text, audit.contradiction_state(text))
+wrong = [(expected, audit.contradiction_state(text), text)
+         for expected, texts in cases.items() for text in texts if audit.contradiction_state(text) != expected]
+assert not wrong, "\n".join(map(repr, wrong))
 PY
 if grep -q 'Script erwartet JSON' docs/quality-report.md; then
     echo 'Bericht enthält den Text einer Widerspruchsantwort' >&2
