@@ -582,7 +582,8 @@ with tempfile.TemporaryDirectory() as directory:
     check("Altbestand ohne Aliasse", target.read_bytes() == before, True)
     # Zwei schon gespeicherte Namen bleiben zwei Einträge, auch wenn ein Lauf sie zusammenführt.
     store.run(*pair("verworfen", "offen"))
-    check("Altbestand, beide gemeldet", (target.read_bytes().startswith(before), brief(store)[4:]), (True, []))
+    check("Altbestand, beide gemeldet", (target.read_bytes().startswith(before),
+                                         [item["symbol"] for item in store.items[len(old):]]), (True, ["c"]))
     for broken in ("x", [1], ["sha256:kurz"], None):
         target.write_text(json.dumps({**old[0], "aliasse": broken}) + "\n")
         try:
