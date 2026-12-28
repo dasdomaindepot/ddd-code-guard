@@ -1504,11 +1504,12 @@ def replace_files(workspace, files):
             temporary.unlink(missing_ok=True)
 
 
-def merge_findings(previous, findings):
+def merge_findings(previous, findings, closures=None):
     """Führt die Funde des aktuellen Laufs mit den vorhandenen zusammen.
 
     Ein einmal verworfener Fingerabdruck bleibt verworfen; neue Funde ergänzen
     die Datei, und Funde, die der Lauf nicht mehr meldet, bleiben erhalten.
+    Die Liste "closures" erhält je geschlossenem Eintrag (vorher, nachher).
     """
     merged = dict(previous)
     for finding in findings:
@@ -1525,6 +1526,8 @@ def merge_findings(previous, findings):
                 merged[fingerprint].pop("severity", None)
             if finding["status"] != "bedingt":
                 merged[fingerprint].pop("offene_voraussetzung", None)
+            if closures is not None and finding["status"] in CLOSED:
+                closures.append((existing, merged[fingerprint]))
         else:
             # Bereits erledigte oder verworfene Funde bleiben endgültig so.
             # Auch ein erneut offener Fund behält seine geprüften Metadaten.
@@ -1617,7 +1620,8 @@ def write_results(project, findings, report_path="docs/quality-report.md", ledge
     # Kandidaten-IDs und die einzelnen Urteile gelten nur innerhalb eines Laufs.
     findings = [{key: value for key, value in finding.items() if key not in ("kandidaten", "urteile")}
                 for finding in assign_fingerprints(findings, previous)]
-    merged = merge_findings(previous, findings)
+    closures = []
+    merged = merge_findings(previous, findings, closures)
     opened = [item for item in merged if item["status"] == "offen"]
     conditional = [item for item in merged if item["status"] == "bedingt"]
     verdict = "RED" if any(item["severity"] in ("BLOCKER", "HIGH") for item in opened) else (
@@ -1627,6 +1631,10 @@ def write_results(project, findings, report_path="docs/quality-report.md", ledge
                 f"in diesem Lauf als {item['status']} gemeldet ({item['datei']}:{item['zeile']})"
                 for item in findings if item["status"] not in CLOSED and
                 previous.get(item["fingerabdruck"], {}).get("status") in CLOSED]
+    closed = [f"- {old['fingerabdruck']}: vorher {old['status']}, "
+              f"{'Schwere ' + old['severity'] if old['status'] == 'offen' else 'ohne Schwere'} "
+              f"({old['datei']}:{old['zeile']}), jetzt {new['status']} ({new['datei']}:{new['zeile']})"
+              for old, new in closures]
     lines = [
         "# Qualitäts-Report — Sicherheits-Audit", "", f"**Verdikt:** {verdict}",
         "**Prüfung:** Statischer Sicherheits-Tiefenscan über das gesamte Projekt", "",
@@ -1641,6 +1649,7 @@ def write_results(project, findings, report_path="docs/quality-report.md", ledge
     for finding in conditional:
         lines.append(f"| {finding['fingerabdruck']} | {finding['datei']}:{finding['zeile']} |")
     lines.extend(["", "Details: `docs/security/findings.jsonl` (lokal).", ""])
+    lines.extend(["## In diesem Lauf geschlossene Funde", "", *(closed or ["- keine"]), ""])
     if reopened:
         lines.extend(["## Erneut gemeldete abgeschlossene Funde", "", *reopened, ""])
     if verification is not None:

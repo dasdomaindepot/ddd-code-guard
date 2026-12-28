@@ -521,6 +521,36 @@ with tempfile.TemporaryDirectory() as directory:
     store.run(*pair("verworfen", "verworfen"), lone((9, "verworfen", "b")))
     check("Mehrdeutiger Alias", [item["symbol"] for item in store.items if "aliasse" in item], [])
 
+    # Der Report nennt jeden Eintrag, den dieser Lauf schließt, auch über einen Alias, und nur in diesem Lauf.
+    def closures(report):
+        return report.partition("## In diesem Lauf geschlossene Funde\n\n")[2].partition("\n\n")[0].splitlines()
+
+    secret = {"beschreibung": "Vertraulicher Text", "begründung": "Vertraulicher Grund"}
+    for (before, change, shown), after, line, name in itertools.product(
+            (("offen", {"severity": "HIGH"}, "offen, Schwere HIGH"), ("offen", {"severity": "LOW"}, "offen, Schwere LOW"),
+             ("bedingt", {"offene_voraussetzung": "Rolle"}, "bedingt, ohne Schwere")),
+            ("verworfen", "erledigt"), (5, 9), "ab"):
+        case = f"Geschlossen {shown}, {after}, Zeile {line}, Name {name}"
+        store = Store(base / case)
+        store.run(*beside(*((before, symbol, {**secret, **change}) for symbol in "ab")))
+        check(f"{case}, vorher", closures(store.report), ["- keine"])
+        for expected in ([f"- {value('a')}: vorher {shown} (a.php:5), jetzt {after} (a.php:{line})"], ["- keine"]):
+            store.run(lone((line, after, name, secret)))
+            check(case, (closures(store.report), "**Verdikt:** GREEN" in store.report, "Vertraulich" in store.report),
+                  (expected, True, False))
+        # Meldet ein Lauf den geschlossenen Eintrag erneut oder mit anderem Abschluss, ändert sich nichts.
+        for status in ("offen", "verworfen", "erledigt"):
+            store.run(lone((line, status, name)))
+            check(f"{case}, danach {status}", closures(store.report), ["- keine"])
+    # Andere Wechsel sind keine Schließung, und das Verdikt hängt weiter nur an den übrigen Einträgen.
+    store = Store(base / "geschlossen-andere-wechsel")
+    for status, change in (("offen", {}), ("bedingt", {"offene_voraussetzung": "Rolle"}), ("offen", {})):
+        store.run(lone((5, status, "a", change), (7, "offen", "d", {"severity": "HIGH"})))
+        check(f"Wechsel auf {status}", closures(store.report), ["- keine"])
+    store.run(lone((5, "verworfen", "a"), (9, "verworfen", "neu")))
+    check("Geschlossen neben offenem Fund", (closures(store.report), "**Verdikt:** RED" in store.report),
+          ([f"- {value('a')}: vorher offen, Schwere LOW (a.php:5), jetzt verworfen (a.php:5)"], True))
+
     # Nie gesehener Name an derselben unveränderten Zeile: eigener Eintrag, in jeder Paketreihenfolge.
     for saved, change in (("verworfen", {}), ("offen", {}), ("offen", {"severity": "HIGH"}),
                           ("bedingt", {"offene_voraussetzung": "Rolle"})):
@@ -751,6 +781,9 @@ with tempfile.TemporaryDirectory() as directory:
         check(f"Ganzer Lauf {number}", [(item["fehlerklasse"], item["status"]) for item in map(json.loads, lines)
                                         if (item["datei"], item["zeile"]) == place], list(zip(kinds, expected)))
         check(f"Ganzer Lauf {number}, Zahl der Funde", len(lines), len(places) + len(expected) - 1)
+        check(f"Ganzer Lauf {number}, geschlossen", closures((root / "docs/quality-report.md").read_text()), [
+            f"- {first[0]['fingerabdruck']}: vorher offen, Schwere MEDIUM ({row(3)}:2), jetzt verworfen ({row(3)}:2)"
+            if number == 2 else "- keine"])
 
 assert not problems, "\n".join(["", *problems])
 print("OK: Schreibstellen gemeinsamer Senken und Grenze der Widerspruchsfrage")

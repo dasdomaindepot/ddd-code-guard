@@ -380,6 +380,14 @@ den alten auf verschobener Zeile:
   und eine höhere Schwere hat. Der Report nennt ihn dann unter „Erneut gemeldete abgeschlossene
   Funde“.
 
+Der Report nennt unter „In diesem Lauf geschlossene Funde“ jeden Eintrag, der in diesem Lauf von
+offen oder bedingt auf verworfen oder erledigt gewechselt ist, auch bei einer Schließung über einen
+Alias: ID, früherer Status und frühere Schwere, frühere und neue Datei:Zeile und neuer Status. Bedingte
+Einträge haben keine Schwere, dort steht „ohne Schwere“. Unterscheiden sich die Zeilen, kann die
+Stelle verschoben sein oder das Urteil einem anderen Fund gleichen Namens gelten; solche Einträge
+von Hand prüfen. Ohne solche Wechsel steht dort „keine“. Schon früher geschlossene
+Einträge und eine Herabstufung auf bedingt erscheinen dort nicht. Das Verdikt ändert der Abschnitt nicht.
+
 Einträge ohne `aliasse` aus früheren Läufen gelten unverändert weiter. Ältere Einträge mit einem vom
 Agenten gelieferten Fingerabdruck bleiben samt Status erhalten; derselbe Fund kann
 daneben einmal neu erscheinen.
