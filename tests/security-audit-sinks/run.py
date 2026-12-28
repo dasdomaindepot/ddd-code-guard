@@ -151,17 +151,48 @@ with tempfile.TemporaryDirectory() as directory:
     assert [(item["fingerabdruck"], item["status"]) for item in again] == audit_again, again
 
 
-def merged(*packets):
-    """Führt Urteile zusammen; je Paket (Kandidaten als {ID: Zeile}, Urteile als (IDs, Zeile, Status, Name))."""
+def judged(*packets):
+    """Baut geprüfte Pakete: je Paket (Kandidaten als {ID: Zeile}, Urteile als (IDs, Zeile, Status, Name, Abweichungen))."""
     checked = []
     for places, verdicts in packets:
         entries = [{"kandidat_id": name, "datei": "a.php", "zeile": line} for name, line in places.items()]
         items = [{"kandidaten": ids, "datei": "a.php", "zeile": line, "fehlerklasse": "xss", "symbol": symbol,
-                  "status": status, "severity": "LOW" if status == "offen" else "ungeprüft"}
-                 for ids, line, status, symbol in verdicts]
+                  "status": status, "beschreibung": "Meldung",
+                  **({} if status == "bedingt" else {"severity": "LOW" if status == "offen" else "ungeprüft"}),
+                  **(changes[0] if changes else {})}
+                 for ids, line, status, symbol, *changes in verdicts]
         checked.append((entries, [{**item, "fingerabdruck": audit.fingerprint_of(item)} for item in items]))
-    findings, _ = audit.merge_verdicts(checked)
-    return [(item["zeile"], item["status"], item["kandidaten"]) for item in findings]
+    return audit.merge_verdicts(checked)[0]
+
+
+def merged(*packets):
+    return [(item["zeile"], item["status"], item["kandidaten"]) for item in judged(*packets)]
+
+
+class Store:
+    """Legt zusammengeführte Urteile über mehrere Läufe in Report und Fundspeicher eines Projekts ab."""
+
+    def __init__(self, root):
+        self.root = Path(root)
+        for name in ("docs/.guard/security-audit", "docs/security"):
+            (self.root / name).mkdir(parents=True)
+        for name in ("a.php", "b.php"):
+            (self.root / name).write_text("".join(f"zeile_{number}();\n" for number in range(1, 21)))
+
+    def run(self, *packets):
+        audit.write_results(self.root, judged(*packets))
+        self.report = (self.root / "docs/quality-report.md").read_text()
+        text = (self.root / "docs/security/findings.jsonl").read_text()
+        self.items = [json.loads(line) for line in text.splitlines()]
+        return sorted((item["datei"], item["zeile"], item["status"]) for item in self.items)
+
+
+problems = []
+
+
+def check(name, actual, expected):
+    if actual != expected:
+        problems.append(f"{name}:\n  ist  {actual}\n  soll {expected}")
 
 
 # Zwei eigene Kandidaten eines Pakets hat ein Aufruf bewusst getrennt, auch an derselben Zeile.
@@ -171,10 +202,11 @@ assert merged(({"k1": 5, "k2": 5}, [(["k1"], 5, "offen", "a"), (["k2"], 5, "verw
 assert merged(({"k1": 5}, [(["k1"], 5, "verworfen", "a")]), ({"k2": 5}, [(["k2"], 5, "offen", "A()")])) == [
     (5, "offen", ["k1", "k2"])]
 assert len(merged(({"k1": 5}, [(["k1"], 5, "offen", "a")]), ({"k2": 5}, [(["k2"], 5, "offen", "b")]))) == 2
-# Das Urteil einer Gruppe steht für alle ihre Stellen, ein Zusatzeintrag dort gehört dazu.
-assert merged(({"k1": 5, "k2": 9}, [(["k1", "k2"], 5, "verworfen", "a")]),
-              ({"k3": 1}, [(["k3"], 1, "verworfen", "c"), (["k3"], 9, "offen", "b")])) == [
-    (9, "offen", ["k1", "k2", "k3"]), (1, "verworfen", ["k3"])]
+# Das Urteil einer Gruppe steht im Fund nur für seine eigene Zeile, andere Stellen bleiben eigene Funde.
+check("Gruppe und eine Zusatzstelle", merged(
+    ({"k1": 5, "k2": 9}, [(["k1", "k2"], 5, "verworfen", "a")]),
+    ({"k3": 1}, [(["k3"], 1, "verworfen", "c"), (["k3"], 9, "offen", "b")])),
+    [(5, "verworfen", ["k1", "k2"]), (1, "verworfen", ["k3"]), (9, "offen", ["k3"])])
 # Zwei Pakete finden eine Stelle, die kein Kandidat ist; die Nachbarzeile bleibt ein eigener Fund.
 assert merged(({"k1": 1}, [(["k1"], 1, "offen", "a"), (["k1"], 7, "bedingt", "b"), (["k1"], 8, "offen", "b")]),
               ({"k2": 2}, [(["k2"], 2, "offen", "c"), (["k2"], 7, "erledigt", "d")])) == [
@@ -184,4 +216,112 @@ assert merged(({"k1": 5, "k2": 5}, [(["k1"], 5, "bedingt", "a"), (["k2"], 5, "ve
               ({"k3": [1]}, [(["k3"], 1, "erledigt", "c"), (["k3"], 5, "offen", "c")])) == [
     (5, "offen", ["k1", "k3"]), (5, "verworfen", ["k2"]), (1, "erledigt", ["k3"])]
 
+with tempfile.TemporaryDirectory() as directory:
+    base = Path(directory)
+
+    # Eine Gruppe mit drei Zeilen, zwei davon meldet das andere Paket offen: Beide Stellen bleiben erhalten.
+    for status in ("verworfen", "bedingt", "offen"):
+        store = Store(base / f"gruppe-{status}")
+        group = {"offene_voraussetzung": "Herkunft"} if status == "bedingt" else {}
+        packets = (({"k1": 5, "k2": 9, "k3": 13}, [(["k1", "k2", "k3"], 5, status, "a", group)]),
+                   ({"k4": 1}, [(["k4"], 1, "verworfen", "c"), (["k4"], 9, "offen", "b", {"stelle": "k2"}),
+                                (["k4"], 13, "offen", "b", {"stelle": "k3"})]))
+        for attempt in ("erster", "zweiter"):
+            check(f"Gruppe {status}, {attempt} Lauf", store.run(*packets), [
+                ("a.php", 1, "verworfen"), ("a.php", 5, status), ("a.php", 9, "offen"), ("a.php", 13, "offen")])
+            check(f"Gruppe {status}, Report", [f"| LOW | a.php:{line} |" in store.report for line in (9, 13)], [True, True])
+    # Dasselbe mit zwei Dateien, auch bei gleicher Zeile und wenn die genannte Stelle nicht passt.
+    store = Store(base / "dateien")
+    check("Gruppe über zwei Dateien", store.run(
+        ({"k1": 5, "k2": 9}, [(["k1", "k2"], 5, "verworfen", "a")]),
+        ({"k4": 1}, [(["k4"], 1, "verworfen", "c"), (["k4"], 9, "offen", "b"),
+                     (["k4"], 9, "offen", "b", {"datei": "b.php", "stelle": "k2"}),
+                     (["k4"], 5, "offen", "b", {"datei": "b.php", "stelle": "k1"})])),
+        [("a.php", 1, "verworfen"), ("a.php", 5, "verworfen"), ("a.php", 9, "offen"),
+         ("b.php", 5, "offen"), ("b.php", 9, "offen")])
+    check("Report über zwei Dateien", [f"| LOW | {place} |" in store.report for place in ("a.php:9", "b.php:5", "b.php:9")],
+          [True] * 3)
+
+    # Wechselnde Urteile zu einer Stelle, die beide Pakete verschieden benennen: ein Eintrag mit festem Wert.
+    def pair(first, second, names=("a", "b"), changes=()):
+        return (({"k1": 5}, [(["k1"], 5, first, names[0])]),
+                ({"k2": 1}, [(["k2"], 1, "verworfen", "c"), (["k2"], 5, second, names[1], *changes)]))
+
+    def entries(store):
+        return [(item["fingerabdruck"], item["status"]) for item in store.items if item["zeile"] == 5]
+
+    for first in (("offen", "verworfen"), ("verworfen", "offen")):
+        store = Store(base / f"wechsel-{first[0]}")
+        store.run(*pair(*first))
+        value = entries(store)[0][0]
+        for statuses, names, expected in ((first[::-1], ("a", "b"), "offen"), (("verworfen",) * 2, ("a", "b"), "verworfen"),
+                                          (("verworfen", "offen"), ("a", "b"), "verworfen"),
+                                          (("offen", "verworfen"), ("b", "a"), "verworfen"),
+                                          (("verworfen", "offen"), ("neu", "anders"), "verworfen")):
+            store.run(*pair(*statuses, names))
+            check(f"Wechsel nach {first}: {statuses} {names}", entries(store), [(value, expected)])
+        check("Report nennt den erneut gemeldeten Fund",
+              f"- {value}: bleibt verworfen, in diesem Lauf als offen gemeldet (a.php:5)" in store.report, True)
+    # Verworfen im ersten Lauf bleibt maßgeblich, gleich welches Urteil den Altbestand benannt hat.
+    for name in ("a", "b"):
+        store = Store(base / f"altbestand-{name}")
+        old = {"status": "verworfen", "datei": "a.php", "zeile": 5, "fehlerklasse": "xss", "symbol": name,
+               "beschreibung": "Alt", "begründung": "geprüft"}
+        old["fingerabdruck"] = audit.fingerprint_of(old)
+        (store.root / "docs/security/findings.jsonl").write_text(json.dumps(old) + "\n")
+        store.run(*pair("verworfen", "offen"))
+        check(f"Altbestand {name}", [item for item in store.items if item["zeile"] == 5], [old])
+    # Ein verworfener Fund einer anderen Stelle verdeckt keinen offenen, auch bei gleichem Namen.
+    store = Store(base / "nachbar")
+    neighbour = lambda first, second: (({"k1": 5, "k2": 9}, [(["k1"], 5, first, "a"), (["k2"], 9, second, "b")]),
+                                       ({"k3": 1}, [(["k3"], 5, "offen", "b")]))
+    store.run(*neighbour("offen", "verworfen"))
+    check("Nachbar mit gleichem Namen", store.run(*neighbour("verworfen", "verworfen")),
+          [("a.php", 5, "offen"), ("a.php", 9, "verworfen")])
+    # Ist die Zeile inzwischen eine andere und der Name neu, gilt die alte Verwerfung nicht.
+    store = Store(base / "geändert")
+    store.run(({"k1": 5}, [(["k1"], 5, "verworfen", "a")]))
+    (store.root / "a.php").write_text("anders();\n" * 20)
+    check("Geänderte Zeile", store.run(({"k1": 5}, [(["k1"], 5, "offen", "neu")])),
+          [("a.php", 5, "offen"), ("a.php", 5, "verworfen")])
+
+    # Verschieden benannte Klassen derselben Stelle: über die Kennung der Stelle oder ein bekanntes Synonym ein Fund.
+    for name, change in (("Kennung", {"fehlerklasse": "ungeschützte Ausgabe", "stelle": "k1"}),
+                         ("Synonym", {"fehlerklasse": "Cross-Site Scripting"})):
+        store = Store(base / f"klasse-{name}")
+        for statuses, expected in ((("verworfen", "offen"), "offen"), (("offen", "verworfen"), "offen"),
+                                   (("verworfen", "verworfen"), "verworfen"), (("verworfen", "offen"), "verworfen")):
+            store.run(*pair(*statuses, changes=[change]))
+            check(f"Klasse über {name}, {statuses}", [status for _, status in entries(store)], [expected])
+        check(f"Klasse über {name} festgelegt", [item["fehlerklasse"] for item in store.items if item["zeile"] == 5], ["xss"])
+    # Echte verschiedene Klassen einer Zeile: ohne Kennung getrennt, ebenso wenn ein Paket beide unterscheidet.
+    other = {"fehlerklasse": "datenabfluss"}
+    check("Andere Klasse", Store(base / "klassen").run(*pair("offen", "offen", changes=[other])),
+          [("a.php", 1, "verworfen"), ("a.php", 5, "offen"), ("a.php", 5, "offen")])
+    both = ({"k2": 1}, [(["k2"], 1, "verworfen", "c"), (["k2"], 5, "offen", "b", {**other, "stelle": "k1"}),
+                        (["k2"], 5, "verworfen", "b", {"stelle": "k1"})])
+    check("Beide Klassen in einem Paket", sorted((item["fehlerklasse"], item["status"]) for item in judged(
+        ({"k1": 5}, [(["k1"], 5, "verworfen", "a")]), both)),
+        [("datenabfluss", "offen"), ("xss", "verworfen"), ("xss", "verworfen")])
+
+    # Derselbe Ablauf mit dem ganzen Script und zwei Paketen: andere Klasse, anderer Name, wechselnde Urteile.
+    root, place = base / "laeufe", (row(3), 2)
+    renamed = {"fehlerklasse": "Ungeschützte Ausgabe", "symbol": "Reihe03::speichern"}
+    workspace, *_ = run(root, files=files, verdicts={"1": {f"{row(3)}:2": rejected}, "2": {f"{row(3)}:2": renamed}})
+    lines = (root / "docs/security/findings.jsonl").read_text().splitlines()
+    first = [item for item in map(json.loads, lines) if (item["datei"], item["zeile"]) == place]
+    check("Ganzer Lauf", [(item["fehlerklasse"], item["status"]) for item in first], [("xss", "offen")])
+    for number, (verdicts, expected) in enumerate((
+            ({"1": {f"{row(3)}:2": rejected}, "2": {f"{row(3)}:2": {**rejected, **renamed}}}, "verworfen"),
+            ({"1": {f"{row(3)}:2": rejected}, "2": {f"{row(3)}:2": renamed}}, "verworfen"),
+            ({"1": {f"{row(3)}:2": {}}, "2": {f"{row(3)}:2": {**rejected, **renamed}}}, "verworfen")), 2):
+        subprocess.run([sys.executable, str(SKILL / "bin/guard-security-audit"), "--project", str(root)], check=True,
+                       env={**os.environ, "GUARD_SECURITY_AGENT_STUB": str(base / "agent"), "OHNE_REGELN": "[]",
+                            "URTEILE": json.dumps(verdicts)}, capture_output=True)
+        lines = (root / "docs/security/findings.jsonl").read_text().splitlines()
+        check(f"Ganzer Lauf {number}", [(item["fingerabdruck"], item["status"]) for item in map(json.loads, lines)
+                                        if (item["datei"], item["zeile"]) == place], [(first[0]["fingerabdruck"], expected)])
+        check(f"Ganzer Lauf {number}, Zahl der Funde", len(lines), len(places))
+
+assert not problems, "\n".join(["", *problems])
 print("OK: Schreibstellen gemeinsamer Senken und Grenze der Widerspruchsfrage")

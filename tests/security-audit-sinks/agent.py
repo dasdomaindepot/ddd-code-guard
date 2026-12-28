@@ -43,6 +43,10 @@ elif stage.startswith("gegenpruefung-paket-"):
     entries = json.loads(output.with_name(f"{output.stem}-kandidaten.json").read_text())
     single = [item for entry in entries for item in entry.get("einzelkandidaten", [entry])]
     known = {(item["datei"], item["zeile"]): item["kandidat_id"] for item in single}
+    # Die Kennung einer Schreibstelle aus der Suche nennt sie nur, wenn der Auftrag das verlangt.
+    numbered = {(item["datei"], item["zeile"]): item["kandidat_id"]
+                for item in json.loads((output.parent / "04-suche.json").read_text())
+                if "nenne ihre kandidat_id von dort zusätzlich als stelle" in message}
     author = "der Verfasser der Angreifer und der Betrachter das Opfer" in " ".join(message.split())
     checked = [(name, number, text) for name, number, text in writers()
                if "$" in text and "htmlspecialchars(" not in text]
@@ -57,6 +61,8 @@ elif stage.startswith("gegenpruefung-paket-"):
                          wirkung="Script im Browser des Betrachters")
         else:
             entry.update(status="verworfen", begründung="Betrifft nur denselben Nutzer")
+        if (name, number) in numbered and (name, number) not in known:
+            entry["stelle"] = numbered[(name, number)]
         result.append(entry)
     # URTEILE weicht je Paket ab: andere Status, andere Namen und weitere Einträge an einer Stelle.
     special = json.loads(os.environ.get("URTEILE", "{}")).get(stage.rpartition("-")[2], {})
@@ -66,7 +72,8 @@ elif stage.startswith("gegenpruefung-paket-"):
             for key in ("severity", "angreifer", "grenze", "wirkung"):
                 entry.pop(key)
         entry.update(change)
-    result += [{**result[0], **extra} for extra in special.get("weitere", [])]
+    plain = {key: value for key, value in result[0].items() if key != "stelle"} if result else {}
+    result += [{**plain, **extra} for extra in special.get("weitere", [])]
 else:
     result = "Ergebnis vorhanden"
 output.write_text(json.dumps(result, ensure_ascii=False) + "\n")

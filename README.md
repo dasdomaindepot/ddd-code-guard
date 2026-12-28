@@ -281,11 +281,21 @@ Meldungen im Layout, meldet die Suche jede Schreibstelle mit veränderlichem Wer
 eigenen Kandidaten. Die Gegenprüfung verwirft die Senke erst, wenn sie jeden Weg
 dorthin widerlegt hat. Dabei beurteilt ein Paket auch Schreibstellen, die Kandidaten
 eines anderen Pakets sind. Das Script führt solche Zusatzeinträge mit dem Fund an
-derselben Datei und Zeile mit derselben Fehlerklasse zusammen. Es gilt das strengste
-Urteil in der Reihenfolge offen, bedingt, erledigt, verworfen, bei offenen Funden die
-höchste Schwere. Der Report nennt die Zahl der zusammengeführten Stellen und bei
-widersprüchlichen Urteilen Datei:Zeile und den Status je Paket. Andere Zeilen oder
-Fehlerklassen einer Datei bleiben eigene Funde.
+derselben Datei und Zeile mit derselben Fehlerklasse zusammen; gängige Synonyme wie
+„Cross-Site Scripting“ und „xss“ zählen als gleich. Benennt ein Paket die Klasse anders,
+entsteht trotzdem nur ein Fund, wenn es als `stelle` die `kandidat_id` nennt, die das
+Script dieser Schreibstelle gegeben hat. Andere Dateien und Zeilen bleiben immer eigene
+Funde, auch wenn ein Urteil eine ganze Gruppe umfasst. Eine andere Fehlerklasse an
+derselben Zeile bleibt ein eigener Fund, wenn die `stelle` fehlt oder ein Paket dort
+selbst mehrere Klassen unterscheidet. Im Zweifel stehen also zwei Funde da. Auch zwei
+Kandidaten der Suche an derselben Zeile bleiben getrennt, wenn die Urteile
+verschiedene Namen tragen.
+
+Beim Zusammenführen gilt das strengste Urteil in der Reihenfolge offen, bedingt,
+erledigt, verworfen, bei offenen Funden die höchste Schwere. Klasse, Name und
+Fingerabdruck stammen dagegen aus dem Urteil des Pakets, dem der Kandidat gehört,
+sonst aus dem ersten. Der Report nennt die Zahl der zusammengeführten Stellen und bei
+widersprüchlichen Urteilen Datei:Zeile und den Status je Paket.
 
 Vor der Dublettenstufe nummeriert das Script die Kandidaten der Suche mit
 `kandidat_id`. Der Agent nennt nur Gruppen dieser IDs, den Originaltext setzt das
@@ -305,7 +315,13 @@ entfallen die Aufrufe für Dubletten und Gegenprüfung.
 
 Den Fingerabdruck eines Funds berechnet das Script aus Datei, Fehlerklasse und dem
 Namen der Funktion, Route oder Einstellung mit der Ursache, ohne Zeilennummer.
-Verschiedene Funde mit denselben Angaben bleiben getrennt. Trifft ein neuer Fund
+Verschiedene Funde mit denselben Angaben bleiben getrennt. Liegt an derselben Datei und
+Zeile schon ein gespeicherter Fund, behält die Stelle dessen Fingerabdruck, auch wenn
+ein Urteil sie diesmal anders benennt. Dafür muss ein Name aus diesem Lauf passen oder
+die Zeile unverändert und die Fehlerklasse gleich sein; `zeilenkennung` speichert dazu
+den Hash der Zeile. Verschiebt sich die Zeile und ändert sich zugleich der Name, entsteht
+ein neuer Eintrag. Doppelte Einträge aus älteren Läufen räumt das Script nicht auf.
+Trifft ein neuer Fund
 einen erledigten oder verworfenen, behält dieser seinen Status und der Report nennt
 ihn unter „Erneut gemeldete abgeschlossene Funde“. Ältere Einträge mit einem vom
 Agenten gelieferten Fingerabdruck bleiben samt Status erhalten; derselbe Fund kann

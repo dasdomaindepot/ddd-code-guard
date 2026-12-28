@@ -67,7 +67,7 @@ VERDICT_EXAMPLE = (
 VERDICT_RULES = (
     "Jeder Eintrag hat kandidaten (Liste der bewerteten kandidat_id), status (offen|bedingt|erledigt|verworfen), "
     "datei (projekt-relativ), zeile (eine positive Zahl), beschreibung, fehlerklasse und symbol; optional belege "
-    "(Liste projekt-relativer pfad:zeile). fehlerklasse ist ein kurzes Schlagwort, möglichst eines von "
+    "(Liste projekt-relativer pfad:zeile) und stelle (kandidat_id der Schreibstelle). fehlerklasse ist ein kurzes Schlagwort, möglichst eines von "
     "authentifizierung, autorisierung, csrf, xss, sql-injection, command-injection, pfad, ssrf, weiterleitung, "
     "upload, deserialisierung, datenabfluss, geheimnis, kryptografie, wettlauf, konfiguration, abhaengigkeit, sonstige. "
     "symbol ist der Name der Funktion, Route oder Einstellung, in der die Ursache liegt, genau wie im Code "
@@ -98,10 +98,31 @@ SEARCH_SINKS = (
 VERIFY_SINKS = (
     "Verwirf eine Senke oder Gruppe erst, wenn jeder Weg dorthin widerlegt ist: Suche dafür alle Schreibstellen im "
     "ganzen Projekt, auch solche, die kein Kandidat nennt. Hat eine davon einen eigenen gültigen Weg, bekommt sie "
-    "einen eigenen Eintrag mit ihrer Datei und Zeile und der kandidat_id der Senke. Steht die Schreibstelle in "
-    "04-suche.json, übernimm datei und zeile unverändert von dort; fehlerklasse ist die der Senke. Beurteilen "
-    "mehrere Pakete dieselbe Stelle, führt das Script die Urteile zusammen. Nenne die geprüften "
-    "Schreibstellen in belege. ")
+    "einen eigenen Eintrag mit ihrer Datei und Zeile, in kandidaten der kandidat_id der Senke aus diesem Paket und "
+    "der fehlerklasse der Senke. Steht die Schreibstelle in 04-suche.json, übernimm datei und zeile unverändert "
+    "und nenne ihre kandidat_id von dort zusätzlich als stelle, auch wenn sie zu einem anderen Paket gehört. Ein "
+    "anderer Fehler an derselben Stelle bekommt einen eigenen Eintrag ohne stelle. Beurteilen mehrere Pakete "
+    "dieselbe Stelle, führt das Script die Urteile zusammen. Nenne die geprüften Schreibstellen in belege. ")
+# Andere Namen für die Schlagwörter aus VERDICT_RULES. Nur eindeutige Synonyme: Im Zweifel bleiben
+# zwei Klassen und damit zwei Funde stehen.
+CLASS_SYNONYMS = {name: kind for kind, names in {
+    "authentifizierung": ("authentication",),
+    "autorisierung": ("authorization", "authorisation"),
+    "csrf": ("cross-site-request-forgery", "xsrf"),
+    "xss": ("cross-site-scripting", "stored-xss", "reflected-xss", "dom-xss", "gespeichertes-xss",
+            "reflektiertes-xss", "persistentes-xss"),
+    "sql-injection": ("sqli", "sql-injektion"),
+    "command-injection": ("os-command-injection", "befehlsinjektion"),
+    "pfad": ("path-traversal", "directory-traversal", "pfad-traversal"),
+    "ssrf": ("server-side-request-forgery",),
+    "weiterleitung": ("open-redirect", "offene-weiterleitung"),
+    "upload": ("file-upload", "datei-upload"),
+    "deserialisierung": ("deserialization", "insecure-deserialization", "unsichere-deserialisierung"),
+    "kryptografie": ("kryptographie", "cryptography"),
+    "wettlauf": ("race-condition", "wettlaufsituation"),
+    "konfiguration": ("configuration", "fehlkonfiguration", "misconfiguration"),
+    "abhaengigkeit": ("abhängigkeit", "dependency"),
+}.items() for name in names}
 NO_CONTRADICTIONS = "Keine Widersprüche"
 UNANSWERED = "Nicht beantwortet"
 # Freie Antworten, in denen ein Agent fehlenden Lesezugriff meldet. Nur Aussagen über
@@ -341,26 +362,82 @@ def fingerprint_of(finding):
     return "sha256:" + hashlib.sha256("\0".join(parts).encode("utf-8", "replace")).hexdigest()
 
 
-def separate_duplicates(findings, previous):
-    """Gibt verschiedenen Funden mit gleichem Fingerabdruck eigene, stabile Werte.
+def class_name(text):
+    """Vereinheitlicht eine Fehlerklasse für den Vergleich; der Fingerabdruck bleibt davon unberührt."""
+    name = slug(text)
+    return CLASS_SYNONYMS.get(name, name)
 
-    Weitere Funde erhalten in Zeilenfolge eine laufende Nummer. Ein offener Fund meidet
-    dabei Werte gespeicherter abgeschlossener Funde, solange ein anderer frei ist.
+
+def class_names(item):
+    """Liefert alle Klassen eines Funds, auch die anderer Pakete für dieselbe Stelle."""
+    others = item.get("weitere_fehlerklassen")
+    return {class_name(text) for text in [item.get("fehlerklasse"), *(others if isinstance(others, list) else [])]
+            if isinstance(text, str)}
+
+
+def line_mark(project, finding):
+    """Liefert den Hash des Zeileninhalts eines Funds; None, wenn die Zeile fehlt oder leer ist."""
+    try:
+        target = (project / finding["datei"]).resolve()
+        if not target.is_relative_to(project.resolve()) or not target.is_file():
+            return None
+        with target.open("rb") as source:
+            text = next((line.strip() for number, line in enumerate(source, 1) if number == finding["zeile"]), b"")
+    except (OSError, ValueError):
+        return None
+    return "sha256:" + hashlib.sha256(text).hexdigest() if text else None
+
+
+def at_same_place(finding, stored):
+    """Prüft, ob ein gespeicherter Fund dieselbe Schreibstelle und Fehlerklasse meint.
+
+    Datei und Zeile müssen stimmen. Dazu muss einer der Namen passen oder der Zeileninhalt
+    unverändert und die Klasse gleich sein. Eine bloß gleiche Zeilennummer reicht nicht.
     """
-    groups, result = {}, []
-    for finding in findings:
-        groups.setdefault(finding["fingerabdruck"], []).append(finding)
+    if (stored.get("datei"), stored.get("zeile")) != (finding["datei"], finding["zeile"]):
+        return False
+    mark = finding.get("zeilenkennung")
+    return (stored["fingerabdruck"] in finding.get("fingerabdruecke", [finding["fingerabdruck"]]) or
+            mark is not None and stored.get("zeilenkennung") == mark and
+            bool(class_names(finding) & class_names(stored)))
+
+
+def separate_duplicates(findings, previous):
+    """Gibt jedem Fund einen eigenen, über Läufe hinweg stabilen Fingerabdruck.
+
+    Zuerst übernimmt jeder Fund den gespeicherten Wert seiner Schreibstelle, auch wenn ihn
+    diesmal ein anderes Urteil benennt; so bleibt eine Verwerfung maßgeblich. Bei mehreren
+    zählen eigener Name, Name eines anderen Pakets, dann passender Status. Die übrigen Funde mit
+    gleichem Wert erhalten in Zeilenfolge eine laufende Nummer. Ein offener Fund meidet dabei
+    Werte gespeicherter abgeschlossener Funde, solange ein anderer frei ist.
+    """
+    pairs, chosen, taken = [], {}, set()
+    for index, finding in enumerate(findings):
+        closed = finding["status"] in CLOSED
+        for value, stored in previous.items():
+            if at_same_place(finding, stored):
+                pairs.append((value != finding["fingerabdruck"], value not in finding.get("fingerabdruecke", ()),
+                              (stored["status"] in CLOSED) != closed, index, value))
+    for *_, index, value in sorted(pairs):
+        if index not in chosen and value not in taken:
+            chosen[index] = value
+            taken.add(value)
+    groups = {}
+    for index, finding in enumerate(findings):
+        if index not in chosen:
+            groups.setdefault(finding["fingerabdruck"], []).append(index)
     for base, group in groups.items():
-        free, value = [], base
+        free, value, number = [], base, 1
         while len(free) < len(group) or value in previous:
-            free.append(value)
-            value = "sha256:" + hashlib.sha256(f"{base}#{len(free) + 1}".encode()).hexdigest()
-        for finding in sorted(group, key=lambda item: item["zeile"]):
-            closed = finding["status"] in CLOSED
-            chosen = min(free, key=lambda item: item in previous and (previous[item]["status"] in CLOSED) != closed)
-            free.remove(chosen)
-            result.append({**finding, "fingerabdruck": chosen})
-    return result
+            if value not in taken:
+                free.append(value)
+            number += 1
+            value = "sha256:" + hashlib.sha256(f"{base}#{number}".encode()).hexdigest()
+        for index in sorted(group, key=lambda item: findings[item]["zeile"]):
+            closed = findings[index]["status"] in CLOSED
+            chosen[index] = min(free, key=lambda item: item in previous and (previous[item]["status"] in CLOSED) != closed)
+            free.remove(chosen[index])
+    return [{**finding, "fingerabdruck": chosen[index]} for index, finding in enumerate(findings)]
 
 
 COVERAGE_FILES_HINT = ('"dateien" enthält nur vorhandene Dateien als projekt-relative Pfade, '
@@ -1045,59 +1122,80 @@ def merge_verdicts(checked):
     """Führt mehrere Urteile zu derselben Stelle zusammen; liefert (Urteile, Berichtszeilen).
 
     "checked" enthält je Paket (Einträge, gültige Urteile). Jedes Paket beurteilt alle
-    Schreibstellen einer Senke, auch Kandidaten anderer Pakete. Ein solcher Zusatzeintrag liegt
-    an keiner Stelle seiner genannten Kandidaten und geht im Fund mit gleicher Datei, Zeile und
-    Fehlerklasse auf. Urteile über eigene Kandidaten verschiedener Pakete gelten nur bei
-    zusätzlich gleichem Namen als ein Fund, innerhalb eines Pakets bleiben sie getrennt.
+    Schreibstellen einer Senke, auch Kandidaten anderer Pakete. Ein Fund entsteht nur aus
+    Urteilen mit gleicher Datei und Zeile. Zusatzeinträge gehen dort im Fund mit gleicher
+    Fehlerklasse auf, bei anders benannter Klasse nur über die kandidat_id der Stelle.
+    Urteile über eigene Kandidaten verschiedener Pakete gelten nur bei zusätzlich gleichem
+    Namen als ein Fund, innerhalb eines Pakets bleiben sie getrennt.
     Es gilt das strengste Urteil in der Reihenfolge von FINDING_STATUS, bei offen die höchste
     Schwere, sonst das erste: Eine einzelne Verwerfung darf keinen belegten Weg verdecken.
+    Klasse, Name und Fingerabdruck kommen dagegen immer aus dem ersten Urteil über den eigenen
+    Kandidaten, damit sie nicht mit dem strengsten Urteil wechseln.
     """
-    verdicts = []
-    for packet, (entries, findings) in enumerate(checked, 1):
-        places = {}
+    verdicts, places = [], {}
+    for entries, _ in checked:
         for entry in entries:
             for item in [entry] if "kandidat_id" in entry else entry["einzelkandidaten"]:
                 name, item = item["kandidat_id"], normalize_finding(item)
                 if isinstance(item.get("datei"), str) and type(item.get("zeile")) is int:
                     places[name] = (item["datei"], item["zeile"])
+    for packet, (_, findings) in enumerate(checked, 1):
         named = Counter(name for finding in findings for name in finding["kandidaten"])
         for finding in findings:
-            place, ids = (finding["datei"], finding["zeile"]), finding["kandidaten"]
-            # Stellen, für die nur dieses Urteil des Pakets steht, etwa die übrigen einer Gruppe.
-            covered = {places[name] for name in ids if name in places and named[name] == 1}
-            own = place in (places.get(name) for name in ids) or any(
-                name not in places and named[name] == 1 for name in ids)
+            place, names, site = (finding["datei"], finding["zeile"]), finding["kandidaten"], finding.get("stelle")
+            sites = {name for name in names if places.get(name) == place}
+            # 0: eigener Kandidat an seiner Stelle, 1: an anderer Stelle beurteilt, 2: Zusatzeintrag.
+            kind = 0 if sites or any(name not in places and named[name] == 1 for name in names) else (
+                1 if any(named[name] == 1 for name in names) else 2)
+            # Eine genannte Kennung zählt nur, wenn der Kandidat wirklich an dieser Stelle liegt.
+            if isinstance(site, str) and places.get(site) == place:
+                sites.add(site)
             # Nur bei offen ist severity geprüft; abgeschlossene Urteile können dort alles enthalten.
             severity = SEVERITIES.index(finding["severity"]) if finding["status"] == "offen" else 0
             verdicts.append({
-                "nummer": len(verdicts), "paket": packet, "fund": finding, "stelle": place, "deckt": covered,
-                "klasse": slug(finding["fehlerklasse"]), "eigen": own,
+                "nummer": len(verdicts), "paket": packet, "fund": finding, "art": kind, "kennungen": sites,
+                "gleich": (place, class_name(finding["fehlerklasse"])),
                 "rang": (FINDING_STATUS.index(finding["status"]), severity, len(verdicts))})
 
-    def same(new, old):
-        if new["klasse"] != old["klasse"]:
+    def order(item):
+        return item["art"], item["nummer"]
+
+    def belongs(new, group):
+        if new["gleich"] != group[0]["gleich"] or new["art"] < 2 and any(item["paket"] == new["paket"] for item in group):
             return False
-        if new["eigen"]:
-            return (new["paket"] != old["paket"] and new["stelle"] == old["stelle"] and
-                    new["fund"]["fingerabdruck"] == old["fund"]["fingerabdruck"])
-        return new["stelle"] == old["stelle"] or new["paket"] != old["paket"] and new["stelle"] in old["deckt"]
+        return new["art"] > 0 or new["fund"]["fingerabdruck"] == group[0]["fund"]["fingerabdruck"]
 
     groups = []
-    # Eigene Kandidaten zuerst, dann verschobene Urteile, zuletzt reine Zusatzeinträge.
-    for verdict in sorted(verdicts, key=lambda item: (not item["eigen"], not item["deckt"])):
-        matching = [group for group in groups if any(same(verdict, item) for item in group) and not (
-            verdict["eigen"] and any(item["paket"] == verdict["paket"] for item in group))]
+    for verdict in sorted(verdicts, key=order):
+        matching = [group for group in groups if belongs(verdict, group)]
         if matching:
-            min(matching, key=lambda group: min(item["rang"] for item in group)).append(verdict)
+            min(matching, key=lambda group: (not any(item["kennungen"] & verdict["kennungen"] for item in group),
+                                             min(item["rang"] for item in group))).append(verdict)
         else:
             groups.append([verdict])
+    # Verschieden benannte Klassen derselben kandidat_id vereinen. Führt ein Paket dort selbst
+    # mehrere Funde auf, unterscheidet es die Klassen bewusst, und alle bleiben getrennt.
+    for name in places:
+        cluster = [group for group in groups if any(name in item["kennungen"] for item in group)]
+        packets = [packet for group in cluster for packet in {item["paket"] for item in group}]
+        if len(cluster) > 1 and len(packets) == len(set(packets)):
+            groups = [group for group in groups if not any(group is item for item in cluster)]
+            groups.append([item for group in cluster for item in group])
     result, conflicts = [], []
     for group in groups:
         group.sort(key=lambda item: item["nummer"])
     for group in sorted(groups, key=lambda group: group[0]["nummer"]):
         best = min(group, key=lambda item: item["rang"])["fund"]
+        ordered = [item["fund"] for item in sorted(group, key=order)]
         ids = list(dict.fromkeys(name for item in group for name in item["fund"]["kandidaten"]))
-        result.append({**best, "kandidaten": ids})
+        finding = {**best, "kandidaten": ids, "fingerabdruecke": [item["fingerabdruck"] for item in ordered],
+                   **{key: ordered[0][key] for key in ("fehlerklasse", "symbol", "fingerabdruck")}}
+        finding.pop("stelle", None)
+        others = sorted({class_name(item["fehlerklasse"]) for item in ordered} - {class_name(finding["fehlerklasse"])})
+        finding.pop("weitere_fehlerklassen", None)
+        if others:
+            finding["weitere_fehlerklassen"] = others
+        result.append(finding)
         if len({item["fund"]["status"] for item in group}) > 1:
             judged = ", ".join(f"Paket {item['paket']}: {item['fund']['status']}" for item in group)
             conflicts.append(f"- {best['datei']}:{best['zeile']}: {best['status']} gilt ({judged})")
@@ -1355,8 +1453,11 @@ def write_results(project, findings, report_path="docs/quality-report.md", ledge
     finding_file = project / "docs/security/findings.jsonl"
     report_file = project / report_path
     previous = load_previous(finding_file)
-    # Kandidaten-IDs gelten nur innerhalb eines Laufs.
-    findings = [{key: value for key, value in finding.items() if key != "kandidaten"}
+    # Der Zeileninhalt erkennt eine Schreibstelle im nächsten Lauf wieder; der cf-Engine fehlt die Klasse.
+    marks = [line_mark(project, finding) if "fehlerklasse" in finding else None for finding in findings]
+    findings = [{**finding, "zeilenkennung": mark} if mark else finding for finding, mark in zip(findings, marks)]
+    # Kandidaten-IDs und die Namen der einzelnen Pakete gelten nur innerhalb eines Laufs.
+    findings = [{key: value for key, value in finding.items() if key not in ("kandidaten", "fingerabdruecke")}
                 for finding in separate_duplicates(findings, previous)]
     merged = merge_findings(previous, findings)
     opened = [item for item in merged if item["status"] == "offen"]

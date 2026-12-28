@@ -88,7 +88,8 @@ und eine gefahrlose Prüfung durch den Betreiber. Bei `erledigt` nennt
 `begründung` die Behebung, bei `verworfen` den konkreten Grund für den
 Fehlalarm. `belege` kann weitere projekt-relative `pfad:zeile`-Angaben enthalten.
 Haben mehrere Funde eines Laufs dieselbe Kennung, vergibt das Script
-unterscheidbare Werte. Ein Fund kann bei erneutem Auftreten mit demselben Fingerabdruck aktualisiert werden. Die
+unterscheidbare Werte. `zeilenkennung` (Hash der Zeile) und `weitere_fehlerklassen`
+ergänzt ebenfalls das Script, um eine Schreibstelle im nächsten Lauf wiederzuerkennen. Ein Fund kann bei erneutem Auftreten mit demselben Fingerabdruck aktualisiert werden. Die
 Datei bleibt lokal, auch wenn sie nur scheinbar harmlose Details enthält.
 
 Eine öffentliche Kurzliste ist für das Diff-Review nicht erforderlich. Falls
