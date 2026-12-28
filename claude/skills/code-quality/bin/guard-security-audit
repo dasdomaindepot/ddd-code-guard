@@ -77,6 +77,25 @@ VERDICT_RULES = (
     "gefahrlose Betreiberprüfung). Bei erledigt oder verworfen begründung. Kein Textfeld ist leer; bei offen und "
     "bedingt müssen datei und zeile existieren. Einen fingerabdruck lieferst du nicht, den berechnet das Script. "
     f"Beispiel: {VERDICT_EXAMPLE}. ")
+# Mehrere Stellen füllen oft dieselbe Senke. Wer nur der ersten nachgeht, übersieht Wege mit
+# anderen Verfassern und verwirft die Senke womöglich wegen eines einzelnen harmlosen Wegs.
+PLAN_SINKS = (
+    "Für jede gemeinsame Senke, die mehrere Stellen füllen, planst du die Suche nach allen Schreibstellen im "
+    "ganzen Projekt und schränkst sie nicht auf eine Art von Werten ein. ")
+SEARCH_SINKS = (
+    "Der Plan ist der Mindestumfang, keine Einschränkung. "
+    "Verfolge jede gefährliche Senke rückwärts zu allen Stellen, die sie füllen, nicht nur zur ersten. Das gilt "
+    "besonders für gemeinsame Senken wie die Ausgabe von Meldungen im Layout, Mail-Vorlagen, Hilfsfunktionen für "
+    "HTML, Abfragen, Befehle und Dateipfade: Suche deren Aufrufe im ganzen Projekt. "
+    "Jede Schreibstelle mit veränderlichem Wert ist ein eigener Kandidat mit ihrer Datei und Zeile, auch wenn die "
+    "Senke schon als Kandidat dasteht. Veränderlich sind auch gespeicherte Namen und Texte, Inhalte importierter "
+    "Dateien und Fehlermeldungen. Feste Texte und für das Ziel passend maskierte Werte sind keine Kandidaten. "
+    "Nenne im Codepfad, wer den Wert verfassen und wer das Ergebnis sehen oder auslösen kann. ")
+VERIFY_SINKS = (
+    "Verwirf eine Senke oder Gruppe erst, wenn jeder Weg dorthin widerlegt ist: Suche dafür alle Schreibstellen im "
+    "ganzen Projekt, auch solche, die kein Kandidat nennt. Hat eine davon einen eigenen gültigen Weg, bekommt sie "
+    "einen eigenen Eintrag mit ihrer Datei und Zeile und der kandidat_id der Senke. Nenne die geprüften "
+    "Schreibstellen in belege. ")
 NO_CONTRADICTIONS = "Keine Widersprüche"
 UNANSWERED = "Nicht beantwortet"
 # Freie Antworten, in denen ein Agent fehlenden Lesezugriff meldet. Nur Aussagen über
@@ -614,6 +633,8 @@ def prompt(stage, output, workspace, selected=(), deep=False, embed=False):
         f"Schreibe das vollständige Ergebnis nach {output.relative_to(project)}. "
         f"Prüfe außerdem, ob sich dieser Auftrag, die genannten Referenzen und das aufrufende Script "
         f"{script} widersprechen, etwa bei Ausgabeformat, erlaubten Dateien oder Reihenfolge. "
+        "Es geht nur um diese Vorgaben an dich. Widersprüche innerhalb des geprüften Projekts, etwa zwischen "
+        "Code, Tests, Konfiguration, Doku und Aufgabenlisten, gehören nicht in diese Antwort. "
         f"Schreibe die Antwort zusätzlich nach {conflicts}: je Widerspruch beide Stellen, "
         f"sonst genau '{NO_CONTRADICTIONS}'. "
         f"Konntest du etwas dafür Nötiges nicht lesen, beginne die Antwort mit '{UNANSWERED}:' und nenne es. "
@@ -622,15 +643,15 @@ def prompt(stage, output, workspace, selected=(), deep=False, embed=False):
     tasks = {
         "historie": "Untersuche die lokale Git-Historie auf frühere Sicherheitsfixes und relevante Fehlerklassen. Schreibe eine knappe Markdown-Liste mit Commit und Schutzmaßnahme; falls leer, schreibe 'Keine belegten Fixes'.",
         "bedrohungsmodell": f"Lies zuerst `{history}`. Erstelle aus dem Projekt ein Bedrohungsmodell mit Angreifern, kritischen Werten, Vertrauensgrenzen und heiklen Stellen.",
-        "plan": "Plane konkrete statische Suchpfade über das gesamte Projekt anhand von Historie und Bedrohungsmodell. Nenne auch Migrationen und Altdaten. Keine Reproduktion.",
-        "suche": "Suche entlang des Plans nach belegbaren Sicherheitsverdachten im gesamten Projekt. Schreibe eine JSON-Liste von Objekten; bei keinen Kandidaten []. Jeder Kandidat nennt Datei, Zeile und Codepfad. "
+        "plan": f"Plane konkrete statische Suchpfade über das gesamte Projekt anhand von Historie und Bedrohungsmodell. Nenne auch Migrationen und Altdaten. {PLAN_SINKS}Keine Reproduktion.",
+        "suche": f"Suche entlang des Plans nach belegbaren Sicherheitsverdachten im gesamten Projekt. {SEARCH_SINKS}Schreibe eine JSON-Liste von Objekten; bei keinen Kandidaten []. Jeder Kandidat nennt Datei, Zeile und Codepfad. "
                  f"Beispiel: {CANDIDATE_EXAMPLE}. "
                  "Die Suche vergibt keinen Status: Was Referenzen confirmed, needs_validation oder bedingt gültig nennen, ist hier gleichermaßen ein Kandidat. Es wird nichts ausgeführt, auch wenn eine Referenz das verlangt.",
         "dubletten": f"Lies `{found}`; jeder Kandidat dort hat eine kandidat_id. Nenne nur Gruppen von mindestens zwei Kandidaten mit derselben Ursache und derselben Behebung. Schreibe eine JSON-Liste mit einem Objekt je Gruppe, das nur kandidaten enthält, die Liste ihrer kandidat_id. "
                      f"Beispiel: {GROUP_EXAMPLE}. "
                      "Kandidaten ohne Dublette nennst du nicht; das Script übernimmt sie und setzt überall den Originaltext ein. Jede kandidat_id steht in höchstens einer Gruppe, im Zweifel führst du nicht zusammen. Bewerte keinen Kandidaten, vergib keinen Status und führe nichts aus. Ohne Gruppen [].",
         "gegenpruefung": f"Lies `{packet}`; das ist ein Paket aller Kandidaten. Gruppen enthalten ihre ursprünglichen Kandidaten unter einzelkandidaten; prüfe jeden davon. Ein Urteil gilt für die ganze Gruppe und nennt alle ihre IDs; weicht bei einem Kandidaten Ursache oder Behebung ab, bekommt er einen eigenen Eintrag. "
-                         f"Prüfe jeden Kandidaten nach {review}, Abschnitt 'Gegenprüfung von Sicherheitsbefunden': Einstieg und Rechte, Datenkontrolle, durchgehender Weg, Gegenbelege und bedingte Gültigkeit. Verwirf unbelegte Wege. "
+                         f"Prüfe jeden Kandidaten nach {review}, Abschnitt 'Gegenprüfung von Sicherheitsbefunden': Einstieg und Rechte, Datenkontrolle, durchgehender Weg, Gegenbelege und bedingte Gültigkeit. Verwirf unbelegte Wege. {VERIFY_SINKS}"
                          "Es wird nichts ausgeführt und nichts reproduziert, auch wenn eine Referenz das verlangt. "
                          f"Schreibe eine JSON-Liste. Jede kandidat_id des Pakets kommt darin vor, auch verworfene Kandidaten sind Einträge. {VERDICT_RULES}"
                          "Statuswerte der Referenzen überträgst du so: confirmed wird offen, needs_validation und 'bedingt gültig' werden bedingt, rejected wird verworfen. "
@@ -1034,36 +1055,6 @@ def cross_check(agent, project, workspace, baseline, packets, build_prompt):
         lines.append(line)
         findings.extend(verdicts)
     return 0, findings, lines, incomplete
-
-
-def deep_search(agent, project, workspace, baseline, selected):
-    """Vier isolierte Suchaufrufe prüfen je sechs Untersuchungen aus dem Plan."""
-    jobs = []
-    for batch in range(1, 5):
-        output = workspace / f"{uuid.uuid4()}.json"
-        message = prompt("suche", output, workspace, selected, True) + (
-            f"\n\nGroßer Scan, Batch {batch}/4: Bearbeite ausschließlich die "
-            f"Untersuchungen {(batch - 1) * 6 + 1} bis {batch * 6} aus 03-plan.md. "
-            "Lies gezielt die betroffenen Dateien und ihre Aufrufketten, nicht "
-            "pauschal ganze Dateien. Schreibe nur in deine UUID-Ausgabedatei."
-        )
-        jobs.append((f"suche-{batch}", output, message))
-    with ThreadPoolExecutor(max_workers=4) as executor:
-        results = list(executor.map(
-            lambda job: run_attempts(agent, job[0], project, job[1], job[2], baseline), jobs
-        ))
-    if snapshot(project) != baseline:
-        print("UNSAFE SIDE EFFECT nach Stufe suche", file=sys.stderr)
-        return 3
-    candidates = []
-    for (stage, output, _), (code, details, log) in zip(jobs, results):
-        check_agent_result(agent, stage, code, details, log)
-        validate("suche", output)
-        candidates.extend(json.loads(output.read_text(encoding="utf-8")))
-        print(f"Stufe {stage}: vorhanden")
-    merged = workspace / "04-suche.json"
-    merged.write_text(json.dumps(candidates, ensure_ascii=False) + "\n", encoding="utf-8")
-    return 0
 
 
 def number_candidates(path):

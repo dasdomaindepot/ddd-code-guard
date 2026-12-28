@@ -272,8 +272,15 @@ der Lauf ab. Der öffentliche Report unter `docs/quality-report.md` enthält zu 
 nur ID, Schwere und Datei:Zeile. Details stehen lokal in
 `docs/security/findings.jsonl`; diese Datei muss im Projekt ignoriert sein.
 Jede Stufe beantwortet zusätzlich, ob sich Auftrag, Referenzen und Script
-widersprechen. Der Report nennt je Stufe „keine“, „gemeldet“, „keine Antwort“ oder
+widersprechen. Widersprüche innerhalb des geprüften Projekts gehören nicht dazu. Der
+Report nennt je Stufe „keine“, „gemeldet“, „keine Antwort“ oder
 „nicht beantwortet“, wenn der Agent etwas dafür Nötiges nicht lesen konnte.
+
+Füllen mehrere Stellen dieselbe gefährliche Senke, etwa eine ungeschützte Ausgabe von
+Meldungen im Layout, meldet die Suche jede Schreibstelle mit veränderlichem Wert als
+eigenen Kandidaten. Die Gegenprüfung verwirft die Senke erst, wenn sie jeden Weg
+dorthin widerlegt hat.
+
 Vor der Dublettenstufe nummeriert das Script die Kandidaten der Suche mit
 `kandidat_id`. Der Agent nennt nur Gruppen dieser IDs, den Originaltext setzt das
 Script ein. Jeder Kandidat ist danach genau einmal vertreten, einzeln oder unter

@@ -61,6 +61,12 @@ Angreifers, nicht bei der gefährlich aussehenden Senke. Halte für den Fund und
    ändern, der zur nächsten Stufe und schließlich in die Senke fließt?
    Unterscheide Request-Eingaben, eigene Datensätze, fremde Datensätze,
    importierte Daten und Werte, die nur Admins oder Operatoren pflegen.
+   „Betrifft nur denselben Nutzer“ gilt nur, wenn dieselbe Person den Wert
+   verfasst **und** das Ergebnis sieht. Wer eine Datei hochlädt oder einen
+   Datensatz öffnet, hat den Inhalt nicht unbedingt verfasst: Kommt er von
+   Dritten oder können ihn andere Nutzer derselben Organisation ändern, ist
+   der Verfasser der Angreifer und der Betrachter das Opfer. Lässt der Code
+   offen, woher der Inhalt stammt, ist der Fund „bedingt gültig“.
 3. **Durchgehender Weg:** Belege Übergabe, Prüfung und Wirkung bis zur Senke
    mit Codepfaden. Benenne bei jedem Übergang die benötigten Rechte. Eine Kette
    zählt nur, wenn **derselbe genannte Angreifer** alle Schritte ausführen oder
