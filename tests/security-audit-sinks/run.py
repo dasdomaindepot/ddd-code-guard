@@ -539,6 +539,9 @@ with tempfile.TemporaryDirectory() as directory:
             store.run(lone((line, after, name, secret)))
             check(case, (closures(store.report), "**Verdikt:** GREEN" in store.report, "Vertraulich" in store.report),
                   (expected, True, False))
+            # Den Stand davor behält der Eintrag, damit ihn auch ein späterer Lauf noch nennen kann.
+            check(f"{case}, Stand davor", [item.get("vor_abschluss") for item in store.items if item["fingerabdruck"] == value("a")],
+                  [{"status": before, **({"severity": change["severity"]} if "severity" in change else {}), "datei": "a.php", "zeile": 5}])
         # Meldet ein Lauf den geschlossenen Eintrag erneut oder mit anderem Abschluss, ändert sich nichts.
         for status in ("offen", "verworfen", "erledigt"):
             store.run(lone((line, status, name)))
@@ -551,6 +554,13 @@ with tempfile.TemporaryDirectory() as directory:
     store.run(lone((5, "verworfen", "a"), (9, "verworfen", "neu")))
     check("Geschlossen neben offenem Fund", (closures(store.report), "**Verdikt:** RED" in store.report),
           ([f"- {value('a')}: vorher offen, Schwere LOW (a.php:5), jetzt verworfen (a.php:5)"], True))
+
+    # Von Hand wieder geöffnet: Der frühere Stand gilt nicht mehr. Angaben des Agenten zählen nie.
+    (store.root / "docs/security/findings.jsonl").write_text("".join(json.dumps(
+        {**item, "status": "offen", "severity": "LOW"} if item["symbol"] == "a" else item) + "\n" for item in store.items))
+    store.run(lone((9, "verworfen", "neu")))
+    check("Von Hand geöffnet", [item["symbol"] for item in store.items if "vor_abschluss" in item], [])
+    check("Stand davor vom Agenten", audit.normalize_finding({"vor_abschluss": {"status": "offen"}, "symbol": "a"}), {"symbol": "a"})
 
     # Meldet ein Lauf einen abgeschlossenen Eintrag wieder offen, auf anderer Zeile oder schwerer als beim Abschluss,
     # ist das Verdikt nicht GREEN, und der Report nennt den Grund. Der Fundspeicher bleibt Byte für Byte gleich.

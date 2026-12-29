@@ -391,7 +391,7 @@ def normalize_finding(entry):
     if not isinstance(entry, dict):
         return entry
     finding = {key: value for key, value in entry.items()
-               if key not in ("fingerabdruck", "aliasse", "schwere_bei_abschluss")
+               if key not in ("fingerabdruck", "aliasse", "schwere_bei_abschluss", "vor_abschluss")
                and not (value is None and key in ("severity", "belege"))}
     if "begruendung" in finding:
         reason = finding.pop("begruendung")
@@ -1510,9 +1510,11 @@ def merge_findings(previous, findings, closures=None):
 
     Ein einmal verworfener Fingerabdruck bleibt verworfen; neue Funde ergänzen
     die Datei, und Funde, die der Lauf nicht mehr meldet, bleiben erhalten.
-    Die Liste "closures" erhält je geschlossenem Eintrag (vorher, nachher).
+    Die Liste "closures" erhält je geschlossenem Eintrag (vorher, nachher). Der Eintrag selbst
+    behält den Stand davor als "vor_abschluss", solange er abgeschlossen ist.
     """
-    merged = dict(previous)
+    merged = {key: entry if entry.get("status") in CLOSED else
+              {name: value for name, value in entry.items() if name != "vor_abschluss"} for key, entry in previous.items()}
     for finding in findings:
         fingerprint = finding["fingerabdruck"]
         existing = merged.get(fingerprint)
@@ -1532,6 +1534,9 @@ def merge_findings(previous, findings, closures=None):
                 merged[fingerprint].pop("schwere_bei_abschluss", None)
                 if existing["status"] == "offen":
                     merged[fingerprint]["schwere_bei_abschluss"] = existing["severity"]
+                # guard-weekly begründet damit das Schließen des Todos, auch erst in einem späteren Lauf.
+                merged[fingerprint]["vor_abschluss"] = {
+                    key: existing[key] for key in ("status", "severity", "datei", "zeile") if key in existing}
                 if closures is not None:
                     closures.append((existing, merged[fingerprint]))
         else:

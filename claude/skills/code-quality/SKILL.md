@@ -610,7 +610,8 @@ Assets bauen und warten, bis die App unter ihrer URL antwortet.
 (`FAIL`, `TIMEOUT`, `MISSING`, `WARN`) ein Vikunja-Task; steht für dieselbe
 Check-ID schon ein Task offen, bekommt er nur einen Kommentar. Ist ein Check in
 einem Lauf wieder `PASS` (oder tritt der Seiteneffekt nicht mehr auf), wird sein
-offener Task kommentiert und geschlossen — `SKIPPED` schließt nichts. Der Report wird nicht
+offener Task kommentiert und geschlossen — `SKIPPED` schließt nichts. Im Sicherheits-Turnus nennt
+der Kommentar Status, Schwere und Datei:Zeile vor und nach der Schließung. Der Report wird nicht
 committet, sondern nach `docs/.guard/quality-report.md` beiseitegelegt. Meldet
 `code-guard` einen Seiteneffekt, wird der ein eigenes Todo und die veränderten
 getrackten Dateien gehen auf den committeten Stand zurück. Zugangsdaten kommen

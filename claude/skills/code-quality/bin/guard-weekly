@@ -798,6 +798,33 @@ clear_pending_todo() {
     save_pending_todos
 }
 
+# Kennung der Reportdatei. Das Audit legt den Report bei jedem Lauf neu ab.
+report_id() { stat -c '%i %y' -- "$REPORT" 2>/dev/null; }
+
+# Übernimmt das Verdikt aus dem Report dieses Laufs; REPORT_BEFORE ist die
+# Kennung vor dem Audit. Eine eigene Zählung der Funde kennt weder eine
+# unvollständige Gegenprüfung noch erneut offen gemeldete Funde. Ohne eindeutiges
+# Verdikt bleibt es unbekannt und wird nie zu GREEN.
+read_report_verdict() {
+    local values=()
+    VERDICT="UNBEKANNT"
+    if [ "$GUARD_EXIT" -ne 0 ] || [ ! -f "$REPORT" ] || [ "$(report_id)" = "$REPORT_BEFORE" ]; then
+        log "Verdikt: $VERDICT — Der Lauf hat keinen neuen Report geschrieben."
+        return
+    fi
+    mapfile -t values < <(sed -nE 's/^\*\*Verdikt:\*\* ?//p' "$REPORT")
+    if [ "${#values[@]}" -eq 0 ]; then
+        log "Verdikt: $VERDICT — Der Report nennt kein Verdikt."
+    elif [ "${#values[@]}" -gt 1 ]; then
+        log "Verdikt: $VERDICT — Der Report nennt mehrere Verdikte."
+    else
+        case "${values[0]}" in
+            RED|YELLOW|GREEN) VERDICT="${values[0]}"; log "Verdikt: $VERDICT" ;;
+            *) log "Verdikt: $VERDICT — Das Verdikt im Report ist nicht lesbar." ;;
+        esac
+    fi
+}
+
 SIDE_EFFECT_FILES=""
 if [ "$SECURITY_AUDIT" -eq 1 ]; then
     # Der Tiefenscan ist statisch: kein Docker, kein --boot.
@@ -824,6 +851,7 @@ if [ "$SECURITY_AUDIT" -eq 1 ]; then
         fail "Die vorhandenen Dateien unter docs/security ließen sich nicht sichern — kein Audit."
         exit 13
     fi
+    REPORT_BEFORE="$(report_id)"
     AUDIT_LOG="$(mktemp)"
     # Die Ausgabe läuft weiter live durch; die Kopie nennt bei Ablauf des Limits
     # die letzte Stufe. Keine Pipe: Sie würde auf jeden Prozess warten, der die
@@ -909,16 +937,7 @@ if [ "$SECURITY_AUDIT" -eq 1 ]; then
     # lokal bleibt. Das ist eine erwartete Folge des Laufs und darf bei der
     # Commit-Pruefung nicht als Fremdbefund durchgehen.
     COMMIT_EXTRA="docs/security/.gitignore"
-    # Der Verdikt wird wie im Audit gezählt: offene Funde entscheiden.
-    if jq -e 'select(.status == "offen" and (.severity == "BLOCKER" or .severity == "HIGH"))' \
-            "$FINDINGS_FILE" >/dev/null 2>&1; then
-        VERDICT="RED"
-    elif jq -e 'select(.status == "offen")' "$FINDINGS_FILE" >/dev/null 2>&1; then
-        VERDICT="YELLOW"
-    else
-        VERDICT="GREEN"
-    fi
-    log "Verdikt: $VERDICT"
+    read_report_verdict
 else
     GUARD_ARGS=(--project "$PROJECT_DIR" --boot --boot-timeout "$BOOT_TIMEOUT" --no-color)
     if [ "$FULL" -eq 1 ]; then
@@ -1118,6 +1137,22 @@ vikunja_close_task() {
 
 comment_task() {
     vikunja_call PUT "/tasks/$1/comments" "$(jq -n --arg c "$2" '{comment: $c}')" >/dev/null
+}
+
+# Stand eines abgeschlossenen Funds vor und nach der Schließung als HTML. Den Stand
+# davor speichert das Audit im Eintrag, er ist also auch verfügbar, wenn das Todo
+# erst ein späterer Lauf schließt. Leer, wenn der Fund nie offen gespeichert war.
+# Nur geprüfte Felder, nie Fundtexte: Der Kommentar verlässt den Rechner.
+closing_reason() {
+    jq -r --arg fp "$1" '
+        def place: "<code>\(.datei | @html):\(.zeile)</code>";
+        def placed: (.datei | type) == "string" and (.zeile | type) == "number";
+        select(.fingerabdruck == $fp and placed) | . as $now
+        | .vor_abschluss | objects | select(placed)
+        | (if .status == "bedingt" then "bedingt, ohne Schwere"
+           elif .status == "offen" and (.severity | IN("BLOCKER", "HIGH", "MEDIUM", "LOW")) then "offen, Schwere \(.severity)"
+           else empty end) as $before
+        | "<p>Vorher: \($before), \(place). Jetzt: \($now.status), \($now | place).</p>"' "$FINDINGS_FILE"
 }
 
 todo_log_path() {
@@ -1324,7 +1359,7 @@ create_todos() {
                 close_note="<p>Kein Seiteneffekt $run_info — automatisch geschlossen.</p>"
             else
                 fstatus="$(jq -r --arg fp "$cid" 'select(.fingerabdruck == $fp) | .status' "$FINDINGS_FILE" | head -1)"
-                close_note="<p>Als <strong>$fstatus</strong> eingestuft $run_info — automatisch geschlossen.</p>"
+                close_note="<p>Als <strong>$fstatus</strong> eingestuft $run_info — automatisch geschlossen.</p>$(closing_reason "$cid")"
             fi
         else
             close_note="<p>Behoben $run_info: Check ist wieder PASS. Automatisch geschlossen.</p>"

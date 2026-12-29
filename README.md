@@ -497,6 +497,18 @@ davor zurück. Fällt Vikunja beim Anlegen der Todos aus (Exit 16), merkt sich
 `guard-weekly` die Funde ohne Todo in `guard-weekly-pending-todos` im Git-Verzeichnis
 und holt genau diese im nächsten Lauf nach.
 
+Hat das Audit einen Fund auf verworfen oder erledigt gesetzt, schließt `guard-weekly` sein Todo.
+Der Kommentar nennt dabei den früheren Status, die frühere Schwere und Datei:Zeile sowie den neuen
+Status und die neue Datei:Zeile, aber keine Fundtexte. Unterscheiden sich die Zeilen, die Schließung
+von Hand prüfen. Den früheren Stand speichert das Audit im Eintrag als `vor_abschluss`. Scheitert der
+Kommentar, bleibt das Todo offen (Exit 16), und der nächste Lauf holt beides mit derselben Begründung
+nach. Ohne gespeicherten früheren Stand nennt der Kommentar nur den Status. Das betrifft Funde, die nie
+offen oder bedingt waren, von Hand geschlossene und ältere Einträge.
+
+Das Verdikt in Log und Commit-Betreff übernimmt `guard-weekly` aus dem Report des Laufs. Fehlt es dort,
+ist es nicht lesbar oder hat der Lauf keinen neuen Report geschrieben, steht dort `UNBEKANNT`, nie GREEN,
+und das Log nennt den Grund.
+
 `--dry-run` zeigt die geplanten Aufrufe. Ein Projektfehler stoppt die weiteren
 Projekte nicht; die Zusammenfassung enthält jeden Exit-Code.
 
