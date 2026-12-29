@@ -469,7 +469,8 @@ with tempfile.TemporaryDirectory() as directory:
         for name in "bdab":
             store.run(lone((5, "offen", name, serious("Wieder gemeldet"))))
             check(f"Bekannte Namen {number}, danach {name}", (entries(store), f"- {value('a')}: bleibt verworfen" in store.report,
-                                                             "**Verdikt:** GREEN" in store.report),
+                                                             # Die Schwere beim Abschluss ist hier unbekannt.
+                                                             "**Verdikt:** YELLOW" in store.report),
                   ([(value("a"), "verworfen")], True, True))
     # Auch nach einer gemeinsamen offenen Meldung: b führt a fort, schließt es, und die Verwerfung bleibt.
     store = Store(base / "bekannt-offen")
@@ -550,6 +551,60 @@ with tempfile.TemporaryDirectory() as directory:
     store.run(lone((5, "verworfen", "a"), (9, "verworfen", "neu")))
     check("Geschlossen neben offenem Fund", (closures(store.report), "**Verdikt:** RED" in store.report),
           ([f"- {value('a')}: vorher offen, Schwere LOW (a.php:5), jetzt verworfen (a.php:5)"], True))
+
+    # Meldet ein Lauf einen abgeschlossenen Eintrag wieder offen, auf anderer Zeile oder schwerer als beim Abschluss,
+    # ist das Verdikt nicht GREEN, und der Report nennt den Grund. Der Fundspeicher bleibt Byte für Byte gleich.
+    def reopened(report):
+        return report.partition("## Erneut gemeldete abgeschlossene Funde\n\n")[2].partition("\n\n")[0].splitlines()
+
+    def colour(report):
+        return report.partition("**Verdikt:** ")[2].partition("\n")[0]
+
+    def reopen(case, store, packets, expected, verdict):
+        target = store.root / "docs/security/findings.jsonl"
+        before = target.read_bytes()
+        for attempt in (1, 2):
+            store.run(*packets)
+            check(f"{case}, Lauf {attempt}", (colour(store.report), reopened(store.report), target.read_bytes() == before,
+                                              "Vertraulich" in store.report), (verdict, expected, True, False))
+
+    ranks = ("LOW", "MEDIUM", "HIGH", "BLOCKER")
+    for way, status, saved, (line, name), severity in itertools.product(
+            ("direkt", "erst offen"), ("verworfen", "erledigt"), (*ranks, None), ((5, "a"), (5, "b"), (9, "a"), (4, "b")), ranks):
+        case = f"Wieder offen, {way} {status} {saved}, Zeile {line} {name} {severity}"
+        store = Store(base / case)
+        if way == "erst offen":  # Ohne Schwere gespeichert war der Eintrag vorher bedingt.
+            before = ("offen", {"severity": saved}) if saved else ("bedingt", {"offene_voraussetzung": "Rolle"})
+            store.run(*beside(*((before[0], symbol, {**secret, **before[1]}) for symbol in "ab")))
+        # Eine Schwere des abschließenden Urteils zählt nur, wenn der Eintrag vorher nicht gespeichert war.
+        closing = {**secret, "severity": saved if way == "direkt" else "BLOCKER"}
+        store.run(*beside(*((status, symbol, closing) for symbol in "ab")))
+        check(f"{case}, vorher", (colour(store.report), reopened(store.report)), ("GREEN", []))
+        reasons = [*(["andere Zeile als beim Abschluss (a.php:5)"] if line != 5 else []),
+                   *(["Schwere beim Abschluss unbekannt"] if not saved else
+                     [f"höhere Schwere als beim Abschluss ({saved})"] if ranks.index(severity) > ranks.index(saved) else [])]
+        reopen(case, store, [lone((line, "offen", name, {**secret, "severity": severity}))], [
+            f"- {value('a')}: bleibt {status}, in diesem Lauf als offen gemeldet (a.php:{line}), Schwere {severity}"
+            + (f"; Verdikt mindestens YELLOW: {', '.join(reasons)}" if reasons else "")], "YELLOW" if reasons else "GREEN")
+    # Ein übriger offener Fund bestimmt weiter das Verdikt, ein bedingter Fund löst keine Warnung aus.
+    store = Store(base / "wieder-offen-neben-rot")
+    store.run(lone((5, "verworfen", "a", {"severity": "LOW"}), (7, "offen", "d", {"severity": "HIGH"})))
+    reopen("Wieder offen neben HIGH", store, [lone((9, "offen", "a"))], [
+        f"- {value('a')}: bleibt verworfen, in diesem Lauf als offen gemeldet (a.php:9), Schwere LOW; "
+        "Verdikt mindestens YELLOW: andere Zeile als beim Abschluss (a.php:5)"], "RED")
+    store = Store(base / "wieder-bedingt")
+    store.run(lone((5, "verworfen", "a", {"severity": "LOW"})))
+    reopen("Wieder bedingt", store, [lone((9, "bedingt", "a", {"offene_voraussetzung": "Rolle"}))], [
+        f"- {value('a')}: bleibt verworfen, in diesem Lauf als bedingt gemeldet (a.php:9)"], "GREEN")
+    # Alte abgeschlossene Einträge dürfen ohne Zeile und mit beliebiger Schwere gespeichert sein.
+    store = Store(base / "wieder-offen-altbestand")
+    (store.root / "docs/security/findings.jsonl").write_text(json.dumps(
+        {"fingerabdruck": value("a"), "status": "erledigt", "datei": "a.php", "zeile": None, "severity": ["HIGH"]}) + "\n")
+    reopen("Wieder offen, Altbestand", store, [lone((5, "offen", "a"))], [
+        f"- {value('a')}: bleibt erledigt, in diesem Lauf als offen gemeldet (a.php:5), Schwere LOW; "
+        "Verdikt mindestens YELLOW: Zeile beim Abschluss unbekannt, Schwere beim Abschluss unbekannt"], "YELLOW")
+    # Die Schwere beim Abschluss hält nur das Script fest, eine Angabe des Agenten zählt nicht.
+    check("Schwere vom Agenten", audit.normalize_finding({"schwere_bei_abschluss": "HIGH", "symbol": "a"}), {"symbol": "a"})
 
     # Nie gesehener Name an derselben unveränderten Zeile: eigener Eintrag, in jeder Paketreihenfolge.
     for saved, change in (("verworfen", {}), ("offen", {}), ("offen", {"severity": "HIGH"}),

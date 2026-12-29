@@ -156,14 +156,19 @@ with tempfile.TemporaryDirectory() as directory:
     assert len({item["fingerabdruck"] for item in stored}) == 3
     project.run("doppelt", found=2)
     assert project.findings() == stored
-    # Ein verworfener Fund bleibt verworfen; der Report nennt den neuen Treffer.
+    # Ein verworfener Fund bleibt verworfen; der Report nennt den neuen Treffer. Auf anderer Zeile ist das
+    # Verdikt deshalb YELLOW, auf derselben mit gleicher Schwere bleibt es GREEN.
     legacy = {"fingerabdruck": "sha256:" + "0" * 64, "status": "erledigt", "datei": "alt.py", "zeile": 1,
               "beschreibung": "Trenner \u2028 im Text"}
     dismissed = {**stored[0], "status": "verworfen", "begründung": "geprüft"}
-    project.store.write_text("".join(json.dumps(item, ensure_ascii=False) + "\n" for item in (legacy, dismissed)))
-    project.run("ein-offener", found=1).verdict("GREEN")
-    assert project.findings() == [legacy, dismissed], project.findings()
-    assert f"- {stored[0]['fingerabdruck']}: bleibt verworfen, in diesem Lauf als offen gemeldet (app.py:2)" in project.report
+    for entry, colour, reason in (
+            ({**dismissed, "zeile": 2}, "GREEN", "\n"),
+            (dismissed, "YELLOW", "; Verdikt mindestens YELLOW: andere Zeile als beim Abschluss (app.py:1)\n")):
+        project.store.write_text("".join(json.dumps(item, ensure_ascii=False) + "\n" for item in (legacy, entry)))
+        project.run("ein-offener", found=1).verdict(colour)
+        assert project.findings() == [legacy, entry], project.findings()
+        assert (f"- {stored[0]['fingerabdruck']}: bleibt verworfen, in diesem Lauf als offen gemeldet (app.py:2), "
+                f"Schwere MEDIUM{reason}") in project.report, project.report
     # Beim Doppelfund ist unklar, welcher der beiden der verworfene ist: Beide bleiben offen sichtbar.
     project.run("doppelt", found=2).verdict("YELLOW")
     assert [(item["status"], item["beschreibung"]) for item in project.findings()[1:]] == [

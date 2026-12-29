@@ -269,7 +269,8 @@ Lauf deshalb nur in einer Umgebung starten, in der der Agent nichts Schädliches
 ausführen kann. Jede Stufe
 muss eine Ausgabedatei unter `docs/.guard/security-audit/` liefern, sonst bricht
 der Lauf ab. Der öffentliche Report unter `docs/quality-report.md` enthält zu Funden
-nur ID, Schwere und Datei:Zeile. Details stehen lokal in
+nur ID, Schwere, Datei:Zeile und Status, bei geschlossenen und erneut gemeldeten Funden auch
+den früheren Stand dieser Angaben. Details stehen lokal in
 `docs/security/findings.jsonl`; diese Datei muss im Projekt ignoriert sein.
 Jede Stufe beantwortet zusätzlich, ob sich Auftrag, Referenzen und Script
 widersprechen. Widersprüche innerhalb des geprüften Projekts gehören nicht dazu. Der
@@ -378,7 +379,25 @@ den alten auf verschobener Zeile:
   herabgestuft. Ein bedingter Eintrag wird ebenso geschlossen oder offen.
 - Ein abgeschlossener Eintrag behält Status und Text immer, auch wenn der andere Fund offen ist
   und eine höhere Schwere hat. Der Report nennt ihn dann unter „Erneut gemeldete abgeschlossene
-  Funde“.
+  Funde“, und das Verdikt ist nach der folgenden Regel mindestens YELLOW.
+
+Ein abgeschlossener Eintrag gilt ohne Warnung nur, wenn der erneut offen gemeldete Fund auf derselben
+Zeile steht und höchstens die Schwere beim Abschluss hat. Sonst ist das Verdikt mindestens YELLOW, und
+der Report nennt am Eintrag den Grund: andere Zeile, höhere Schwere oder beides. Der Status des Eintrags
+bleibt unverändert.
+
+- Auch eine reine Zeilenverschiebung desselben Funds löst die Warnung aus. Das ist gewollt, denn das
+  Script kann sie nicht von einem anderen Fund gleichen Namens unterscheiden.
+- Schließt ein Lauf einen offenen Eintrag, speichert das Script dessen Schwere als
+  `schwere_bei_abschluss`. Ein gültiger Wert in `severity` geht vor, etwa bei einem von Hand
+  geschlossenen Eintrag.
+- Ist Zeile oder Schwere beim Abschluss unbekannt, warnt das Script ebenfalls. Das betrifft vor allem
+  Funde, die gleich beim ersten Mal ohne Schwere verworfen wurden, vorher bedingte Funde und ältere
+  Einträge.
+- Die Warnung gilt für jeden Lauf, der den Fund so meldet. Nach einer Prüfung von Hand beendet man sie,
+  indem man in `findings.jsonl` `zeile` und `severity` des Eintrags auf den geprüften Stand setzt. Ist es
+  ein anderer Fund, setzt man den Status auf `offen` und trägt `severity` ein.
+- Ein erneut als bedingt gemeldeter Fund steht nur im Report und ändert das Verdikt nicht.
 
 Der Report nennt unter „In diesem Lauf geschlossene Funde“ jeden Eintrag, der in diesem Lauf von
 offen oder bedingt auf verworfen oder erledigt gewechselt ist, auch bei einer Schließung über einen

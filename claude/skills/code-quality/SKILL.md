@@ -546,8 +546,9 @@ Stufe muss ihr Ergebnis unter
 `docs/.guard/security-audit/` ablegen. Ein fehlendes Ergebnis beendet den Lauf.
 Die Gegenprüfung folgt `references/semantic-review.md`; Funde folgen
 `references/security-knowledge.md`. Der Report enthält zu jedem Fund nur ID,
-Schwere und Datei:Zeile, Details bleiben in der lokal ignorierten
-`docs/security/findings.jsonl`.
+Schwere, Datei:Zeile und Status, Details bleiben in der lokal ignorierten
+`docs/security/findings.jsonl`. Meldet ein Lauf einen abgeschlossenen Fund auf anderer Zeile
+oder schwerer als beim Abschluss wieder offen, ist das Verdikt mindestens YELLOW.
 Das Projekt bestimmt die Fachreferenzen; der normale Qwen4-Lauf nimmt höchstens
 drei, der große Scan weitere. Fehlt eine entscheidende Tatsache außerhalb des
 Codes, bleibt der Fund `bedingt` ohne Severity und erscheint unter „Offene

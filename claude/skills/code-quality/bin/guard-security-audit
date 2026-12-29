@@ -391,7 +391,8 @@ def normalize_finding(entry):
     if not isinstance(entry, dict):
         return entry
     finding = {key: value for key, value in entry.items()
-               if key not in ("fingerabdruck", "aliasse") and not (value is None and key in ("severity", "belege"))}
+               if key not in ("fingerabdruck", "aliasse", "schwere_bei_abschluss")
+               and not (value is None and key in ("severity", "belege"))}
     if "begruendung" in finding:
         reason = finding.pop("begruendung")
         finding["begründung"] = finding.get("begründung") or reason
@@ -1526,8 +1527,13 @@ def merge_findings(previous, findings, closures=None):
                 merged[fingerprint].pop("severity", None)
             if finding["status"] != "bedingt":
                 merged[fingerprint].pop("offene_voraussetzung", None)
-            if closures is not None and finding["status"] in CLOSED:
-                closures.append((existing, merged[fingerprint]))
+            if finding["status"] in CLOSED:
+                # Nur damit ist später erkennbar, ob der Fund schwerer als beim Abschluss wiederkommt.
+                merged[fingerprint].pop("schwere_bei_abschluss", None)
+                if existing["status"] == "offen":
+                    merged[fingerprint]["schwere_bei_abschluss"] = existing["severity"]
+                if closures is not None:
+                    closures.append((existing, merged[fingerprint]))
         else:
             # Bereits erledigte oder verworfene Funde bleiben endgültig so.
             # Auch ein erneut offener Fund behält seine geprüften Metadaten.
@@ -1536,6 +1542,26 @@ def merge_findings(previous, findings, closures=None):
             names = dict.fromkeys([*existing.get("aliasse", ()), *finding["aliasse"]])
             merged[fingerprint] = {**merged[fingerprint], "aliasse": list(names)}
     return list(merged.values())
+
+
+def reopen_reasons(finding, entry):
+    """Nennt, warum ein offen gemeldeter Fund nicht sicher durch den abgeschlossenen Eintrag erledigt ist.
+
+    Leer ist die Liste nur auf derselben Zeile mit höchstens der Schwere beim Abschluss. Sie steht in
+    "severity", wenn der Eintrag gleich abgeschlossen gespeichert oder von Hand geschlossen wurde. Ist
+    etwas davon unbekannt, zählt das als Grund.
+    """
+    reasons, place = [], (entry.get("datei"), entry.get("zeile"))
+    if not isinstance(place[0], str) or type(place[1]) is not int:
+        reasons.append("Zeile beim Abschluss unbekannt")
+    elif place != (finding["datei"], finding["zeile"]):
+        reasons.append(f"andere Zeile als beim Abschluss ({place[0]}:{place[1]})")
+    severity = next((item for item in (entry.get("severity"), entry.get("schwere_bei_abschluss")) if item in SEVERITIES), None)
+    if severity is None:
+        reasons.append("Schwere beim Abschluss unbekannt")
+    elif SEVERITIES.index(finding["severity"]) < SEVERITIES.index(severity):
+        reasons.append(f"höhere Schwere als beim Abschluss ({severity})")
+    return reasons
 
 
 def cf_to_findings(records):
@@ -1624,13 +1650,23 @@ def write_results(project, findings, report_path="docs/quality-report.md", ledge
     merged = merge_findings(previous, findings, closures)
     opened = [item for item in merged if item["status"] == "offen"]
     conditional = [item for item in merged if item["status"] == "bedingt"]
+    reopened, doubtful = [], False
+    for item in findings:
+        entry = previous.get(item["fingerabdruck"], {})
+        if item["status"] in CLOSED or entry.get("status") not in CLOSED:
+            continue
+        line = (f"- {item['fingerabdruck']}: bleibt {entry['status']}, "
+                f"in diesem Lauf als {item['status']} gemeldet ({item['datei']}:{item['zeile']})")
+        if item["status"] == "offen":
+            line += f", Schwere {item['severity']}"
+            reasons = reopen_reasons(item, entry)
+            if reasons:
+                doubtful = True
+                line += f"; Verdikt mindestens YELLOW: {', '.join(reasons)}"
+        reopened.append(line)
     verdict = "RED" if any(item["severity"] in ("BLOCKER", "HIGH") for item in opened) else (
-        "YELLOW" if opened or conditional or incomplete else "GREEN"
+        "YELLOW" if opened or conditional or incomplete or doubtful else "GREEN"
     )
-    reopened = [f"- {item['fingerabdruck']}: bleibt {previous[item['fingerabdruck']]['status']}, "
-                f"in diesem Lauf als {item['status']} gemeldet ({item['datei']}:{item['zeile']})"
-                for item in findings if item["status"] not in CLOSED and
-                previous.get(item["fingerabdruck"], {}).get("status") in CLOSED]
     closed = [f"- {old['fingerabdruck']}: vorher {old['status']}, "
               f"{'Schwere ' + old['severity'] if old['status'] == 'offen' else 'ohne Schwere'} "
               f"({old['datei']}:{old['zeile']}), jetzt {new['status']} ({new['datei']}:{new['zeile']})"
