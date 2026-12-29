@@ -157,7 +157,7 @@ with tempfile.TemporaryDirectory() as directory:
     assert "Freier Text" not in project.report + project.output + project.store.read_text(), project.report
     project.verdict("YELLOW")
     project.packet(1, 2, 15, 14, 1, "k1")
-    project.packet(2, 2, 1, 0, 1, "k16")
+    project.packet(2, 2, 3, 0, 1, "k16, k17, k18")
     assert project.findings()[:4] == deleted and "geloescht.py:3" in project.report
 
     # Ein Fund in einer gelöschten Datei: Nur "erledigt" mit genau dem gespeicherten Pfad und einem Namen, den der
@@ -180,14 +180,14 @@ with tempfile.TemporaryDirectory() as directory:
                    {"datei": "Geloescht.py"}, {"datei": "Freier Text des Agenten"}, {"datei": "ordner", "symbol": "o"}):
         project.store.write_text(content)
         project.run("urteil", change={**closing, **change}).verdict("RED")
-        project.packet(1, 1, 3, 2, 1, "k1")
+        project.packet(1, 1, 4, 2, 1, "k1, k4")
         assert project.findings()[:3] == entries and len(project.findings()) == 5, (change, project.findings())
         assert "## In diesem Lauf geschlossene Funde\n\n- keine\n" in project.report, (change, project.report)
         assert "Freier Text" not in project.report + project.output + project.store.read_text(), change
     for agent, symbol in (("opencode", "alt"), ("claude", "alias")):
         project.store.write_text(content)
         project.run("urteil", change={**closing, "symbol": symbol}, agent=agent)
-        project.packet(1, 1, 3, 3)
+        project.packet(1, 1, 4, 3)
         assert [item["status"] for item in project.findings()[:3]] == ["erledigt", "offen", "offen"], project.findings()
         assert len(project.findings()) == 5 and project.findings()[1:3] == entries[1:]
         assert (f"- {named('alt')}: vorher offen, Schwere HIGH (geloescht.py:3), jetzt erledigt (geloescht.py:3)\n"
@@ -196,6 +196,67 @@ with tempfile.TemporaryDirectory() as directory:
     project.store.write_text(json.dumps(entries[0]) + "\n")
     for _ in range(2):
         project.run("urteil", change=closing).verdict("GREEN")
+
+    # Gespeicherte offene und bedingte Funde ohne Datei legt das Script selbst der Gegenprüfung vor, auch wenn die
+    # Suche sie nicht nennt. Abgeschlossene Funde und solche mit vorhandener Datei gehören nicht dazu.
+    condition = {"status": "bedingt", "offene_voraussetzung": "Konfiguration"}
+    stored = [
+        {**facts, "fingerabdruck": named("alt"), "datei": "geloescht.py", "symbol": "alt"},
+        {**{key: value for key, value in facts.items() if key != "severity"}, **condition, "zeile": 7,
+         "fingerabdruck": named("bedingt", "weg/alt.py"), "datei": "weg/alt.py", "symbol": "bedingt"},
+        {**facts, "severity": "LOW", "zeile": 1, "fingerabdruck": named("da", "app.py"), "datei": "app.py", "symbol": "da"},
+        {**facts, "status": "erledigt", "fingerabdruck": named("fertig"), "datei": "geloescht.py", "symbol": "fertig"}]
+    content = "".join(json.dumps(item) + "\n" for item in stored)
+
+    def prepared(name):
+        project = Project(base / name)
+        project.store.parent.mkdir(parents=True)
+        project.store.write_text(content)
+        return project
+
+    def packet_input(project, number=1):
+        return json.loads((project.workspace / f"06-gegenpruefung-paket-{number}-kandidaten.json").read_text())
+
+    project = prepared("ohne-urteil")
+    for agent in ("opencode", "claude"):
+        # Ohne Urteil bleibt alles offen, und der Report nennt die fehlende Datei.
+        project.run(agent=agent).verdict("RED")
+        project.packet(1, 1, 5, 3, 0, "k4, k5")
+        assert packet_input(project)[3:] == [
+            {"datei": "geloescht.py", "zeile": 3, "fehlerklasse": "xss", "symbol": "alt", "beschreibung": "Alt",
+             "datei_fehlt": True, "kandidat_id": "k4"},
+            {"datei": "weg/alt.py", "zeile": 7, "fehlerklasse": "xss", "symbol": "bedingt", "beschreibung": "Alt",
+             "offene_voraussetzung": "Konfiguration", "datei_fehlt": True, "kandidat_id": "k5"}], packet_input(project)
+        text = (project.workspace / "prompt-gegenpruefung-paket-1").read_text()
+        assert audit.GONE_RULES in text and len(text.encode()) <= audit.EMBEDDED_PROMPT_LIMIT, len(text.encode())
+        assert project.findings()[:4] == stored, project.findings()
+        assert f"| {named('alt')} | HIGH | geloescht.py:3 (Datei fehlt) |" in project.report, project.report
+        assert f"| {named('bedingt', 'weg/alt.py')} | weg/alt.py:7 (Datei fehlt) |" in project.report, project.report
+        assert f"| {named('da', 'app.py')} | LOW | app.py:1 |" in project.report, project.report
+        assert "- Gespeicherte Funde mit fehlender Datei zusätzlich vorgelegt: k4, k5\n" in project.report
+        assert "- Kandidaten der Suche: 3\n" in project.report and "geloescht.py" not in project.output
+    # Verschobener Code ergibt einen neuen Fund; der gespeicherte schließt sich dadurch nicht.
+    project.run("geloescht-verschoben").verdict("RED")
+    assert project.findings()[:4] == stored and [item["datei"] for item in project.findings()
+                                                 if item["symbol"] in ("alt", "bedingt")][2:] == ["app.py", "app.py"]
+    # Das Urteil erledigt schließt sie, auch wenn die Suche gar keinen Kandidaten hat. Danach fällt nichts mehr an.
+    project = prepared("mit-urteil").run("geloescht-erledigt", found=0)
+    project.verdict("YELLOW")
+    project.packet(1, 1, 2, 2)
+    assert project.calls == ["historie", "bedrohungsmodell", "plan", "suche", "gegenpruefung-paket-1"], project.calls
+    assert "- dubletten: kein Agentenaufruf\n" in project.report and "- gegenpruefung-paket-1: keine Antwort" in project.report
+    assert [item["status"] for item in project.findings()] == ["erledigt", "erledigt", "offen", "erledigt"]
+    assert "Datei fehlt" not in project.report
+    project.run(found=0)
+    assert "gegenpruefung-paket-1" not in project.calls and "zusätzlich vorgelegt" not in project.report
+    # Sie füllen das letzte Paket auf und überschreiten die Paketgröße nicht.
+    for found, sizes in ((13, [15]), (14, [15, 1])):
+        project = prepared(f"paket-{found}").run("geloescht-erledigt", found=found)
+        for number, size in enumerate(sizes, 1):
+            project.packet(number, len(sizes), size, size)
+        project.run(found=found)
+        assert not any("datei_fehlt" in item for item in packet_input(project))
+        assert audit.GONE_RULES not in (project.workspace / "prompt-gegenpruefung-paket-1").read_text()
 
     # Nur das gescheiterte Paket wird wiederholt.
     project = Project(base / "wiederholung").run("wiederholung", found=40)

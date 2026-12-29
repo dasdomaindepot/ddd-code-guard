@@ -318,8 +318,8 @@ Script selbst. Bei weiteren Formfehlern behält es die gültigen Urteile und lä
 Agenten die fehlerhaften einmal korrigieren; die Fassung davor bleibt als
 `06-gegenpruefung-paket-<n>-vor-korrektur.json` liegen. Der Report nennt je Paket,
 wie viele Einträge nicht auswertbar blieben und welche Kandidaten kein gültiges
-Urteil haben. In beiden Fällen ist das Verdikt mindestens YELLOW. Ohne Kandidaten
-entfallen die Aufrufe für Dubletten und Gegenprüfung.
+Urteil haben. In beiden Fällen ist das Verdikt mindestens YELLOW. Ohne Kandidaten der Suche
+entfällt der Aufruf für Dubletten, ohne jeden Kandidaten auch der für die Gegenprüfung.
 
 Die `datei` eines neuen Urteils muss im Projekt existieren, auch bei erledigt und verworfen. Sonst zählt
 es als Formfehler, und sein Text gelangt weder in den Report noch in ein Todo. Die cf-Engine übergeht
@@ -332,6 +332,20 @@ Pfad tragen. Ein Fund zu einer anderen Datei wird so nie geschlossen. Ein Urteil
 ein Formfehler. Kann das Script nicht feststellen, ob die Datei fehlt, oder liegt unter dem Pfad jetzt ein
 Ordner, gilt die Ausnahme nicht. Die cf-Engine kennt kein `erledigt`. Dort und bei älteren Einträgen, deren
 Fingerabdruck das Script nicht berechnet hat, setzt man den Status in `findings.jsonl` von Hand.
+
+Damit es zu solchen Funden ein Urteil geben kann, legt das Script gespeicherte offene und bedingte Funde,
+deren Datei fehlt, selbst der Gegenprüfung vor, auch wenn die Suche sie nicht nennt. Sie tragen das Feld
+`datei_fehlt` und eine eigene `kandidat_id`, laufen nicht durch die Dublettenstufe und füllen das letzte
+Paket auf; die Paketgröße bleibt. Der Report nennt ihre IDs unter „Vollständigkeit der Gegenprüfung“. Der
+Code kann verschoben sein, deshalb schließt das Script sie nie ohne Urteil:
+
+- `erledigt` schließt den Fund nach den Regeln oben.
+- Findet die Gegenprüfung den Fehler in einer anderen Datei, entsteht dort ein neuer Fund. Der alte bleibt
+  offen, bis ein Lauf ihn als erledigt beurteilt oder man seinen Status von Hand setzt.
+- Ohne Urteil bleibt der Fund offen oder bedingt, und das Verdikt ist mindestens YELLOW.
+
+Bei jedem offenen und bedingten Fund ohne Datei steht im Report hinter Datei:Zeile „(Datei fehlt)“. Die
+cf-Engine hat keine Gegenprüfung in Paketen, dort gibt es nur diesen Hinweis.
 
 Den Fingerabdruck eines Funds berechnet das Script aus Datei, Fehlerklasse und dem
 Namen der Funktion, Route oder Einstellung mit der Ursache, ohne Zeilennummer.
@@ -527,6 +541,11 @@ committet nichts, ein älterer Report behält sein Datum, und der Lauf zählt ni
 Kalendermonats. Weil er keinen Fund beurteilt hat, legt er zu gespeicherten Funden keine Todos an und
 kommentiert oder schließt keine. Ausstehende Todos holt der nächste Lauf mit neuem Report nach; auch
 Warnungen und Schließungen richten sich erst wieder nach dessen Report. Scheitert das Anlegen des Todos zum Seiteneffekt, endet der Lauf mit Exit 16.
+
+Das Todo zum Seiteneffekt entsteht im Todo-Modus nach jedem Exit 3, im Sicherheits- wie im Gate-Turnus. Das
+gilt auch, wenn nur geduldete Dateien wie `.env` abweichen (siehe `--ignore-dirty`). Das Todo nennt dann ihre
+Namen, und der Lauf setzt sie nicht zurück. Ein schon offenes Todo bekommt einen Kommentar und bleibt offen,
+bis ein Lauf ohne Exit 3 endet.
 
 Das Verdikt in Log und Commit-Betreff übernimmt `guard-weekly` aus dem Report des Laufs. Fehlt es dort,
 ist es nicht lesbar oder hat der Lauf keinen neuen Report geschrieben, steht dort `UNBEKANNT`, nie GREEN,

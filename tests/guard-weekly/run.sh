@@ -60,7 +60,7 @@ if [ "$security" -eq 1 ] && [ -n "${STUB_PACKETS:-}" ]; then
 fi
 if [ "$security" -eq 1 ] && [ -n "${STUB_AUDIT_ABORT:-}" ]; then
     # Wie das echte Audit: Nach einem Seiteneffekt endet es, bevor es einen Report schreibt.
-    echo "geändert" >> "$project/file.txt"
+    echo "geändert" >> "$project/${STUB_CHANGED_FILE:-file.txt}"
     exit 3
 fi
 if [ "$security" -eq 1 ] && [ -n "${STUB_VERDICTS:-}" ]; then
@@ -101,7 +101,7 @@ if [ -n "${STUB_NOTE:-}" ]; then
     mv "$project/docs/.guard/results.tmp" "$project/docs/.guard/results.json"
 fi
 if [ -n "${STUB_SIDE_EFFECT:-}" ]; then
-    echo "regeneriert" >> "$project/file.txt"
+    echo "regeneriert" >> "$project/${STUB_CHANGED_FILE:-file.txt}"
     exit 3
 fi
 exit 1
@@ -795,6 +795,34 @@ STUB_AUDIT_ABORT=yes run_audit "$R" "$DONE_A" "${TODOS[@]}"
 expect "kein Todo eines Funds geschlossen oder kommentiert" '[ "$RC" -eq 15 ] && grep -q "0 geschlossen" <<<"$OUT" && ! grep -q "/tasks/10[0-2]" "$WORK/vikunja.log"'
 run_audit "$R" "$(verdict offen 20 a HIGH)" "${TODOS[@]}"
 expect "nächster Lauf meldet die Warnung" '[ "$RC" -eq 0 ] && grep -q "Bleibt offen" <<<"$(comment_on 100)" && ! grep -q "^POST /tasks/100 " "$WORK/vikunja.log"'
+
+echo "o13) Exit 3 nur wegen einer geduldeten Datei -> Todo entsteht und bleibt beim nächsten Mal offen"
+for mode in audit gates; do
+    R="$(new_repo)"
+    echo "WERT=probe-inhalt" > "$R/.env"
+    git -C "$R" add -f .env
+    git -C "$R" commit -qm "Umgebung"
+    git -C "$R" push -q origin main
+    touch "$WORK/vikunja.reset"
+    : > "$WORK/vikunja.log"
+    # run_tolerated [AN]: Lauf in der jeweiligen Betriebsart, mit AN ändert er nur .env.
+    run_tolerated() {
+        if [ "$mode" = audit ]; then
+            STUB_CHANGED_FILE=.env STUB_AUDIT_ABORT="${1:-}" run_audit "$R" "$DONE_A" "${TODOS[@]}"
+        else
+            STUB_CHANGED_FILE=.env STUB_SIDE_EFFECT="${1:-}" run_weekly "$R" --vikunja-project 81
+        fi
+    }
+    if [ "$mode" = audit ]; then WANTED_RC=15; else WANTED_RC=0; fi
+    run_tolerated yes
+    expect "$mode: Todo zum Seiteneffekt angelegt" '[ "$RC" -eq "$WANTED_RC" ] && grep -qF "Seiteneffekt im Worktree (side-effect)" "$WORK/vikunja.log"'
+    expect "$mode: Todo nennt die geduldete Datei, nicht ihren Inhalt" 'grep -q "nur geduldete Dateien.*: \.env\." "$WORK/vikunja.log" && ! grep -q "probe-inhalt" "$WORK/vikunja.log"'
+    : > "$WORK/vikunja.log"
+    run_tolerated yes
+    expect "$mode: vorhandenes Todo kommentiert, nicht geschlossen" '[ "$RC" -eq "$WANTED_RC" ] && grep -q "Weiterhin offen.*UNSAFE" "$WORK/vikunja.log" && ! grep -qF "(side-effect)" "$WORK/vikunja.log" && ! grep -q "^POST" "$WORK/vikunja.log" && ! grep -q "Kein Seiteneffekt" "$WORK/vikunja.log"'
+    run_tolerated
+    expect "$mode: Lauf ohne Seiteneffekt schließt es" '[ "$RC" -eq 0 ] && grep -q "Geschlossen: #.* (side-effect)" <<<"$OUT"'
+done
 
 echo "p) Verdikt: Log und Commit-Betreff nennen das Verdikt aus dem Report des Laufs"
 expect_verdict() {

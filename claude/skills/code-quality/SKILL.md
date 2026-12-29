@@ -614,11 +614,13 @@ offener Task kommentiert und geschlossen — `SKIPPED` schließt nichts. Im Sich
 der Kommentar Status, Schwere und Datei:Zeile vor und nach der Schließung. Der Report wird nicht
 committet, sondern nach `docs/.guard/quality-report.md` beiseitegelegt. Meldet
 `code-guard` einen Seiteneffekt, wird der ein eigenes Todo und die veränderten
-getrackten Dateien gehen auf den committeten Stand zurück. Im Sicherheits-Turnus endet ein
+getrackten Dateien gehen auf den committeten Stand zurück. Das Todo entsteht auch, wenn nur
+geduldete Dateien wie `.env` abweichen; diese bleiben, wie sie sind. Im Sicherheits-Turnus endet ein
 Lauf mit Seiteneffekt danach mit Exit 15: Er hat keinen Fund beurteilt, schreibt und committet
 keinen Report, zählt nicht als Monatsprüfung und lässt die Todos gespeicherter Funde unberührt.
 Wurde die Datei eines gespeicherten Funds gelöscht, schließt ein Urteil `erledigt` Fund und Todo
-nur bei genau gleichem Pfad und bekanntem Fingerabdruck oder Alias. Zugangsdaten kommen
+nur bei genau gleichem Pfad und bekanntem Fingerabdruck oder Alias. Das Audit legt solche Funde
+selbst der Gegenprüfung vor; ohne Urteil bleiben sie offen. Zugangsdaten kommen
 aus `VIKUNJA_BASE_URL`/`VIKUNJA_API_TOKEN` oder
 `~/.claude/config/api-credentials.env`; Vikunja-Fehler enden mit Exit 16.
 

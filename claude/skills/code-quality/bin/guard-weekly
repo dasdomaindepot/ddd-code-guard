@@ -827,6 +827,7 @@ read_report_verdict() {
 }
 
 SIDE_EFFECT_FILES=""
+SIDE_EFFECT_TOLERATED=""    # zusätzlich die geduldeten Dateien, die nach Exit 3 abweichen
 if [ "$SECURITY_AUDIT" -eq 1 ]; then
     # Der Tiefenscan ist statisch: kein Docker, kein --boot.
     if ! command -v "$AGENT" >/dev/null 2>&1; then
@@ -896,6 +897,7 @@ if [ "$SECURITY_AUDIT" -eq 1 ]; then
                   # den committeten Stand zurück — sonst bliebe jeder weitere
                   # Lauf an der Dirty-Sperre hängen, ohne dass es jemand merkt.
                   SIDE_EFFECT_FILES="$(dirty_paths | grep -vx -- "$REPORT" || true)"
+                  SIDE_EFFECT_TOLERATED="$(dirty_paths --ignored-too | grep -vxF -- "$REPORT" || true)"
                   log "Sicherheits-Tiefenprüfung meldet UNSAFE SIDE EFFECT — Todo-Modus: wird ein Todo, getrackte Dateien werden zurückgesetzt."
                   while IFS= read -r se_path; do
                       [ -n "$se_path" ] || continue
@@ -967,6 +969,7 @@ else
                   # stammt also aus dem Lauf. Neue, ungetrackte Dateien bleiben
                   # liegen: loeschen ist hier nicht Sache des Turnus.
                   SIDE_EFFECT_FILES="$(dirty_paths | grep -vx -- "$REPORT" || true)"
+                  SIDE_EFFECT_TOLERATED="$(dirty_paths --ignored-too | grep -vxF -- "$REPORT" || true)"
                   log "code-guard meldet UNSAFE SIDE EFFECT — Todo-Modus: wird ein Todo, getrackte Dateien werden zurueckgesetzt."
                   while IFS= read -r se_path; do
                       [ -n "$se_path" ] || continue
@@ -1206,13 +1209,21 @@ create_todos() {
     if [ "$SECURITY_AUDIT" -eq 0 ]; then
         findings="$(jq -c '.checks[] | select(.status == "FAIL" or .status == "TIMEOUT" or .status == "MISSING" or .status == "WARN")' "$RESULTS")"
     fi
-    if [ -n "$SIDE_EFFECT_FILES" ]; then
+    # Maßgeblich ist der Exit-Code, nicht die Dateiliste: Sie ist leer, wenn der Lauf
+    # nur geduldete Dateien verändert hat.
+    if [ "$GUARD_EXIT" -eq 3 ]; then
         # Als Pseudo-Check in dieselbe Schleife: gleiche Dubletten-Logik.
         local nl=$'\n'
-        findings+="${findings:+$nl}$(jq -cn --arg files "$SIDE_EFFECT_FILES" '{
-            id: "side-effect", label: "Seiteneffekt im Worktree", status: "UNSAFE",
-            log: "",
-            note: ("Der Lauf hat getrackte Dateien veraendert (danach zurueckgesetzt): " + ($files | split("\n") | join(", ")) + ". Meist eine generierte Datei, die im Repo veraltet ist -- neu erzeugen und committen.")}')"
+        findings+="${findings:+$nl}$(jq -cn --arg files "$SIDE_EFFECT_FILES" --arg tolerated "$SIDE_EFFECT_TOLERATED" '
+            def names: split("\n") | join(", ");
+            {id: "side-effect", label: "Seiteneffekt im Worktree", status: "UNSAFE", log: "",
+             note: (if $files != "" then
+                "Der Lauf hat getrackte Dateien veraendert (danach zurueckgesetzt): " + ($files | names) + ". Meist eine generierte Datei, die im Repo veraltet ist -- neu erzeugen und committen."
+             elif $tolerated != "" then
+                "Der Lauf meldet einen Seiteneffekt, es weichen aber nur geduldete Dateien ab (nicht zurückgesetzt): " + ($tolerated | names) + ". Bitte von Hand prüfen."
+             else
+                "Der Lauf meldet einen Seiteneffekt, danach weicht aber keine Datei mehr vom committeten Stand ab. Bitte von Hand prüfen."
+             end)}')"
     fi
 
     local open_tasks
@@ -1362,7 +1373,7 @@ create_todos() {
     else
         passed="$(jq -r '.checks[] | select(.status == "PASS") | .id' "$RESULTS")"
     fi
-    [ -n "$SIDE_EFFECT_FILES" ] || passed+=$'\n'"side-effect"
+    [ "$GUARD_EXIT" -eq 3 ] || passed+=$'\n'"side-effect"
     local close_note fstatus warning
     while IFS= read -r cid; do
         [ -n "$cid" ] || continue

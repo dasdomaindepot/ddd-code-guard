@@ -38,8 +38,16 @@ elif stage == "dubletten":
 elif stage.startswith("gegenpruefung-paket-"):
     entries = json.loads(output.with_name(f"{output.stem}-kandidaten.json").read_text())
     ids = [name for entry in entries for name in entry.get("kandidaten", [entry.get("kandidat_id")])]
-    verdicts = {name: verdict(name) for name in ids}
-    if scenario == "normalisieren":
+    # Gespeicherte Funde ohne Datei legt das Script vor. Ohne eigenes Szenario lässt die Attrappe sie weg.
+    gone = {entry["kandidat_id"]: entry for entry in entries if entry.get("datei_fehlt")}
+    verdicts = {name: verdict(name) for name in ids if name not in gone}
+    if scenario == "geloescht-erledigt":
+        for name, entry in gone.items():
+            verdicts[name] = verdict(name, status="erledigt", begründung="Datei entfernt",
+                                     **{key: entry[key] for key in ("datei", "zeile", "fehlerklasse", "symbol")})
+    elif scenario == "geloescht-verschoben":
+        verdicts.update({name: opened(name, zeile=2, symbol=gone[name]["symbol"]) for name in gone})
+    elif scenario == "normalisieren":
         item = opened("k1", zeile="2", belege=["app.py:1-2"], fingerabdruck="sha256:" + "0" * 64)
         verdicts["k1"] = item
         verdicts["k2"].update(severity=None, belege=None, begruendung="Widerlegt")
@@ -67,7 +75,7 @@ elif stage.startswith("gegenpruefung-paket-"):
             assert "datei existiert nicht lesbar im Projekt" in message
             verdicts = {name: item for name, item in verdicts.items() if name in ("k1", "k16")}
     elif scenario == "urteil":
-        verdicts["k1"].update(json.loads(os.environ["URTEIL"]))
+        verdicts["k1"].update(json.loads(os.environ["URTEIL"]), kandidaten=["k1", *gone])
         if correction:
             verdicts = {"k1": verdicts["k1"]}
     elif scenario == "korrektur-kuerzt":

@@ -80,6 +80,15 @@ VERDICT_RULES = (
     "docs/security/findings.jsonl gespeicherten Funds gelöscht und ist er dadurch behoben, übernimmst du bei "
     "erledigt datei, fehlerklasse und symbol genau von dort. Einen fingerabdruck lieferst du nicht, den berechnet das Script. "
     f"Beispiel: {VERDICT_EXAMPLE}. ")
+# Nur für Läufe mit gespeicherten Funden ohne Datei, siehe gone_candidates().
+GONE_RULES = (
+    "Kandidaten mit datei_fehlt sind gespeicherte offene oder bedingte Funde aus docs/security/findings.jsonl, "
+    "deren Datei es nicht mehr gibt. Suche im ganzen Projekt, ob ihr Code verschoben oder umbenannt wurde. "
+    "Ist der Fehler mit der Datei verschwunden, lautet das Urteil erledigt, mit datei, zeile, fehlerklasse und "
+    "symbol genau wie im Kandidaten; verworfen ist hier nicht möglich. Besteht er an anderer Stelle weiter, "
+    "nennst du ihn dort als offen oder bedingt und gibst für die gelöschte Datei kein Urteil ab. Kannst du es "
+    "nicht klären oder fehlt dem Kandidaten fehlerklasse oder symbol, lässt du als einzige Ausnahme seine "
+    "kandidat_id weg; der Fund bleibt dann offen. ")
 # Mehrere Stellen füllen oft dieselbe Senke. Wer nur der ersten nachgeht, übersieht Wege mit
 # anderen Verfassern und verwirft die Senke womöglich wegen eines einzelnen harmlosen Wegs.
 PLAN_SINKS = (
@@ -240,8 +249,10 @@ def write_json(path, data):
     write_private(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
 
 
-def contradiction_lines(workspace, packets, searches=()):
+def contradiction_lines(workspace, packets, searches=(), merged=True):
     """Nennt je Agentenaufruf nur das Statuswort seiner Antwort auf die Widerspruchsfrage.
+
+    "merged" ist falsch, wenn die Dublettenstufe mangels Kandidaten der Suche ohne Agenten lief.
 
     "searches" sind (Name, Ausgabedatei) der parallelen Suchläufe. Sie antworten neben ihrer
     eigenen Ausgabedatei, nicht neben der zusammengeführten Datei der Stufe.
@@ -249,10 +260,13 @@ def contradiction_lines(workspace, packets, searches=()):
     lines, outputs = [], []
     for stage, filename in STAGES[:-1]:
         outputs += searches if stage == "suche" and searches else [(stage, workspace / filename)]
-    outputs += [(packet_stage(number), packet_file(workspace, number)) for number in range(1, packets + 1)]
-    if not packets:  # Ohne Kandidaten laufen Dubletten und Gegenprüfung ohne Agenten.
+    # Ohne Kandidaten laufen Dubletten und Gegenprüfung ohne Agenten.
+    if not merged:
         outputs.pop()
-        lines = [f"- {stage}: kein Agentenaufruf" for stage in ("dubletten", "gegenpruefung")]
+        lines.append("- dubletten: kein Agentenaufruf")
+    if not packets:
+        lines.append("- gegenpruefung: kein Agentenaufruf")
+    outputs += [(packet_stage(number), packet_file(workspace, number)) for number in range(1, packets + 1)]
     for stage, output in outputs:
         answer = contradiction_file(output)
         state = (contradiction_state(answer.read_text(encoding="utf-8", errors="replace"))
@@ -466,6 +480,17 @@ def known_names(previous):
     return {**{name: min(keys) for name, keys in owners.items() if len(keys) == 1}, **{key: key for key in previous}}
 
 
+def file_gone(project, name):
+    """Erkennt eine sicher fehlende Datei. Ist das nicht feststellbar, etwa im gesperrten Ordner, gilt sie als vorhanden."""
+    try:
+        os.lstat(project / name)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except (OSError, ValueError):
+        pass
+    return False
+
+
 def closes_deleted(finding, project, previous):
     """Erkennt ein sonst fehlerfreies Urteil "erledigt" zu einem gespeicherten Fund, dessen Datei gelöscht ist.
 
@@ -475,15 +500,25 @@ def closes_deleted(finding, project, previous):
     if finding["status"] != "erledigt":
         return False
     entry = previous.get(known_names(previous).get(fingerprint_of(finding)), {})
-    if entry.get("datei") != finding["datei"]:
-        return False
-    try:
-        os.lstat(project / finding["datei"])
-    except (FileNotFoundError, NotADirectoryError):
-        return True
-    except OSError:
-        pass  # Zum Beispiel ein gesperrter Ordner: Ob die Datei fehlt, ist unbekannt.
-    return False
+    return entry.get("datei") == finding["datei"] and file_gone(project, finding["datei"])
+
+
+def gone_candidates(project, previous):
+    """Macht aus gespeicherten offenen und bedingten Funden, deren Datei fehlt, Kandidaten der Gegenprüfung.
+
+    Die Suche nennt sie nicht zuverlässig, und ohne Kandidat gibt es kein Urteil. Der Code kann
+    verschoben sein, deshalb schließt das Script sie nie selbst.
+    """
+    result = []
+    for entry in previous.values():
+        if entry["status"] in CLOSED or not file_gone(project, entry["datei"]):
+            continue
+        item = {key: entry[key] for key in ("datei", "zeile", "fehlerklasse", "symbol") if key in entry}
+        for key in ("beschreibung", "offene_voraussetzung"):
+            if isinstance(entry.get(key), str):
+                item[key] = shorten(entry[key], 2000)  # Das Paket soll klein bleiben, alles steht im Fundspeicher.
+        result.append({**item, "datei_fehlt": True})
+    return result
 
 
 def split_known(finding, owners):
@@ -790,7 +825,7 @@ def embedded_references(stage, files, references):
                      "gilt der Stufenauftrag). Darin genannte weitere Dateien musst du nicht öffnen.")
         parts += [f"--- Beginn Referenz {name} ---\n{text}\n--- Ende Referenz {name} ---" for name, text in texts]
     order = ", ".join(f"{name} ({filename})" for name, filename in STAGES)
-    checks = [valid_relative, finding_errors, closes_deleted] if stage == "gegenpruefung" else [valid_relative, validate]
+    checks = [valid_relative, finding_errors, file_gone, closes_deleted] if stage == "gegenpruefung" else [valid_relative, validate]
     parts.append(
         "--- Beginn Auszug aus dem aufrufenden Script ---\n"
         "# Der Auftrag der Stufe steht vollständig am Ende unter 'Nur diese Stufe'.\n"
@@ -852,7 +887,7 @@ def git_history(project):
             f"{summary}\n{''.join(entries)}--- Ende Git-Historie ---")
 
 
-def prompt(stage, output, workspace, selected=(), deep=False, embed=False):
+def prompt(stage, output, workspace, selected=(), deep=False, embed=False, gone=False):
     references = Path(__file__).resolve().parents[1] / "references"
     script = "(Auszug unten)" if embed else Path(__file__).resolve()
     review = "der eingefügten Referenz semantic-review.md" if embed else references / "semantic-review.md"
@@ -897,7 +932,7 @@ def prompt(stage, output, workspace, selected=(), deep=False, embed=False):
         "gegenpruefung": f"Lies `{packet}`; das ist ein Paket aller Kandidaten. Gruppen enthalten ihre ursprünglichen Kandidaten unter einzelkandidaten; prüfe jeden davon. Ein Urteil gilt für die ganze Gruppe und nennt alle ihre IDs; weicht bei einem Kandidaten Ursache oder Behebung ab, bekommt er einen eigenen Eintrag. "
                          f"Prüfe jeden Kandidaten nach {review}, Abschnitt 'Gegenprüfung von Sicherheitsbefunden': Einstieg und Rechte, Datenkontrolle, durchgehender Weg, Gegenbelege und bedingte Gültigkeit. Verwirf unbelegte Wege. {VERIFY_SINKS}"
                          "Es wird nichts ausgeführt und nichts reproduziert, auch wenn eine Referenz das verlangt. "
-                         f"Schreibe eine JSON-Liste. Jede kandidat_id des Pakets kommt darin vor, auch verworfene Kandidaten sind Einträge. {VERDICT_RULES}"
+                         f"Schreibe eine JSON-Liste. Jede kandidat_id des Pakets kommt darin vor, auch verworfene Kandidaten sind Einträge. {VERDICT_RULES}{GONE_RULES if gone else ''}"
                          "Statuswerte der Referenzen überträgst du so: confirmed wird offen, needs_validation und 'bedingt gültig' werden bedingt, rejected wird verworfen. "
                          f"Die Bedeutung der Felder steht in {knowledge}; bei Abweichungen gilt dieser Auftrag.",
     }
@@ -1707,6 +1742,11 @@ def write_results(project, findings, report_path="docs/quality-report.md", ledge
     verdict = "RED" if any(item["severity"] in ("BLOCKER", "HIGH") for item in opened) else (
         "YELLOW" if opened or conditional or incomplete or doubtful else "GREEN"
     )
+
+    def place(finding):
+        missing = " (Datei fehlt)" if file_gone(project, finding["datei"]) else ""
+        return f"{finding['datei']}:{finding['zeile']}{missing}"
+
     closed = [f"- {old['fingerabdruck']}: vorher {old['status']}, "
               f"{'Schwere ' + old['severity'] if old['status'] == 'offen' else 'ohne Schwere'} "
               f"({old['datei']}:{old['zeile']}), jetzt {new['status']} ({new['datei']}:{new['zeile']})"
@@ -1718,12 +1758,10 @@ def write_results(project, findings, report_path="docs/quality-report.md", ledge
         "## Sicherheitsfunde", "", "| ID | Schwere | Beleg |", "|---|---|---|",
     ]
     for finding in opened:
-        identifier = finding["fingerabdruck"]
-        location = f"{finding['datei']}:{finding['zeile']}"
-        lines.append(f"| {identifier} | {finding['severity']} | {location} |")
+        lines.append(f"| {finding['fingerabdruck']} | {finding['severity']} | {place(finding)} |")
     lines.extend(["", "## Offene Voraussetzungen", "", "| ID | Beleg |", "|---|---|"])
     for finding in conditional:
-        lines.append(f"| {finding['fingerabdruck']} | {finding['datei']}:{finding['zeile']} |")
+        lines.append(f"| {finding['fingerabdruck']} | {place(finding)} |")
     lines.extend(["", "Details: `docs/security/findings.jsonl` (lokal).", ""])
     lines.extend(["## In diesem Lauf geschlossene Funde", "", *(closed or ["- keine"]), ""])
     if reopened:
@@ -1813,11 +1851,12 @@ def main():
         embed = args.agent == "opencode"
         if embed:
             print(opencode_config()[1], flush=True)
+        gone = gone_candidates(project, load_previous(project / "docs/security/findings.jsonl"))
         # Fehlende Referenzen, zu große Aufträge und eine unlesbare Git-Historie vor dem
         # ersten Agentenaufruf melden.
         for stage, filename in STAGES:
             output = packet_file(workspace, 1) if stage == "gegenpruefung" else workspace / filename
-            prompt(stage, output, workspace, selected, args.profile != "quick", embed)
+            prompt(stage, output, workspace, selected, args.profile != "quick", embed, bool(gone))
         reset_calls(workspace)
         packets, searches = [], []
         for stage, filename in STAGES:
@@ -1868,16 +1907,20 @@ def main():
                 duplicates = duplicate_lines(count)
             if stage == "gegenpruefung":
                 def packet_prompt(path):
-                    text = prompt("gegenpruefung", path, workspace, selected, args.profile != "quick", embed)
+                    text = prompt("gegenpruefung", path, workspace, selected, args.profile != "quick", embed, bool(gone))
                     return text + ("\n\nGroßer Scan: Prüfe jeden Fund gründlich gegen den echten "
                                    "Code über alle betroffenen Dateien und dokumentiere "
                                    "Gegenbelege vor dem Urteil." if args.profile == "deep" else "")
-                packets = build_packets(unique)
+                gone = [{**item, "kandidat_id": f"k{number}"} for number, item in enumerate(gone, len(found) + 1)]
+                packets = build_packets(unique + gone)
                 result, findings, verification, incomplete = cross_check(
                     args.agent, project, workspace, baseline, packets, packet_prompt)
                 if result:
                     return result
                 write_json(output, findings)
+                if gone:
+                    verification.insert(0, "- Gespeicherte Funde mit fehlender Datei zusätzlich vorgelegt: " +
+                                        ", ".join(item["kandidat_id"] for item in gone))
                 verification = verification or ["- keine Kandidaten, kein Agentenaufruf"]
                 print(f"Stufe {stage}: vorhanden, {len(packets)} Paket(e)", flush=True)
                 continue
@@ -1914,8 +1957,8 @@ def main():
                 prepare_units(ledger, project, previous)
                 planned.write_text(json.dumps(ledger, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
             print(f"Stufe {stage}: vorhanden", flush=True)
-        write_results(project, findings, report_path, ledger, contradiction_lines(workspace, len(packets), searches),
-                      duplicates, verification, incomplete)
+        write_results(project, findings, report_path, ledger,
+                      contradiction_lines(workspace, len(packets), searches, bool(found)), duplicates, verification, incomplete)
         if ledger is not None:
             ledger_file.write_text(json.dumps(ledger, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         print(f"Sicherheits-Audit abgeschlossen: {len(findings)} geprüfte Funde")
