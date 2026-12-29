@@ -76,7 +76,9 @@ VERDICT_RULES = (
     "Bei offen zusätzlich severity (BLOCKER|HIGH|MEDIUM|LOW), angreifer, grenze und wirkung. "
     "Bei bedingt keine severity, dafür offene_voraussetzung (fehlende Tatsache außerhalb des Codes und "
     "gefahrlose Betreiberprüfung). Bei erledigt oder verworfen begründung. Kein Textfeld ist leer; datei muss "
-    "existieren, bei offen und bedingt auch zeile. Einen fingerabdruck lieferst du nicht, den berechnet das Script. "
+    "existieren, bei offen und bedingt auch zeile. Einzige Ausnahme: Wurde die Datei eines in "
+    "docs/security/findings.jsonl gespeicherten Funds gelöscht und ist er dadurch behoben, übernimmst du bei "
+    "erledigt datei, fehlerklasse und symbol genau von dort. Einen fingerabdruck lieferst du nicht, den berechnet das Script. "
     f"Beispiel: {VERDICT_EXAMPLE}. ")
 # Mehrere Stellen füllen oft dieselbe Senke. Wer nur der ersten nachgeht, übersieht Wege mit
 # anderen Verfassern und verwirft die Senke womöglich wegen eines einzelnen harmlosen Wegs.
@@ -464,6 +466,26 @@ def known_names(previous):
     return {**{name: min(keys) for name, keys in owners.items() if len(keys) == 1}, **{key: key for key in previous}}
 
 
+def closes_deleted(finding, project, previous):
+    """Erkennt ein sonst fehlerfreies Urteil "erledigt" zu einem gespeicherten Fund, dessen Datei gelöscht ist.
+
+    Einzige Ausnahme von der Regel, dass "datei" existieren muss. Der Eintrag muss den Fingerabdruck
+    des Urteils kennen und genau denselben Pfad tragen. So gelangt kein freier Text in den Report.
+    """
+    if finding["status"] != "erledigt":
+        return False
+    entry = previous.get(known_names(previous).get(fingerprint_of(finding)), {})
+    if entry.get("datei") != finding["datei"]:
+        return False
+    try:
+        os.lstat(project / finding["datei"])
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        pass  # Zum Beispiel ein gesperrter Ordner: Ob die Datei fehlt, ist unbekannt.
+    return False
+
+
 def split_known(finding, owners):
     """Teilt einen Fund nach den gespeicherten Einträgen, die seine Urteile nennen.
 
@@ -768,7 +790,7 @@ def embedded_references(stage, files, references):
                      "gilt der Stufenauftrag). Darin genannte weitere Dateien musst du nicht öffnen.")
         parts += [f"--- Beginn Referenz {name} ---\n{text}\n--- Ende Referenz {name} ---" for name, text in texts]
     order = ", ".join(f"{name} ({filename})" for name, filename in STAGES)
-    checks = [valid_relative, finding_errors] if stage == "gegenpruefung" else [valid_relative, validate]
+    checks = [valid_relative, finding_errors, closes_deleted] if stage == "gegenpruefung" else [valid_relative, validate]
     parts.append(
         "--- Beginn Auszug aus dem aufrufenden Script ---\n"
         "# Der Auftrag der Stufe steht vollständig am Ende unter 'Nur diese Stufe'.\n"
@@ -1188,8 +1210,11 @@ def build_packets(entries):
     return packets
 
 
-def read_verdicts(path, project, known):
-    """Liefert (gültige Urteile, [(Eintrag, Formfehler)]); ValueError bei unlesbarer Liste."""
+def read_verdicts(path, project, known, previous):
+    """Liefert (gültige Urteile, [(Eintrag, Formfehler)]); ValueError bei unlesbarer Liste.
+
+    "previous" sind die gespeicherten Funde, siehe closes_deleted().
+    """
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as error:
@@ -1201,14 +1226,14 @@ def read_verdicts(path, project, known):
     valid, broken = [], []
     for entry in map(normalize_finding, data):
         errors = finding_errors(entry, project, known)
-        if errors:
+        if errors and not (errors == [FILE_MISSING] and closes_deleted(entry, project, previous)):
             broken.append((entry, errors))
         else:
             valid.append({**entry, "fingerabdruck": fingerprint_of(entry)})
     return valid, broken
 
 
-def run_packet(agent, stage, project, output, message, baseline, known):
+def run_packet(agent, stage, project, output, message, baseline, known, previous):
     """Lässt ein Paket prüfen; liefert (Exit, gültige Urteile, Zahl nicht auswertbarer Einträge).
 
     Bei Formfehlern behält das Script die gültigen Urteile selbst und gibt dem Agenten nur
@@ -1222,7 +1247,7 @@ def run_packet(agent, stage, project, output, message, baseline, known):
         name = output.relative_to(project)
         original = output.read_bytes()
         try:
-            valid, broken = read_verdicts(output, project, known)
+            valid, broken = read_verdicts(output, project, known, previous)
         except ValueError as error:
             write_private(output.with_name(f"{output.stem}-vor-korrektur.json"), original)
             return syntax_correction(stage, name, error)
@@ -1247,7 +1272,7 @@ def run_packet(agent, stage, project, output, message, baseline, known):
         return 3, [], 0
     check_agent_result(agent, stage, code, details, log)
     try:
-        valid, broken = read_verdicts(output, project, known)
+        valid, broken = read_verdicts(output, project, known, previous)
     except ValueError as error:
         print(f"Stufe {stage}: Ausgabe nicht auswertbar ({error})", flush=True)
         return 0, kept, max(returned, 1)
@@ -1366,10 +1391,12 @@ def cross_check(agent, project, workspace, baseline, packets, build_prompt):
     Liefert (Exit, Urteile, Berichtszeilen, ob Kandidaten oder Einträge offen blieben).
     """
     checked, lines, incomplete = [], [], False
+    previous = load_previous(project / "docs/security/findings.jsonl")
     for number, (entries, ids) in enumerate(packets, 1):
         stage, output = packet_stage(number), packet_file(workspace, number)
         write_json(candidate_file(output), entries)
-        result, verdicts, unusable = run_packet(agent, stage, project, output, build_prompt(output), baseline, ids)
+        result, verdicts, unusable = run_packet(agent, stage, project, output, build_prompt(output), baseline,
+                                                ids, previous)
         if result:
             return result, [], [], True
         judged = {name for verdict in verdicts for name in verdict["kandidaten"]}

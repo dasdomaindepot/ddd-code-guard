@@ -914,7 +914,10 @@ if [ "$SECURITY_AUDIT" -eq 1 ]; then
         *)   fail "Die Sicherheits-Tiefenprüfung endete unerwartet mit Exit $GUARD_EXIT."
              exit 13 ;;
     esac
-    if [ ! -f "$FINDINGS_FILE" ]; then
+    # Nach einem Seiteneffekt (Exit 3) hat der Lauf nichts beurteilt: Der Fundspeicher
+    # ist auf dem Stand davor und fehlt nach einem ersten Audit ganz. Er und die Liste
+    # ausstehender Todos bleiben, wie sie sind.
+    if [ "$GUARD_EXIT" -ne 3 ] && [ ! -f "$FINDINGS_FILE" ]; then
         fail "Es liegt keine $FINDINGS_FILE vor — der Lauf hat nichts hinterlassen."
         exit 13
     fi
@@ -927,7 +930,7 @@ if [ "$SECURITY_AUDIT" -eq 1 ]; then
         grep -qxF -- "$local_file" "$local_exclude" 2>/dev/null \
             || printf '\n%s\n' "$local_file" >> "$local_exclude"
     done
-    if [ -n "$VIKUNJA_PROJECT" ] && ! record_pending_todos; then
+    if [ "$GUARD_EXIT" -ne 3 ] && [ -n "$VIKUNJA_PROJECT" ] && ! record_pending_todos; then
         fail "Die ausstehenden Todos ließen sich nicht in $PENDING_FILE vermerken — die Funde werden verworfen."
         exit 13
     fi
@@ -1291,8 +1294,9 @@ create_todos() {
     # Offene Funde des Sicherheits-Laufs. Ein Fund, der schon offen im Projekt
     # steht, bekommt nur einen Kommentar — sonst stünde derselbe Fund nach ein
     # paar Läufen mehrfach da. Verworfene Fingerabdrücke stehen nicht in der
-    # Liste und erzeugen deshalb nie einen Task.
-    if [ "$SECURITY_AUDIT" -eq 1 ]; then
+    # Liste und erzeugen deshalb nie einen Task. Nach Exit 3 hat der Lauf keinen
+    # Fund beurteilt, die Todos gespeicherter Funde bleiben dann unberührt.
+    if [ "$SECURITY_AUDIT" -eq 1 ] && [ "$GUARD_EXIT" -ne 3 ]; then
         local fline fp sev datei zeile title2 desc2 body2 existing2 fstatus
         while IFS= read -r fline; do
             [ -n "$fline" ] || continue
@@ -1350,10 +1354,11 @@ create_todos() {
     # Behoben = der Check lief in diesem Lauf und ist PASS. SKIPPED oder ein
     # fehlender Check sagt nichts darueber, ob der Befund weg ist. Im
     # Sicherheits-Turnus ist ein Fund abgearbeitet, wenn der Lauf ihn als
-    # erledigt oder verworfen einstuft.
-    local passed
+    # erledigt oder verworfen einstuft. Nach Exit 3 fehlt sein Report und damit
+    # vielleicht eine Warnung: Dann schließt er kein Todo eines Funds.
+    local passed=""
     if [ "$SECURITY_AUDIT" -eq 1 ]; then
-        passed="$(jq -r 'select(.status == "erledigt" or .status == "verworfen") | .fingerabdruck' "$FINDINGS_FILE")"
+        [ "$GUARD_EXIT" -eq 3 ] || passed="$(jq -r 'select(.status == "erledigt" or .status == "verworfen") | .fingerabdruck' "$FINDINGS_FILE")"
     else
         passed="$(jq -r '.checks[] | select(.status == "PASS") | .id' "$RESULTS")"
     fi

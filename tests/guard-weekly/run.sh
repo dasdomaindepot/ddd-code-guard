@@ -30,6 +30,7 @@ export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.org
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export NO_PROXY=127.0.0.1 no_proxy=127.0.0.1
 unset VIKUNJA_BASE_URL VIKUNJA_API_TOKEN GUARD_WEEKLY_FAILED_LOG_DIR GUARD_WEEKLY_COPIED_LOGS
+unset OPENCODE_CONFIG_CONTENT GUARD_SECURITY_OPENCODE_MODEL GUARD_SECURITY_OPENCODE_CONTEXT GUARD_SECURITY_OPENCODE_OUTPUT
 
 fail=0
 RC=0
@@ -53,6 +54,9 @@ while [ $# -gt 0 ]; do
 done
 if [ "$security" -eq 1 ] && [ -n "${STUB_CF:-}" ]; then
     exec python3 "$AUDIT_SCRIPT" --project "$project" --agent claude --engine cf --weekly-report
+fi
+if [ "$security" -eq 1 ] && [ -n "${STUB_PACKETS:-}" ]; then
+    exec python3 "$AUDIT_SCRIPT" --project "$project" --agent opencode --weekly-report
 fi
 if [ "$security" -eq 1 ] && [ -n "${STUB_AUDIT_ABORT:-}" ]; then
     # Wie das echte Audit: Nach einem Seiteneffekt endet es, bevor es einen Report schreibt.
@@ -133,7 +137,8 @@ record = {
 (run / "findings.json").write_text(json.dumps([record]))
 (run / "coverage-ledger.json").write_text("[]\n")
 PY
-chmod +x "$WORK/cf-agent"
+cp "$HERE/../security-audit-packets/agent.py" "$WORK/packet-agent"
+chmod +x "$WORK/cf-agent" "$WORK/packet-agent"
 
 # Dummy-Agenten: im Sicherheits-Turnus genuegt die PATH-Pruefung, im Gate-Turnus
 # muss codex einen Report hinterlassen.
@@ -702,6 +707,94 @@ expect "Text steht nirgends" '! grep -q "probe freier" "$WORK/vikunja.log" && ! 
 expect "Hinweis ohne den Text" 'grep -q "1 abgeschlossene cf-Funde ohne vorhandene Datei" <<<"$OUT"'
 CF_FILE=file.txt CF_VERDICT=rejected run_cf "$R"
 expect "mit vorhandener Datei geschlossen" '[ "$RC" -eq 0 ] && grep -q "1 geschlossen" <<<"$OUT"'
+
+# run_packets REPO STATUS DATEI: echtes Audit mit Gegenprüfung in Paketen, nur der Agent ist erfunden.
+run_packets() {
+    STUB_PACKETS=yes GUARD_SECURITY_AGENT_STUB="$WORK/packet-agent" SZENARIO=urteil \
+        KANDIDATEN='[{"datei":"file.txt","zeile":1,"codepfad":"Weg"}]' \
+        URTEIL="$(jq -nc --arg status "$2" --arg file "$3" '{status: $status, datei: $file, zeile: 1, symbol: "alt",
+            severity: "HIGH", angreifer: "Nutzer", grenze: "Rolle", wirkung: "Zugriff"}')" \
+        run_weekly "$1" --agent opencode --security-audit --force --vikunja-project 81
+}
+delete_on_develop() {
+    git -C "$R" checkout -q develop
+    git -C "$R" rm -q "$1"
+    git -C "$R" commit -qm "Datei entfernt"
+    git -C "$R" checkout -q main
+}
+expect_free_text_hidden() {
+    expect "freier Text steht nirgends" '! grep -q "probe freier" "$WORK/vikunja.log" && ! grep -q "probe freier" <<<"$OUT" && ! grep -q "probe freier" <<<"$(git -C "$R" show develop:docs/security/audit-report.md)"'
+}
+
+echo "o8) Datei eines offenen Funds gelöscht -> Urteil erledigt schließt Fund und Todo mit Begründung"
+R="$(new_repo)"
+echo alt > "$R/alt.py"
+git -C "$R" add alt.py
+git -C "$R" commit -qm "Datei angelegt"
+git -C "$R" push -q origin main
+touch "$WORK/vikunja.reset"
+run_packets "$R" offen alt.py
+expect "Vorbereitung: offener Fund als Todo" '[ "$RC" -eq 0 ] && grep -q "1 Tasks angelegt" <<<"$OUT" && grep -q "Verdikt: RED" <<<"$OUT"'
+delete_on_develop alt.py
+: > "$WORK/vikunja.log"
+run_packets "$R" erledigt "probe freier Text"
+expect "nie gespeicherter Pfad schließt nichts" '[ "$RC" -eq 0 ] && grep -q "0 Tasks angelegt, 1 kommentiert, 0 geschlossen" <<<"$OUT" && [ "$(jq -r .status "$R/docs/security/findings.jsonl")" = offen ]'
+expect_free_text_hidden
+run_packets "$R" verworfen alt.py
+expect "verworfen schließt nichts" '[ "$RC" -eq 0 ] && grep -q "0 geschlossen" <<<"$OUT" && [ "$(jq -r .status "$R/docs/security/findings.jsonl")" = offen ]'
+: > "$WORK/vikunja.log"
+run_packets "$R" erledigt alt.py
+expect "Fund erledigt, Todo geschlossen, Verdikt GREEN" '[ "$RC" -eq 0 ] && grep -q "0 Tasks angelegt, 0 kommentiert, 1 geschlossen" <<<"$OUT" && [ "$(jq -r .status "$R/docs/security/findings.jsonl")" = erledigt ] && grep -q "Verdikt: GREEN" <<<"$OUT"'
+expect "Begründung am Todo" 'grep -qF "<p>Vorher: offen, Schwere HIGH, <code>alt.py:1</code>. Jetzt: erledigt, <code>alt.py:1</code>.</p>" <<<"$(comment_on 100)" && grep -q "^POST /tasks/100 .*\"done\":true" "$WORK/vikunja.log"'
+expect "im Report unter den geschlossenen Funden" 'grep -q "vorher offen, Schwere HIGH (alt.py:1), jetzt erledigt (alt.py:1)" <<<"$(git -C "$R" show develop:docs/security/audit-report.md | sed -n "/^## In diesem Lauf geschlossene Funde/,/^## Voll/p")"'
+
+echo "o9) cf-Engine kennt kein erledigt -> eine Verwerfung zu einer gelöschten Datei schließt nichts"
+R="$(new_repo)"
+touch "$WORK/vikunja.reset"
+CF_FILE=file.txt CF_VERDICT=needs_validation run_cf "$R"
+delete_on_develop file.txt
+CF_FILE=file.txt CF_VERDICT=rejected run_cf "$R"
+expect "Fund bleibt bedingt, Hinweis in der Ausgabe" '[ "$RC" -eq 0 ] && grep -q "0 geschlossen" <<<"$OUT" && [ "$(jq -r .status "$R/docs/security/findings.jsonl")" = bedingt ] && grep -q "1 abgeschlossene cf-Funde ohne vorhandene Datei" <<<"$OUT"'
+
+echo "o10) Erstes Audit endet mit Exit 3 -> Seiteneffekt wird trotzdem ein Todo"
+R="$(new_repo)"
+HEAD_BEFORE="$(git -C "$R" rev-parse main)"
+touch "$WORK/vikunja.reset"
+: > "$WORK/vikunja.log"
+STUB_AUDIT_ABORT=yes run_audit "$R" "$DONE_A" "${TODOS[@]}"
+expect_no_report "ohne Fundspeicher"
+expect "genau ein Todo, kein Fundspeicher" 'grep -q "1 Tasks angelegt, 0 kommentiert, 0 geschlossen" <<<"$OUT" && [ ! -e "$R/docs/security/findings.jsonl" ]'
+run_audit "$R" "$DONE_A" "${TODOS[@]}"
+expect "nächster Lauf schließt es" '[ "$RC" -eq 0 ] && grep -q "Geschlossen: #100 (side-effect)" <<<"$OUT"'
+
+echo "o11) Exit 3 bei gespeicherten Funden -> deren Todos bleiben unberührt, ausstehende bleiben vorgemerkt"
+R="$(new_repo)"
+touch "$WORK/vikunja.reset"
+FP_C="$(run_audit "$R" "$(verdict offen 7 c LOW)" && jq -r .fingerabdruck "$R/docs/security/findings.jsonl")"
+R="$(new_repo)"
+echo "$FP_C" > "$WORK/vikunja.fail"
+run_audit "$R" "${OPENED[@]}" "${TODOS[@]}"
+rm "$WORK/vikunja.fail"
+expect "Vorbereitung: ein Todo steht aus" '[ "$RC" -eq 16 ] && [ "$(cat "$R/.git/guard-weekly-pending-todos")" = "$FP_C" ]'
+: > "$WORK/vikunja.log"
+STUB_AUDIT_ABORT=yes run_audit "$R" "$DONE_A" "${TODOS[@]}"
+expect "nur das Todo zum Seiteneffekt" '[ "$RC" -eq 15 ] && grep -q "1 Tasks angelegt, 0 kommentiert, 0 geschlossen" <<<"$OUT" && ! grep -q "Sicherheitsfund" "$WORK/vikunja.log" && ! grep -q "/comments" "$WORK/vikunja.log"'
+expect "Merkzettel unverändert" '[ "$(cat "$R/.git/guard-weekly-pending-todos")" = "$FP_C" ]'
+run_audit "$R" "$(verdict offen 7 c LOW)" "${TODOS[@]}"
+expect "nächster Lauf holt das ausstehende Todo nach" '[ "$RC" -eq 0 ] && grep -q "1 Tasks angelegt, 2 kommentiert, 1 geschlossen" <<<"$OUT" && [ ! -e "$R/.git/guard-weekly-pending-todos" ]'
+
+echo "o12) Warnung ging mit Exit 16 verloren, dann Exit 3 -> Todo bleibt offen"
+new_audited_repo
+run_audit "$R" "${CHANGED[@]}"
+touch "$WORK/vikunja.fail-comments"
+run_audit "$R" "$(verdict offen 20 a HIGH)" "${TODOS[@]}"
+rm "$WORK/vikunja.fail-comments"
+expect "Vorbereitung: Warnung nicht gemeldet" '[ "$RC" -eq 16 ] && grep -q "Kommentar an Task #100 fehlgeschlagen" <<<"$OUT"'
+: > "$WORK/vikunja.log"
+STUB_AUDIT_ABORT=yes run_audit "$R" "$DONE_A" "${TODOS[@]}"
+expect "kein Todo eines Funds geschlossen oder kommentiert" '[ "$RC" -eq 15 ] && grep -q "0 geschlossen" <<<"$OUT" && ! grep -q "/tasks/10[0-2]" "$WORK/vikunja.log"'
+run_audit "$R" "$(verdict offen 20 a HIGH)" "${TODOS[@]}"
+expect "nächster Lauf meldet die Warnung" '[ "$RC" -eq 0 ] && grep -q "Bleibt offen" <<<"$(comment_on 100)" && ! grep -q "^POST /tasks/100 " "$WORK/vikunja.log"'
 
 echo "p) Verdikt: Log und Commit-Betreff nennen das Verdikt aus dem Report des Laufs"
 expect_verdict() {

@@ -66,6 +66,10 @@ elif stage.startswith("gegenpruefung-paket-"):
         if correction:
             assert "datei existiert nicht lesbar im Projekt" in message
             verdicts = {name: item for name, item in verdicts.items() if name in ("k1", "k16")}
+    elif scenario == "urteil":
+        verdicts["k1"].update(json.loads(os.environ["URTEIL"]))
+        if correction:
+            verdicts = {"k1": verdicts["k1"]}
     elif scenario == "korrektur-kuerzt":
         verdicts["k2"] = opened("k2", severity="SCHLIMM")
         verdicts["k3"] = opened("k3", severity="SCHLIMM")

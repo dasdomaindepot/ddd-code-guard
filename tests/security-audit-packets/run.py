@@ -35,13 +35,14 @@ class Project:
                         ["-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", "init"]):
             subprocess.run(["git", *command], cwd=self.root, check=True)
 
-    def run(self, scenario="", found=3, groups=(), agent="opencode", expected=0):
+    def run(self, scenario="", found=3, groups=(), agent="opencode", expected=0, change=None):
         (self.workspace / "calls").unlink(missing_ok=True)
         stub = self.root.parent / "agent"
         stub.write_text((HERE / "agent.py").read_text())
         stub.chmod(0o755)
         environment = {**os.environ, "GUARD_SECURITY_AGENT_STUB": str(stub), "SZENARIO": scenario,
-                       "KANDIDATEN": json.dumps(candidates(found)), "GRUPPEN": json.dumps(list(groups))}
+                       "KANDIDATEN": json.dumps(candidates(found)), "GRUPPEN": json.dumps(list(groups)),
+                       "URTEIL": json.dumps(change or {})}
         done = subprocess.run([sys.executable, str(SKILL / "bin/guard-security-audit"), "--project", str(self.root),
                                "--agent", agent], env=environment, capture_output=True, text=True)
         self.output = done.stdout + done.stderr
@@ -158,6 +159,43 @@ with tempfile.TemporaryDirectory() as directory:
     project.packet(1, 2, 15, 14, 1, "k1")
     project.packet(2, 2, 1, 0, 1, "k16")
     assert project.findings()[:4] == deleted and "geloescht.py:3" in project.report
+
+    # Ein Fund in einer gelöschten Datei: Nur "erledigt" mit genau dem gespeicherten Pfad und einem Namen, den der
+    # Eintrag kennt, schließt ihn. Alles andere bleibt ein Formfehler und ändert den Fundspeicher nicht.
+    def named(symbol, file="geloescht.py"):
+        return audit.fingerprint_of({"datei": file, "fehlerklasse": "xss", "symbol": symbol})
+
+    project = Project(base / "datei-geloescht")
+    project.store.parent.mkdir(parents=True)
+    (project.root / "ordner").mkdir()
+    facts = {"status": "offen", "severity": "HIGH", "zeile": 3, "fehlerklasse": "xss", "beschreibung": "Alt"}
+    entries = [
+        {**facts, "fingerabdruck": named("alt"), "datei": "geloescht.py", "symbol": "alt", "aliasse": [named("alias")]},
+        # Dieser Eintrag kennt einen Namen aus einer anderen Datei als seiner eigenen.
+        {**facts, "fingerabdruck": named("da", "app.py"), "datei": "app.py", "symbol": "da", "aliasse": [named("fremd")]},
+        {**facts, "fingerabdruck": named("o", "ordner"), "datei": "ordner", "symbol": "o"}]
+    closing = {"status": "erledigt", "datei": "geloescht.py", "zeile": 3, "symbol": "alt"}
+    content = "".join(json.dumps(item) + "\n" for item in entries)
+    for change in ({"status": "verworfen"}, {"symbol": "unbekannt"}, {"symbol": "fremd"}, {"datei": "./geloescht.py"},
+                   {"datei": "Geloescht.py"}, {"datei": "Freier Text des Agenten"}, {"datei": "ordner", "symbol": "o"}):
+        project.store.write_text(content)
+        project.run("urteil", change={**closing, **change}).verdict("RED")
+        project.packet(1, 1, 3, 2, 1, "k1")
+        assert project.findings()[:3] == entries and len(project.findings()) == 5, (change, project.findings())
+        assert "## In diesem Lauf geschlossene Funde\n\n- keine\n" in project.report, (change, project.report)
+        assert "Freier Text" not in project.report + project.output + project.store.read_text(), change
+    for agent, symbol in (("opencode", "alt"), ("claude", "alias")):
+        project.store.write_text(content)
+        project.run("urteil", change={**closing, "symbol": symbol}, agent=agent)
+        project.packet(1, 1, 3, 3)
+        assert [item["status"] for item in project.findings()[:3]] == ["erledigt", "offen", "offen"], project.findings()
+        assert len(project.findings()) == 5 and project.findings()[1:3] == entries[1:]
+        assert (f"- {named('alt')}: vorher offen, Schwere HIGH (geloescht.py:3), jetzt erledigt (geloescht.py:3)\n"
+                in project.report), project.report
+    # Allein im Speicher: Das Verdikt wird wieder GREEN, auch wenn der nächste Lauf das Urteil wiederholt.
+    project.store.write_text(json.dumps(entries[0]) + "\n")
+    for _ in range(2):
+        project.run("urteil", change=closing).verdict("GREEN")
 
     # Nur das gescheiterte Paket wird wiederholt.
     project = Project(base / "wiederholung").run("wiederholung", found=40)

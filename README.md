@@ -323,9 +323,15 @@ entfallen die Aufrufe für Dubletten und Gegenprüfung.
 
 Die `datei` eines neuen Urteils muss im Projekt existieren, auch bei erledigt und verworfen. Sonst zählt
 es als Formfehler, und sein Text gelangt weder in den Report noch in ein Todo. Die cf-Engine übergeht
-solche Verwerfungen und nennt ihre Anzahl in der Ausgabe. Ein Urteil zu einer gelöschten Datei schließt
-deshalb keinen Fund; den Status setzt man dann in `findings.jsonl` von Hand. Gespeicherte Funde zu
-inzwischen gelöschten Dateien bleiben gültig.
+solche Verwerfungen und nennt ihre Anzahl in der Ausgabe. Gespeicherte Funde zu inzwischen gelöschten
+Dateien bleiben gültig.
+
+Einzige Ausnahme: Wurde die Datei eines gespeicherten Funds gelöscht, schließt ihn ein Urteil `erledigt`.
+Dafür muss der Eintrag den Fingerabdruck des Urteils kennen, als eigenen oder als Alias, und genau denselben
+Pfad tragen. Ein Fund zu einer anderen Datei wird so nie geschlossen. Ein Urteil `verworfen` bleibt auch dann
+ein Formfehler. Kann das Script nicht feststellen, ob die Datei fehlt, oder liegt unter dem Pfad jetzt ein
+Ordner, gilt die Ausnahme nicht. Die cf-Engine kennt kein `erledigt`. Dort und bei älteren Einträgen, deren
+Fingerabdruck das Script nicht berechnet hat, setzt man den Status in `findings.jsonl` von Hand.
 
 Den Fingerabdruck eines Funds berechnet das Script aus Datei, Fehlerklasse und dem
 Namen der Funktion, Route oder Einstellung mit der Ursache, ohne Zeilennummer.
@@ -516,8 +522,11 @@ höhere Schwere oder unbekannte Angaben beim Abschluss), bleibt ein noch offenes
 nennt den Grund. Warnt ein späterer Lauf nicht mehr, wird das Todo wie üblich geschlossen.
 
 Ändert das Audit Projektdateien (Exit 3), schreibt es keinen neuen Report. Im Todo-Modus wird der
-Seiteneffekt ein Todo, danach endet `guard-weekly` mit Exit 15. Es committet nichts, ein älterer Report
-behält sein Datum, und der Lauf zählt nicht als Prüfung des Kalendermonats.
+Seiteneffekt ein Todo, auch beim ersten Audit eines Projekts, danach endet `guard-weekly` mit Exit 15. Es
+committet nichts, ein älterer Report behält sein Datum, und der Lauf zählt nicht als Prüfung des
+Kalendermonats. Weil er keinen Fund beurteilt hat, legt er zu gespeicherten Funden keine Todos an und
+kommentiert oder schließt keine. Ausstehende Todos holt der nächste Lauf mit neuem Report nach; auch
+Warnungen und Schließungen richten sich erst wieder nach dessen Report. Scheitert das Anlegen des Todos zum Seiteneffekt, endet der Lauf mit Exit 16.
 
 Das Verdikt in Log und Commit-Betreff übernimmt `guard-weekly` aus dem Report des Laufs. Fehlt es dort,
 ist es nicht lesbar oder hat der Lauf keinen neuen Report geschrieben, steht dort `UNBEKANNT`, nie GREEN,

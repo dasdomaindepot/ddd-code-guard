@@ -86,7 +86,8 @@ sowie `angreifer`, `grenze` und `wirkung`. `bedingt` hat keine Severity und
 verlangt `offene_voraussetzung`: die fehlende Tatsache außerhalb des Codes
 und eine gefahrlose Prüfung durch den Betreiber. Bei `erledigt` nennt
 `begründung` die Behebung, bei `verworfen` den konkreten Grund für den
-Fehlalarm. `belege` kann weitere projekt-relative `pfad:zeile`-Angaben enthalten.
+Fehlalarm. `datei` muss existieren; nur `erledigt` darf die gelöschte Datei eines gespeicherten
+Funds nennen, mit genau dessen `datei`, `fehlerklasse` und `symbol`. `belege` kann weitere projekt-relative `pfad:zeile`-Angaben enthalten.
 Haben mehrere Funde eines Laufs dieselbe Kennung, vergibt das Script
 unterscheidbare Werte. Ein Fund kann bei erneutem Auftreten mit demselben Fingerabdruck aktualisiert werden.
 Innerhalb eines Laufs führt das Script Urteile mehrerer Pakete zu derselben Datei, Zeile und
