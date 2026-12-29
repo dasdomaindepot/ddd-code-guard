@@ -58,6 +58,14 @@ elif stage.startswith("gegenpruefung-paket-"):
         verdicts["k3"]["kandidaten"] = ["k99"]
         if correction:
             verdicts = {"k3": verdicts["k3"]}
+    elif scenario == "text-als-datei":
+        # Zwei Pakete beurteilen dieselbe Stelle verschieden: Solche Stellen nennt der Report.
+        for name, status in (("k1", "verworfen"), ("k16", "erledigt")):
+            if name in ids:
+                verdicts[name].update(status=status, symbol="gleich", datei="Freier Text des Agenten")
+        if correction:
+            assert "datei existiert nicht lesbar im Projekt" in message
+            verdicts = {name: item for name, item in verdicts.items() if name in ("k1", "k16")}
     elif scenario == "korrektur-kuerzt":
         verdicts["k2"] = opened("k2", severity="SCHLIMM")
         verdicts["k3"] = opened("k3", severity="SCHLIMM")

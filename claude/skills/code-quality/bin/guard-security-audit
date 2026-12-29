@@ -51,6 +51,7 @@ AGENT_CALLS = []  # Alle Agentenaufrufe dieses Laufs als Berichtszeilen.
 FINDING_STATUS = ("offen", "bedingt", "erledigt", "verworfen")
 CLOSED = ("erledigt", "verworfen")
 SEVERITIES = ("BLOCKER", "HIGH", "MEDIUM", "LOW")
+FILE_MISSING = "datei existiert nicht lesbar im Projekt"
 PACKET_SIZE = 15  # Höchstzahl der Kandidaten je Aufruf der Gegenprüfung.
 # Beispiele für die Stufenaufträge; die Tests prüfen sie gegen die Formprüfung.
 CANDIDATE_EXAMPLE = '[{"datei":"src/Beispiel.php","zeile":12,"codepfad":"Eingabe, Beispiel::speichern, Datenbank","beschreibung":"Verdacht in einem Satz"}]'
@@ -74,8 +75,8 @@ VERDICT_RULES = (
     "(Klasse::methode) und ohne Zeilennummer. "
     "Bei offen zusätzlich severity (BLOCKER|HIGH|MEDIUM|LOW), angreifer, grenze und wirkung. "
     "Bei bedingt keine severity, dafür offene_voraussetzung (fehlende Tatsache außerhalb des Codes und "
-    "gefahrlose Betreiberprüfung). Bei erledigt oder verworfen begründung. Kein Textfeld ist leer; bei offen und "
-    "bedingt müssen datei und zeile existieren. Einen fingerabdruck lieferst du nicht, den berechnet das Script. "
+    "gefahrlose Betreiberprüfung). Bei erledigt oder verworfen begründung. Kein Textfeld ist leer; datei muss "
+    "existieren, bei offen und bedingt auch zeile. Einen fingerabdruck lieferst du nicht, den berechnet das Script. "
     f"Beispiel: {VERDICT_EXAMPLE}. ")
 # Mehrere Stellen füllen oft dieselbe Senke. Wer nur der ersten nachgeht, übersieht Wege mit
 # anderen Verfassern und verwirft die Senke womöglich wegen eines einzelnen harmlosen Wegs.
@@ -370,12 +371,12 @@ def finding_errors(finding, project=None, known=None):
         errors.append("zeile muss eine positive Zahl sein")
     if isinstance(finding.get("datei"), str) and not valid_relative(finding["datei"]):
         errors.append("datei muss ein projekt-relativer Pfad sein")
-    elif project and isinstance(finding.get("datei"), str) and status in ("offen", "bedingt"):
+    elif project and isinstance(finding.get("datei"), str):
         target = project / finding["datei"]
         if (not os.path.isfile(target) or not os.access(target, os.R_OK) or
                 not target.resolve().is_relative_to(project.resolve())):
-            errors.append("datei existiert nicht lesbar im Projekt")
-        elif type(line) is int:
+            errors.append(FILE_MISSING)
+        elif type(line) is int and status in ("offen", "bedingt"):
             with target.open("rb") as source:
                 if line > sum(1 for _ in source):
                     errors.append("zeile liegt hinter dem Dateiende")
@@ -1632,11 +1633,18 @@ def cf_run(agent, project, workspace, baseline, profile):
         print("Hinweis: node fehlt; cf-Schemavalidierung übersprungen", flush=True)
     findings = cf_to_findings(json.loads(findings_file.read_text(encoding="utf-8")))
     write_json(workspace / "06-gegenpruefung.json", findings)
+    usable = []
     for number, finding in enumerate(findings, 1):
         errors = finding_errors(finding, project)
+        # Eine Verwerfung ohne vorhandene Datei schließt nichts, entwertet aber nicht den ganzen Lauf.
+        if errors == [FILE_MISSING] and finding["status"] in CLOSED:
+            continue
         if errors:
             raise ValueError(f"cf-Fund {number}: {'; '.join(errors)}")
-    return findings
+        usable.append(finding)
+    if len(usable) < len(findings):
+        print(f"Hinweis: {len(findings) - len(usable)} abgeschlossene cf-Funde ohne vorhandene Datei übergangen", flush=True)
+    return usable
 
 
 def write_results(project, findings, report_path="docs/quality-report.md", ledger=None, contradictions=None,

@@ -38,7 +38,8 @@
 #   12  abgebrochen: Zielbranch und Hauptbranch sind auseinandergelaufen
 #   13  abgebrochen: Messung fehlgeschlagen (Umgebung, Timeout, Audit)
 #   14  abgebrochen: der Agent fehlt oder hat keinen Report geschrieben
-#   15  abgebrochen: nach dem Lauf lagen fremde Aenderungen im Worktree
+#   15  abgebrochen: nach dem Lauf lagen fremde Aenderungen im Worktree; im
+#       Sicherheits-Turnus auch im Todo-Modus, weil dann kein Report entsteht
 #   16  Todo-Modus: Vikunja nicht erreichbar oder ohne Zugangsdaten
 #  130  abgebrochen durch INT (Strg+C), 143 durch TERM; aufgeräumt wird trotzdem
 
@@ -1155,6 +1156,14 @@ closing_reason() {
         | "<p>Vorher: \($before), \(place). Jetzt: \($now.status), \($now | place).</p>"' "$FINDINGS_FILE"
 }
 
+# Grund, aus dem der Report vor einem abgeschlossenen, aber erneut offen gemeldeten
+# Fund warnt; sonst leer. Die Regel dafür kennt nur das Audit. Hat dieser Lauf keinen
+# Report geschrieben, gilt die Warnung des vorhandenen weiter.
+reopen_warning() {
+    [ -f "$REPORT" ] || return 0
+    sed -nE "s/^- $1: bleibt .*; Verdikt mindestens YELLOW: (.+)\$/\1/p" "$REPORT"
+}
+
 todo_log_path() {
     local id="$1" log_file="$2" status="$3" host="$4"
     local archive="${GUARD_WEEKLY_FAILED_LOG_DIR:-}"
@@ -1264,7 +1273,7 @@ create_todos() {
         [ -z "$note" ] || desc+="<p><strong>Hinweis:</strong> $(html_escape "$note")</p>"
         [ -z "$log_path" ] || desc+="<p><strong>Log:</strong> <code>$(html_escape "$log_path")</code></p>"
         if [ "$SECURITY_AUDIT" -eq 1 ]; then
-            desc+="<p>Der volle Report ist committet: <code>$(html_escape "$host:$PROJECT_DIR/$REPORT")</code>.</p>"
+            desc+="<p>Der Lauf hat deshalb keinen neuen Report geschrieben und zählt nicht als Monatsprüfung.</p>"
             desc+="<p>Wird automatisch geschlossen, sobald ein späterer Lauf keine Seiteneffekte meldet.</p>"
         else
             [ -f "$REPORT" ] && desc+="<p>Der volle Report liegt auf <code>$(html_escape "$host:$PROJECT_DIR/docs/.guard/quality-report.md")</code> (bis zum naechsten Lauf).</p>"
@@ -1349,7 +1358,7 @@ create_todos() {
         passed="$(jq -r '.checks[] | select(.status == "PASS") | .id' "$RESULTS")"
     fi
     [ -n "$SIDE_EFFECT_FILES" ] || passed+=$'\n'"side-effect"
-    local close_note fstatus
+    local close_note fstatus warning
     while IFS= read -r cid; do
         [ -n "$cid" ] || continue
         tid="${open_by_check[$cid]:-}"
@@ -1359,6 +1368,15 @@ create_todos() {
                 close_note="<p>Kein Seiteneffekt $run_info — automatisch geschlossen.</p>"
             else
                 fstatus="$(jq -r --arg fp "$cid" 'select(.fingerabdruck == $fp) | .status' "$FINDINGS_FILE" | head -1)"
+                warning="$(reopen_warning "$cid")"
+                if [ -n "$warning" ]; then
+                    if comment_task "$tid" "<p>Bleibt offen $run_info: Der Fund gilt als <strong>$fstatus</strong>, wurde aber erneut als offen gemeldet ($(html_escape "$warning")). Bitte von Hand prüfen.</p>"; then
+                        commented=$((commented + 1))
+                    else
+                        fail "Kommentar an Task #$tid fehlgeschlagen."; errors=$((errors + 1))
+                    fi
+                    continue
+                fi
                 close_note="<p>Als <strong>$fstatus</strong> eingestuft $run_info — automatisch geschlossen.</p>$(closing_reason "$cid")"
             fi
         else
@@ -1390,6 +1408,13 @@ if [ -n "$VIKUNJA_PROJECT" ]; then
         discard_report
         exit "$todo_exit"
     fi
+fi
+
+# Nach einem Seiteneffekt endet das Audit ohne Report. Ein vorhandener stammt
+# aus einem früheren Lauf: Neu datiert gälte der Kalendermonat als geprüft.
+if [ "$SECURITY_AUDIT" -eq 1 ] && [ "$GUARD_EXIT" -eq 3 ]; then
+    fail "Das Audit endete nach einem Seiteneffekt ohne neuen Report. Nichts wird committed, der Lauf zählt nicht als Monatsprüfung."
+    exit 15
 fi
 
 if [ ! -f "$REPORT" ]; then

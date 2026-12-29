@@ -51,6 +51,14 @@ while [ $# -gt 0 ]; do
         *) shift ;;
     esac
 done
+if [ "$security" -eq 1 ] && [ -n "${STUB_CF:-}" ]; then
+    exec python3 "$AUDIT_SCRIPT" --project "$project" --agent claude --engine cf --weekly-report
+fi
+if [ "$security" -eq 1 ] && [ -n "${STUB_AUDIT_ABORT:-}" ]; then
+    # Wie das echte Audit: Nach einem Seiteneffekt endet es, bevor es einen Report schreibt.
+    echo "geändert" >> "$project/file.txt"
+    exit 3
+fi
 if [ "$security" -eq 1 ] && [ -n "${STUB_VERDICTS:-}" ]; then
     # Report und Fundspeicher schreibt das echte Audit-Script, nur die Urteile sind erfunden.
     [ -z "${STUB_NO_REPORT:-}" ] || exit 0
@@ -110,10 +118,27 @@ audit.write_results(
     "docs/security/audit-report.md", verification=["- Paket 1 von 1"], incomplete=bool(os.environ.get("STUB_INCOMPLETE")))
 PY
 
+cat > "$WORK/cf-agent" <<'PY'
+#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+run, verdict = Path(sys.argv[4]).parent, os.environ["CF_VERDICT"]
+place = {"file": os.environ["CF_FILE"], "line": 1}
+record = {
+    "verdict": verdict, "fingerprint": "cf-probe", "title": "Probe", "description": "Codepfad", "claimed_root_cause": "Ursache",
+    "trace": [{**place, "kind": kind, "scope": "Nutzer", "description": "Schritt"} for kind in ("entrypoint", "sink")],
+    "evidence": [{**place, "description": "Beleg"}],
+    **({"reason": "Kontrolle vorhanden"} if verdict == "rejected" else
+       {"blockers": ["Konfiguration fehlt"], "validation_plan": {"deployment": "Betreiber prüft"}})}
+(run / "findings.json").write_text(json.dumps([record]))
+(run / "coverage-ledger.json").write_text("[]\n")
+PY
+chmod +x "$WORK/cf-agent"
+
 # Dummy-Agenten: im Sicherheits-Turnus genuegt die PATH-Pruefung, im Gate-Turnus
 # muss codex einen Report hinterlassen.
 mkdir -p "$WORK/bin"
-printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/opencode"
+printf '#!/bin/sh\nexit 0\n' | tee "$WORK/bin/opencode" > "$WORK/bin/claude"
 cat > "$WORK/bin/codex" <<'DUMMY'
 #!/bin/sh
 dir=""
@@ -129,7 +154,7 @@ mkdir -p "$dir/docs"
 } > "$dir/docs/quality-report.md"
 exit 0
 DUMMY
-chmod +x "$WORK/bin/opencode" "$WORK/bin/codex"
+chmod +x "$WORK/bin/opencode" "$WORK/bin/claude" "$WORK/bin/codex"
 export PATH="$WORK/bin:$PATH"
 
 cat > "$WORK/vikunja-stub.py" <<'PY'
@@ -549,6 +574,14 @@ CLOSED_B='<p>Vorher: bedingt, ohne Schwere, <code>app.py:5</code>. Jetzt: erledi
 OPENED=("$(verdict offen 9 a HIGH)" "$(verdict bedingt 5 b)" "$(verdict offen 7 c LOW)")
 CHANGED=("$(verdict verworfen 12 a)" "$(verdict erledigt 5 b)" "$(verdict offen 7 c LOW)")
 TODOS=(-- --vikunja-project 81)
+DONE_A="$(verdict verworfen 5 a)"
+
+# run_cf REPO: echtes Audit mit der cf-Engine, nur der Agent ist erfunden. Er meldet
+# einen Fund mit dem Urteil CF_VERDICT in der Datei CF_FILE.
+run_cf() {
+    STUB_CF=yes GUARD_SECURITY_AGENT_STUB="$WORK/cf-agent" \
+        run_weekly "$1" --agent claude --security-audit --security-engine cf --force --vikunja-project 81
+}
 
 # Legt ein Projekt an, in dem a und c offen und b bedingt sind, mit den Tasks 100 bis 102.
 new_audited_repo() {
@@ -605,6 +638,71 @@ printf '800\t[Guard] clone: Sicherheitsfund (%s)\n' "$(jq -r .fingerabdruck "$R/
 run_audit "$R" "$(verdict verworfen 3 d)" "${TODOS[@]}"
 expect "geschlossen ohne Begründung" '[ "$RC" -eq 0 ] && grep -q "1 geschlossen" <<<"$OUT" && grep -q "Als <strong>verworfen</strong> eingestuft" "$WORK/vikunja.log" && ! grep -q "Vorher:" "$WORK/vikunja.log"'
 
+echo "o5) Abgeschlossener Fund mit Warnung erneut offen gemeldet -> Todo bleibt mit Grund offen"
+new_audited_repo
+run_audit "$R" "${CHANGED[@]}"
+run_audit "$R" "$(verdict offen 20 a HIGH)" "$(verdict offen 5 b LOW)" "${TODOS[@]}"
+expect "nichts geschlossen, alle drei kommentiert" '[ "$RC" -eq 0 ] && grep -q "0 Tasks angelegt, 3 kommentiert, 0 geschlossen" <<<"$OUT" && ! grep -q "^POST" "$WORK/vikunja.log"'
+expect "Grund an a: andere Zeile" 'grep -q "Bleibt offen.*<strong>verworfen</strong>.*andere Zeile als beim Abschluss (app.py:12)" <<<"$(comment_on 100)"'
+expect "Grund an b: Schwere unbekannt" 'grep -q "Bleibt offen.*<strong>erledigt</strong>.*Schwere beim Abschluss unbekannt" <<<"$(comment_on 101)"'
+expect "Status der Funde unverändert" '[ "$(jq -r .status "$R/docs/security/findings.jsonl" | tr "\n" " ")" = "verworfen erledigt offen " ]'
+expect "keine Fundtexte in Kommentar und Ausgabe" '! grep -qF "probe-finding-785" "$WORK/vikunja.log" && ! grep -qF "probe-finding-785" <<<"$OUT"'
+: > "$WORK/vikunja.log"
+STUB_AUDIT_ABORT=yes run_audit "$R" "$DONE_A" "${TODOS[@]}"
+expect "Abbruch mit Exit 3 schließt das Todo nicht" '! grep -q "^POST /tasks/10[01] " "$WORK/vikunja.log"'
+touch "$WORK/vikunja.fail-comments"
+run_audit "$R" "$(verdict offen 20 a HIGH)" "${TODOS[@]}"
+rm "$WORK/vikunja.fail-comments"
+expect "Kommentar scheitert -> Exit 16, Todo bleibt offen" '[ "$RC" -eq 16 ] && grep -q "Kommentar an Task #100 fehlgeschlagen" <<<"$OUT" && ! grep -q "^POST /tasks/100 " "$WORK/vikunja.log"'
+: > "$WORK/vikunja.log"
+run_audit "$R" "$(verdict offen 12 a HIGH)" "${TODOS[@]}"
+expect "erneute Meldung ohne Warnung schließt a" '[ "$RC" -eq 0 ] && grep -q "^POST /tasks/100 .*\"done\":true" "$WORK/vikunja.log" && ! grep -q "Bleibt offen" "$WORK/vikunja.log"'
+
+echo "o6) Exit 3 ohne neuen Report -> alter Report bleibt unberührt, der Monat gilt nicht als erledigt"
+expect_no_report() {
+    expect "$1: Exit 15 mit Grund" '[ "$RC" -eq 15 ] && grep -q "ohne neuen Report" <<<"$OUT"'
+    expect "$1: kein Commit, sauber" '[ "$(git -C "$R" rev-parse develop)" = "$HEAD_BEFORE" ] && clean "$R"'
+    expect "$1: Seiteneffekt als Todo ohne Reportverweis" 'grep -qF "(side-effect)" "$WORK/vikunja.log" && ! grep -q "Report ist committet" "$WORK/vikunja.log"'
+}
+R="$(new_repo)"
+run_audit "$R" "$DONE_A"
+(
+    cd "$R" && git checkout -q develop
+    sed -i 's/^generated_at: .*/generated_at: 2020-01-02T03:04:05+00:00/' docs/security/audit-report.md
+    git commit -qam "alter Report" && git checkout -q main
+)
+HEAD_BEFORE="$(git -C "$R" rev-parse develop)"
+touch "$WORK/vikunja.reset"
+: > "$WORK/vikunja.log"
+STUB_AUDIT_ABORT=yes run_audit "$R" "$DONE_A" "${TODOS[@]}"
+expect_no_report "alter Report"
+run_weekly "$R" --agent opencode --security-audit --status
+expect "Turnus weiter fällig" 'grep -q "für diesen Kalendermonat fällig" <<<"$OUT"'
+STUB_VERDICTS="[$DONE_A]" run_weekly "$R" --agent opencode --security-audit "${TODOS[@]:1}"
+expect "nächster Lauf misst ohne --force" '[ "$RC" -eq 0 ] && [ "$(git -C "$R" rev-parse develop)" != "$HEAD_BEFORE" ]'
+R="$(new_repo)"
+mkdir -p "$R/docs/security"
+printf 'findings.jsonl\n.gitignore\n' > "$R/docs/security/.gitignore"
+printf '%s\n' "{\"fingerabdruck\":\"$FP_DIS\",\"status\":\"verworfen\"}" > "$R/docs/security/findings.jsonl"
+HEAD_BEFORE="$(git -C "$R" rev-parse main)"
+touch "$WORK/vikunja.reset"
+: > "$WORK/vikunja.log"
+STUB_AUDIT_ABORT=yes run_audit "$R" "$DONE_A" "${TODOS[@]}"
+expect_no_report "ganz ohne Report"
+
+echo "o7) Abgeschlossenes Urteil nennt eine nicht vorhandene Datei -> Text weder in Report noch Kommentar"
+R="$(new_repo)"
+touch "$WORK/vikunja.reset"
+CF_FILE=file.txt CF_VERDICT=needs_validation run_cf "$R"
+expect "Vorbereitung: bedingter Fund als Todo" '[ "$RC" -eq 0 ] && grep -q "1 Tasks angelegt" <<<"$OUT"'
+: > "$WORK/vikunja.log"
+CF_FILE="probe freier Text" CF_VERDICT=rejected run_cf "$R"
+expect "Lauf geht durch, Fund bleibt bedingt" '[ "$RC" -eq 0 ] && [ "$(jq -r .status "$R/docs/security/findings.jsonl")" = bedingt ] && grep -q "0 Tasks angelegt, 1 kommentiert, 0 geschlossen" <<<"$OUT"'
+expect "Text steht nirgends" '! grep -q "probe freier" "$WORK/vikunja.log" && ! grep -q "probe freier" <<<"$OUT" && ! grep -q "probe freier" <<<"$(git -C "$R" show develop:docs/security/audit-report.md)"'
+expect "Hinweis ohne den Text" 'grep -q "1 abgeschlossene cf-Funde ohne vorhandene Datei" <<<"$OUT"'
+CF_FILE=file.txt CF_VERDICT=rejected run_cf "$R"
+expect "mit vorhandener Datei geschlossen" '[ "$RC" -eq 0 ] && grep -q "1 geschlossen" <<<"$OUT"'
+
 echo "p) Verdikt: Log und Commit-Betreff nennen das Verdikt aus dem Report des Laufs"
 expect_verdict() {
     WANTED="$2"
@@ -641,8 +739,9 @@ expect_verdict "danach wieder lesbar" GREEN
 STUB_NO_REPORT=yes run_audit "$R" "$DONE"
 expect_unknown "Report eines früheren Laufs" "Der Lauf hat keinen neuen Report geschrieben."
 run_audit "$R" "$DONE"
+HEAD_BEFORE="$(git -C "$R" rev-parse develop)"
 STUB_SECURITY_EXIT=3 run_audit "$R" "$DONE" "${TODOS[@]}"
-expect_unknown "Lauf mit Seiteneffekt" "Der Lauf hat keinen neuen Report geschrieben."
+expect "Lauf mit Seiteneffekt: unbekannt und kein Commit" '[ "$RC" -eq 15 ] && grep -qF "Verdikt: UNBEKANNT — Der Lauf hat keinen neuen Report geschrieben." <<<"$OUT" && ! grep -q GREEN <<<"$OUT" && [ "$(git -C "$R" rev-parse develop)" = "$HEAD_BEFORE" ]'
 STUB_REPORT_EDIT='rm audit-report.md' run_audit "$(new_repo)" "$DONE"
 expect "Report fehlt ganz" '[ "$RC" -eq 14 ] && grep -qF "Verdikt: UNBEKANNT — Der Lauf hat keinen neuen Report geschrieben." <<<"$OUT" && ! grep -q GREEN <<<"$OUT"'
 unset VIKUNJA_BASE_URL VIKUNJA_API_TOKEN

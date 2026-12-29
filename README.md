@@ -321,6 +321,12 @@ wie viele Einträge nicht auswertbar blieben und welche Kandidaten kein gültige
 Urteil haben. In beiden Fällen ist das Verdikt mindestens YELLOW. Ohne Kandidaten
 entfallen die Aufrufe für Dubletten und Gegenprüfung.
 
+Die `datei` eines neuen Urteils muss im Projekt existieren, auch bei erledigt und verworfen. Sonst zählt
+es als Formfehler, und sein Text gelangt weder in den Report noch in ein Todo. Die cf-Engine übergeht
+solche Verwerfungen und nennt ihre Anzahl in der Ausgabe. Ein Urteil zu einer gelöschten Datei schließt
+deshalb keinen Fund; den Status setzt man dann in `findings.jsonl` von Hand. Gespeicherte Funde zu
+inzwischen gelöschten Dateien bleiben gültig.
+
 Den Fingerabdruck eines Funds berechnet das Script aus Datei, Fehlerklasse und dem
 Namen der Funktion, Route oder Einstellung mit der Ursache, ohne Zeilennummer.
 Über Läufe hinweg gehört ein Fund nur dann zu einem gespeicherten Eintrag, wenn dieser den
@@ -504,6 +510,14 @@ von Hand prüfen. Den früheren Stand speichert das Audit im Eintrag als `vor_ab
 Kommentar, bleibt das Todo offen (Exit 16), und der nächste Lauf holt beides mit derselben Begründung
 nach. Ohne gespeicherten früheren Stand nennt der Kommentar nur den Status. Das betrifft Funde, die nie
 offen oder bedingt waren, von Hand geschlossene und ältere Einträge.
+
+Meldet der Lauf einen abgeschlossenen Fund erneut als offen und warnt der Report deshalb (andere Zeile,
+höhere Schwere oder unbekannte Angaben beim Abschluss), bleibt ein noch offenes Todo offen. Ein Kommentar
+nennt den Grund. Warnt ein späterer Lauf nicht mehr, wird das Todo wie üblich geschlossen.
+
+Ändert das Audit Projektdateien (Exit 3), schreibt es keinen neuen Report. Im Todo-Modus wird der
+Seiteneffekt ein Todo, danach endet `guard-weekly` mit Exit 15. Es committet nichts, ein älterer Report
+behält sein Datum, und der Lauf zählt nicht als Prüfung des Kalendermonats.
 
 Das Verdikt in Log und Commit-Betreff übernimmt `guard-weekly` aus dem Report des Laufs. Fehlt es dort,
 ist es nicht lesbar oder hat der Lauf keinen neuen Report geschrieben, steht dort `UNBEKANNT`, nie GREEN,

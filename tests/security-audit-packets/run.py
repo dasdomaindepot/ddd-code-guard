@@ -143,6 +143,22 @@ with tempfile.TemporaryDirectory() as directory:
         assert project.calls.count("gegenpruefung-paket-1") == calls, (scenario, project.calls)
         assert len(project.findings()) == valid, scenario
 
+    # Auch abgeschlossene Urteile müssen eine vorhandene Datei nennen: Freier Text gelangt nicht in Report und
+    # Fundspeicher. Gespeicherte Funde zu inzwischen gelöschten Dateien bleiben gültig.
+    project = Project(base / "text-als-datei")
+    project.store.parent.mkdir(parents=True)
+    deleted = [{"fingerabdruck": "sha256:" + str(number) * 64, "status": status, "datei": "geloescht.py", "zeile": 3,
+                "beschreibung": "Alt", **extra} for number, (status, extra) in enumerate((
+                    ("offen", {"severity": "LOW"}), ("bedingt", {"offene_voraussetzung": "Konfiguration"}),
+                    ("erledigt", {}), ("verworfen", {})))]
+    project.store.write_text("".join(json.dumps(item) + "\n" for item in deleted))
+    project.run("text-als-datei", found=16)
+    assert "Freier Text" not in project.report + project.output + project.store.read_text(), project.report
+    project.verdict("YELLOW")
+    project.packet(1, 2, 15, 14, 1, "k1")
+    project.packet(2, 2, 1, 0, 1, "k16")
+    assert project.findings()[:4] == deleted and "geloescht.py:3" in project.report
+
     # Nur das gescheiterte Paket wird wiederholt.
     project = Project(base / "wiederholung").run("wiederholung", found=40)
     project.verdict("GREEN")
