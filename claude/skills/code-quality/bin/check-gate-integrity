@@ -13,9 +13,8 @@ Fehler-Ignore versehen. Gefunden werden nur *neue* Veränderungen gegenüber dem
 merge-base von <basis-ref> und HEAD; die Basis ist der Referenzstand, dagegen
 vergleicht wird.
 
-Geprüft werden nur Texte; es wird nichts gestartet oder aufgerufen. Alle
-Git-Zugriffe laufen per subprocess gegen das Projektverzeichnis, ein
-misslungener Aufruf zählt als „kein Befund" undürzt nie.
+Geprüft werden nur Dateiinhalte, ohne Projektcode auszuführen. G3 meldet
+nicht lesbare oder nicht auswertbare PHPCS-Konfigurationen als Befund.
 
 Von den Inhaltsprüfungen ausgenommen sind `vendor/`, `node_modules/`, `var/`
 und `docs/.guard/`. G10 prüft ausschließlich den Commit-Diff bis HEAD, damit
@@ -35,8 +34,8 @@ Regeln:
     G10 Änderungen an CHANGELOG.md, docs/quality-report.md und unter docs/.guard/
 
 Ausnahme: Enthält ein Commit im Bereich <base>..HEAD eine Zeile
-`Guard-Ausnahme: …`, werden alle Befunde dieses Laufs zu Hinweisen und der
-Exit ist 0.
+`Guard-Ausnahme: …`, werden vergleichbare Befunde dieses Laufs zu Hinweisen.
+Fehler bei der Auswertung einer PHPCS-Konfiguration bleiben Befunde.
 
 Exit-Codes:
      0  keine Befunde
@@ -47,9 +46,11 @@ Exit-Codes:
 
 import os
 import re
+import stat
 import subprocess
 import sys
 from collections import Counter
+from xml.etree import ElementTree
 
 try:
     import yaml
@@ -210,6 +211,10 @@ def collect_changed(project: str, base: str):
 
     items = []
     for path, unv in entries.items():
+        if os.path.basename(path) in PHPCS_CONFIGS:
+            # G3 liest XML als Bytes und unterscheidet fehlende von unlesbaren Dateien.
+            items.append((path, unv, "", "", []))
+            continue
         before = ""
         if not unv:
             before = git_run(project, ["show", f"{base}:{path}"])
@@ -302,51 +307,113 @@ def part_g2(rel: str, before: str, after: str) -> None:
 
 # --- G3: phpcs-Regelwerk -----------------------------------------------
 
-PHPCS_EXCLUDE = re.compile(r"<exclude-pattern(?:[^<>]*>[^<]*</exclude-pattern\s*>)?|<exclude name=[^<>]*")
-PHPCS_VAULT_EXCLUDE = re.compile(r"<exclude-pattern(?:\s[^<>]*)?>config/secrets/</exclude-pattern\s*>")
-PHPCS_PATTERN_TARGET = re.compile(r"<exclude-pattern[^>]*>([^<]+)</exclude-pattern>")
+class PhpcsTreeBuilder(ElementTree.TreeBuilder):
+    def doctype(self, name, pubid, system):
+        raise ValueError("DOCTYPE wird nicht ausgewertet")
 
 
-def part_g3(rel: str, before: str, after: str) -> None:
+def phpcs_base_xml(project, base, rel):
+    # Ein leeres Blob ist fehlerhaftes XML. Nur ein fehlender Baumeintrag
+    # bedeutet, dass es in der Basis keine Konfiguration gab.
+    entry = subprocess.check_output(
+        ["git", "ls-tree", "-z", base, "--", f":(literal){rel}"],
+        cwd=project, stderr=subprocess.DEVNULL,
+    )
+    if not entry:
+        return None
+    return subprocess.check_output(
+        ["git", "cat-file", "blob", f"{base}:{rel}"],
+        cwd=project, stderr=subprocess.DEVNULL,
+    )
+
+
+def phpcs_worktree_xml(project, rel):
+    path = os.path.join(project, rel)
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(os.stat(path).st_mode):
+        raise OSError("keine reguläre Datei")
+    with open(path, "rb") as f:
+        return f.read()
+
+
+def phpcs_entries(xml):
+    excludes = Counter()
+    rules = 0
+    if xml is None:
+        return excludes, rules
+    root = ElementTree.fromstring(xml, parser=ElementTree.XMLParser(target=PhpcsTreeBuilder()))
+    if root.tag != "ruleset":
+        raise ValueError("ruleset fehlt")
+    pending = [(root, ())]
+    while pending:
+        element, scope = pending.pop()
+        tag = element.tag.rsplit("}", 1)[-1]
+        if tag == "rule" and "ref" in element.attrib:
+            scope += (element.attrib["ref"],)
+            rules += 1
+        if tag in ("exclude-pattern", "exclude"):
+            if len(element):
+                raise ValueError("Ausschluss enthält XML-Elemente")
+            excludes[scope, tag, tuple(sorted(element.attrib.items())), element.text or ""] += 1
+        pending.extend((child, scope) for child in element)
+    return excludes, rules
+
+
+def part_g3(project: str, base: str, rel: str) -> int:
     global RULE
     RULE = "G3"
+    location = "im Arbeitsbaum"
+    try:
+        new_excludes, ar = phpcs_entries(phpcs_worktree_xml(project, rel))
+        location = "in der Git-Basis"
+        before = phpcs_base_xml(project, base, rel)
+        old_excludes, br = phpcs_entries(before)
+    except (OSError, subprocess.SubprocessError):
+        problem = "nicht lesbar"
+    except (ElementTree.ParseError, LookupError, ValueError):
+        problem = "ungültig oder nicht auswertbar"
+    else:
+        problem = None
+    if problem:
+        # Ohne auswertbares XML lässt sich keine Ausnahme zuordnen.
+        print(f"BEFUND   {_rid()}{rel}: XML {location} {problem}")
+        return 1
+    if before is None:
+        # Ein erstmals angelegtes gültiges Regelwerk ist keine Abschwächung.
+        return 0
+
     snap = len(results)
-    old_excludes = Counter(PHPCS_EXCLUDE.findall(before))
-    new_excludes = Counter(PHPCS_EXCLUDE.findall(after))
     raw_before = sum(old_excludes.values())
     raw_after = sum(new_excludes.values())
     if os.path.basename(rel) in ("phpcs.xml", "phpcs.xml.dist"):
-        before = PHPCS_VAULT_EXCLUDE.sub("", before)
-        after = PHPCS_VAULT_EXCLUDE.sub("", after)
-        old_excludes = Counter(PHPCS_EXCLUDE.findall(before))
-        new_excludes = Counter(PHPCS_EXCLUDE.findall(after))
+        for exclusions in (old_excludes, new_excludes):
+            for entry in list(exclusions):
+                _, tag, _, pattern = entry
+                if tag == "exclude-pattern" and pattern == "config/secrets/":
+                    del exclusions[entry]
     be = sum(old_excludes.values())
     ae = sum(new_excludes.values())
     added_excludes = new_excludes - old_excludes
     # Ein zugleich ausgetauschter Ausschluss darf einen bisherigen Befund nicht verdecken.
     if raw_after > raw_before and added_excludes:
         ae, be = raw_after, raw_before
-    if ae > be:
-        message = f"{rel}: {ae} exclude-Pattern/-sniffs (vorher {be})"
+    if added_excludes:
+        if ae > be:
+            message = f"{rel}: {ae} exclude-Pattern/-sniffs (vorher {be})"
+        else:
+            message = f"{rel}: PHPCS-Ausschlüsse ausgetauscht"
         finding(message)
-        old = set(PHPCS_PATTERN_TARGET.findall(before))
-        new = set(PHPCS_PATTERN_TARGET.findall(after))
-        targets = new - old
-        exception_targets[_rid() + message] = sorted(targets) if targets else [rel]
-    elif added_excludes:
-        message = f"{rel}: PHPCS-Ausschlüsse ausgetauscht"
-        finding(message)
-        targets = set()
-        for exclusion in added_excludes:
-            pattern = PHPCS_PATTERN_TARGET.fullmatch(exclusion)
-            targets.add(pattern.group(1) if pattern else rel)
+        targets = {pattern if tag == "exclude-pattern" and pattern else rel
+                   for _, tag, _, pattern in added_excludes}
         exception_targets[_rid() + message] = sorted(targets)
-    br = len(re.findall(r"<rule ref=", before))
-    ar = len(re.findall(r"<rule ref=", after))
     if br > ar:
         finding(f"{rel}: <rule ref>-Eintrag entfernt ({br} → {ar})")
     if _none_since(snap):
         note(f"{rel}: phpcs-Regelwerk nicht abgeschwächt")
+    return 0
 
 
 # --- G4: PHPUnit --------------------------------------------------------
@@ -644,8 +711,8 @@ def main() -> int:
             name.endswith(".neon") or name.endswith(".php")
         ):
             part_g2(path, before, after)
-        if name in PHPCS_CONFIGS and existed:
-            part_g3(path, before, after)
+        if name in PHPCS_CONFIGS:
+            invalid += part_g3(project, base, path)
         if name in PHPUNIT_CONFIGS and existed:
             part_g4(path, before, after)
         if name.endswith(".php"):

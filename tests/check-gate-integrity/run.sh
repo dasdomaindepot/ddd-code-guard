@@ -289,6 +289,88 @@ writef "$d" phpcs.xml '<ruleset><rule ref="PSR12"><exclude name="PSR12.Classes"/
 run_script "$d" main
 expect 1 "BEFUND   [gate-integrity/G3] phpcs.xml:" "ausgetauscht"
 
+# --- G3: der Geltungsbereich gehört zum Ausschluss ---
+d="$(new_repo)"
+generated='<exclude-pattern>src/Generated/</exclude-pattern>'
+writef "$d" phpcs.xml "<ruleset><rule ref=\"PSR12\">${generated}</rule><rule ref=\"Generic\"/></ruleset>\n"
+commit_base "$d" "Basis"
+git -C "$d" checkout -q -b feature
+writef "$d" phpcs.xml "<ruleset><rule ref=\"Generic\"/><rule ref=\"PSR12\">${generated}</rule></ruleset>\n"
+run_script "$d" main
+expect_not 0 "BEFUND"
+writef "$d" phpcs.xml "<ruleset><rule ref=\"PSR12\"/>${generated}<rule ref=\"Generic\"/></ruleset>\n"
+run_script "$d" main
+expect 1 "BEFUND   [gate-integrity/G3] phpcs.xml:" "ausgetauscht"
+writef "$d" phpcs.xml "<ruleset><rule ref=\"PSR12\"/><rule ref=\"Generic\">${generated}</rule></ruleset>\n"
+run_script "$d" main
+expect 1 "BEFUND   [gate-integrity/G3] phpcs.xml:" "ausgetauscht"
+
+# --- G3: CDATA-Inhalt wird als Muster verglichen ---
+d="$(new_repo)"
+writef "$d" phpcs.xml.dist '<ruleset><exclude-pattern><![CDATA[src/Generated/]]></exclude-pattern></ruleset>\n'
+commit_base "$d" "Basis"
+git -C "$d" checkout -q -b feature
+writef "$d" phpcs.xml.dist "<ruleset>${generated}</ruleset>\n"
+run_script "$d" main
+expect_not 0 "BEFUND"
+writef "$d" phpcs.xml.dist '<ruleset><exclude-pattern><![CDATA[src/]]></exclude-pattern></ruleset>\n'
+run_script "$d" main
+expect 1 "BEFUND   [gate-integrity/G3] phpcs.xml.dist:" "ausgetauscht"
+
+# --- G3: Kommentare enthalten keine aktiven Ausschlüsse ---
+d="$(new_repo)"
+broader='<exclude-pattern>src/</exclude-pattern>'
+writef "$d" phpcs.xml "<ruleset>${generated}<!-- ${broader} --></ruleset>\n"
+commit_base "$d" "Basis"
+git -C "$d" checkout -q -b feature
+writef "$d" phpcs.xml "<ruleset>${generated}<!-- ${generated} --></ruleset>\n"
+run_script "$d" main
+expect_not 0 "BEFUND"
+writef "$d" phpcs.xml "<ruleset>${broader}</ruleset>\n"
+run_script "$d" main
+expect 1 "BEFUND   [gate-integrity/G3] phpcs.xml:" "ausgetauscht"
+
+# --- G3: fehlerhafte Konfigurationen melden, Änderungen der übrigen Dateien weiter prüfen ---
+d="$(new_repo)"
+writef "$d" phpcs.xml "<ruleset>${generated}</ruleset>\n"
+writef "$d" phpcs.xml.dist "<ruleset>${generated}</ruleset>\n"
+commit_base "$d" "Basis"
+git -C "$d" checkout -q -b feature
+writef "$d" phpcs.xml "<ruleset>${generated}<ungueltig>Testinhalt</ruleset>"
+writef "$d" phpcs.xml.dist "<ruleset>${broader}</ruleset>\n"
+run_script "$d" main
+expect 1 "BEFUND   [gate-integrity/G3] phpcs.xml: XML im Arbeitsbaum" \
+    "BEFUND   [gate-integrity/G3] phpcs.xml.dist:" "ausgetauscht"
+expect_not 1 "Testinhalt" "Traceback"
+
+writef "$d" phpcs.xml ''
+run_script "$d" main
+expect 1 "BEFUND   [gate-integrity/G3] phpcs.xml: XML im Arbeitsbaum"
+rm "$d/phpcs.xml"
+ln -s fehlt "$d/phpcs.xml"
+run_script "$d" main
+expect 1 "BEFUND   [gate-integrity/G3] phpcs.xml: XML im Arbeitsbaum"
+rm "$d/phpcs.xml"
+git -C "$d" restore -- phpcs.xml.dist
+run_script "$d" main
+expect_not 0 "BEFUND" "Traceback"
+
+writef "$d" phpcs.xml ''
+commit_base "$d" "Leere Konfiguration"
+writef "$d" phpcs.xml '<ruleset/>\n'
+run_script "$d" HEAD
+expect 1 "BEFUND   [gate-integrity/G3] phpcs.xml: XML in der Git-Basis"
+
+writef "$d" .phpcs.xml '<ruleset>'
+run_script "$d" HEAD
+expect 1 "BEFUND   [gate-integrity/G3] .phpcs.xml: XML im Arbeitsbaum"
+
+writef "$d" .phpcs.xml '<!DOCTYPE ruleset SYSTEM "file:///nicht-lesen.dtd"><ruleset/>'
+commit_base "$d" "Guard-Ausnahme: Test für nicht auswertbares XML"
+run_script "$d" main
+expect 1 "BEFUND   [gate-integrity/G3] .phpcs.xml: XML im Arbeitsbaum"
+expect_not 1 "nicht-lesen.dtd" "Traceback"
+
 # --- G3: nur das wörtliche Ziel für generierte Symfony-Tresordateien ---
 d="$(new_repo)"
 for config in phpcs.xml phpcs.xml.dist; do
