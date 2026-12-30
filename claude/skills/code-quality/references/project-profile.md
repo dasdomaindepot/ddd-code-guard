@@ -329,7 +329,8 @@ Anmeldung vor.
 | `web-exposure` | `secret-file`, `http-status`, `stacktrace`, `cookie-flags`, `https-redirect`, `cors` |
 | `gate-integrity` | `G1`, `G2`, `G3`, `G4`, `G5`, `G6`, `G7`, `G8`, `G9` |
 
-Bei einem neuen PHPCS-`exclude-pattern` verwendet G3 dessen Inhalt als Ziel.
+Bei einem neu hinzugekommenen PHPCS-`exclude-pattern` verwendet G3 dessen
+Inhalt als Ziel, auch wenn dieses Muster ein bisheriges ersetzt.
 Für `<exclude-pattern>config/reference.php</exclude-pattern>` lautet
 `pfad:` daher `config/reference.php`. Enthält das PHPCS-Muster Regex-Zeichen,
 gehören diese zum wörtlichen Ziel. Für andere G3-Befunde gilt die

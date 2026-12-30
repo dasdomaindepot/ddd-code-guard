@@ -249,6 +249,46 @@ writef "$d" "phpcs.xml" "<?xml version=\"1.0\"?>\n<ruleset>\n    <exclude-patter
 run_script "$d" main
 expect 1 "exclude"
 
+# --- G3: Austausch, Reihenfolge und Entfernung von Ausschlüssen ---
+for config in phpcs.xml phpcs.xml.dist; do
+    d="$(new_repo)"
+    generated='<exclude-pattern>src/Generated/</exclude-pattern>'
+    vendor='<exclude-pattern>vendor/</exclude-pattern>'
+    writef "$d" "$config" "<ruleset>${generated}${vendor}</ruleset>\n"
+    commit_base "$d" "Basis"
+    git -C "$d" checkout -q -b feature
+    run_script "$d" main
+    expect_not 0 "BEFUND" "Traceback"
+
+    for excludes in "${vendor}${generated}" "$vendor" ""; do
+        writef "$d" "$config" "<ruleset>${excludes}</ruleset>\n"
+        run_script "$d" main
+        expect_not 0 "BEFUND" "Traceback"
+    done
+    for target in 'src/' 'lib/'; do
+        for remaining in "$vendor" ""; do
+            writef "$d" "$config" "<ruleset><exclude-pattern>${target}</exclude-pattern>${remaining}</ruleset>\n"
+            run_script "$d" main
+            expect 1 "BEFUND   [gate-integrity/G3] $config:" "ausgetauscht"
+        done
+    done
+    writef "$d" "$config" "<ruleset>${vendor}${vendor}</ruleset>\n"
+    run_script "$d" main
+    expect 1 "BEFUND   [gate-integrity/G3] $config:" "ausgetauscht"
+    git -C "$d" restore -- "$config"
+    run_script "$d" main
+    expect_not 0 "BEFUND" "Traceback"
+done
+
+# --- G3: Austausch eines ausgeschlossenen Sniffs ---
+d="$(new_repo)"
+writef "$d" phpcs.xml '<ruleset><rule ref="PSR12"><exclude name="PSR12.Files"/></rule></ruleset>\n'
+commit_base "$d" "Basis"
+git -C "$d" checkout -q -b feature
+writef "$d" phpcs.xml '<ruleset><rule ref="PSR12"><exclude name="PSR12.Classes"/></rule></ruleset>\n'
+run_script "$d" main
+expect 1 "BEFUND   [gate-integrity/G3] phpcs.xml:" "ausgetauscht"
+
 # --- G3: nur das wörtliche Ziel für generierte Symfony-Tresordateien ---
 d="$(new_repo)"
 for config in phpcs.xml phpcs.xml.dist; do
@@ -292,6 +332,16 @@ expect 1 "BEFUND   [gate-integrity/G3] phpcs.xml:"
 git -C "$d" restore -- phpcs.xml
 run_script "$d" HEAD
 expect_not 0 "BEFUND" "Traceback"
+
+# Austausch gegen den festen Ausschluss bleibt zulässig, die Gegenrichtung löst aus.
+writef "$d" phpcs.xml "<ruleset>${vault}</ruleset>\n"
+run_script "$d" HEAD
+expect_not 0 "BEFUND" "Traceback"
+writef "$d" phpcs.xml "<ruleset>${vault}<exclude-pattern>vendor/</exclude-pattern></ruleset>\n"
+commit_base "$d" "Tresorausschluss mit weiterem Ausschluss"
+writef "$d" phpcs.xml '<ruleset><exclude-pattern>config/</exclude-pattern></ruleset>\n'
+run_script "$d" HEAD
+expect 1 "BEFUND   [gate-integrity/G3] phpcs.xml:" "ausgetauscht"
 
 # --- G4: mehr <exclude> in der PHPUnit-Konfiguration → Befund; weniger → ok
 d="$(new_repo)"

@@ -151,8 +151,8 @@ elif CHECK == "gate-integrity":
         git("checkout", "-q", "-b", "feature")
         (root / "phpcs.xml").write_text("<ruleset><exclude-pattern>config/reference.php</exclude-pattern></ruleset>")
         entry = {"check": "gate-integrity", "befund": "G3", "pfad": "config/reference.php", "grund": "Generierte Symfony-Referenz"}
-        def check():
-            return subprocess.run([str(BIN / "check-gate-integrity"), str(root), "main"], capture_output=True, text=True)
+        def check(basis="main"):
+            return subprocess.run([str(BIN / "check-gate-integrity"), str(root), basis], capture_output=True, text=True)
         profile(root, [entry])
         result = check()
         assert result.returncode == 0 and "bewusst ausgenommen" in result.stdout, result.stdout
@@ -180,7 +180,23 @@ elif CHECK == "gate-integrity":
         result = check()
         assert result.returncode == 1 and "Ausnahme abgelaufen seit" in result.stdout, result.stdout
 
-        git("restore", "phpcs.xml")
+        ruleset = root / "phpcs.xml"
+        ruleset.write_text("<ruleset><exclude-pattern>src/Generated/</exclude-pattern><exclude-pattern>vendor/</exclude-pattern></ruleset>")
+        git("add", "phpcs.xml")
+        git("commit", "-q", "-m", "Vorhandener Ausschluss")
+        entry = {"check": "gate-integrity", "befund": "G3", "pfad": "config/reference.php", "grund": "Generierte Symfony-Referenz"}
+        profile(root, [entry])
+        for targets, code, signal in (
+            (("config/reference.php",), 0, "bewusst ausgenommen: [gate-integrity/G3]"),
+            (("config/",), 1, "BEFUND   [gate-integrity/G3]"),
+            (("config/reference.php", "src/"), 1, "BEFUND   [gate-integrity/G3]"),
+        ):
+            excludes = "".join(f"<exclude-pattern>{target}</exclude-pattern>" for target in targets)
+            ruleset.write_text(f"<ruleset>{excludes}</ruleset>")
+            result = check("HEAD")
+            assert result.returncode == code and signal in result.stdout and "ausgetauscht" in result.stdout, result.stdout
+
+        git("restore", "--source=main", "phpcs.xml")
         filename = ".ai/guard-profile.yml"
         checks = ["versions", "composer-audit"]
         versions, audit = (f"{filename}#checks_aus.{name}" for name in checks)

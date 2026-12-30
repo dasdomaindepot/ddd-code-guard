@@ -25,7 +25,7 @@ lokal erzeugte Guard-Ausgaben keinen Pfadbefund auslösen.
 Regeln:
     G1  PHPStan-Konfiguration (level gesenkt, ignoreErrors/excludePaths gewachsen)
     G2  PHPStan-Baseline (mehr Fehler in die Baseline geschoben)
-    G3  phpcs-Regelwerk (more exclude-patterns/-sniffs, rule ref entfernt)
+    G3  phpcs-Regelwerk (neue oder ausgetauschte Ausschlüsse, rule ref entfernt)
     G4  PHPUnit (more <exclude>)
     G5  Unterdrückungen im Code (@phpstan-ignore, @psalm-suppress, …)
     G6  CI (.gitlab-ci.yml: allow_failure, geprüfter Job entfernt)
@@ -304,6 +304,7 @@ def part_g2(rel: str, before: str, after: str) -> None:
 
 PHPCS_EXCLUDE = re.compile(r"<exclude-pattern(?:[^<>]*>[^<]*</exclude-pattern\s*>)?|<exclude name=[^<>]*")
 PHPCS_VAULT_EXCLUDE = re.compile(r"<exclude-pattern(?:\s[^<>]*)?>config/secrets/</exclude-pattern\s*>")
+PHPCS_PATTERN_TARGET = re.compile(r"<exclude-pattern[^>]*>([^<]+)</exclude-pattern>")
 
 
 def part_g3(rel: str, before: str, after: str) -> None:
@@ -321,16 +322,25 @@ def part_g3(rel: str, before: str, after: str) -> None:
         new_excludes = Counter(PHPCS_EXCLUDE.findall(after))
     be = sum(old_excludes.values())
     ae = sum(new_excludes.values())
+    added_excludes = new_excludes - old_excludes
     # Ein zugleich ausgetauschter Ausschluss darf einen bisherigen Befund nicht verdecken.
-    if raw_after > raw_before and new_excludes - old_excludes:
+    if raw_after > raw_before and added_excludes:
         ae, be = raw_after, raw_before
     if ae > be:
         message = f"{rel}: {ae} exclude-Pattern/-sniffs (vorher {be})"
         finding(message)
-        old = set(re.findall(r"<exclude-pattern[^>]*>([^<]+)</exclude-pattern>", before))
-        new = set(re.findall(r"<exclude-pattern[^>]*>([^<]+)</exclude-pattern>", after))
+        old = set(PHPCS_PATTERN_TARGET.findall(before))
+        new = set(PHPCS_PATTERN_TARGET.findall(after))
         targets = new - old
         exception_targets[_rid() + message] = sorted(targets) if targets else [rel]
+    elif added_excludes:
+        message = f"{rel}: PHPCS-Ausschlüsse ausgetauscht"
+        finding(message)
+        targets = set()
+        for exclusion in added_excludes:
+            pattern = PHPCS_PATTERN_TARGET.fullmatch(exclusion)
+            targets.add(pattern.group(1) if pattern else rel)
+        exception_targets[_rid() + message] = sorted(targets)
     br = len(re.findall(r"<rule ref=", before))
     ar = len(re.findall(r"<rule ref=", after))
     if br > ar:

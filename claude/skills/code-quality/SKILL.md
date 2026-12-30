@@ -210,14 +210,23 @@ Cache bzw. ein Hinweis, nie Rot. Läuft der php-Container, meldet `composer outd
 **Abgeschwächte Gates** (`gate-integrity`, seit 27.09.2026, **blockierend**): Vergleicht
 den Stand mit der Vergleichsbasis (`--base`, sonst automatisch). Befunde: gesenktes
 PHPStan-Level, mehr `ignoreErrors`/`excludePaths`, neue Einträge in einer Baseline, mehr
-Ausschlüsse oder weniger Regeln im phpcs-Regelwerk, mehr `<exclude>` in der PHPUnit-
-Konfiguration, neue `@phpstan-ignore`/`@psalm-suppress`/`phpcs:ignore`/`@codeCoverageIgnore`/
+Ausschlüsse, ausgetauschte Ausschlüsse oder weniger Regeln im phpcs-Regelwerk, mehr
+`<exclude>` in der PHPUnit-Konfiguration, neue `@phpstan-ignore`/`@psalm-suppress`/
+`phpcs:ignore`/`@codeCoverageIgnore`/
 `markTestSkipped`, `allow_failure: true` oder ein entfernter Prüf-Job in `.gitlab-ci.yml`,
 `|| true` in Make-Rezepten und neue leere `catch`-Blöcke in `src/`. Neu angelegte
 Konfigurationen zählen nicht (sie verschärfen), eine neue Baseline schon. Platzhalter im
 neuen Code (`TODO`, `example.com`, `not implemented`) sind Hinweise. Eine Zeile
 `Guard-Ausnahme: <Grund>` in einer Commit-Nachricht macht aus allen Befunden Hinweise.
 Einzeln fahrbar: `bin/check-gate-integrity . origin/main`.
+
+G3 vergleicht die erfassten PHPCS-Ausschlüsse samt ihrer Häufigkeit unabhängig
+von der Reihenfolge. Ein hinzugekommener Eintrag ist auch dann ein Befund, wenn
+gleichzeitig Einträge entfallen und die Gesamtzahl gleich bleibt oder sinkt. G3
+meldet dabei jedes geänderte Muster ohne Prüfung seiner Reichweite. Unveränderte,
+umsortierte und ersatzlos entfernte Ausschlüsse lösen für sich keinen Befund aus.
+Die [Ausnahmen für PHPCS-Ausschlüsse](references/project-profile.md) gelten
+auch beim Austausch.
 
 **Verschluckte Fehler** (`error-visibility`, seit 28.09.2026, **blockierend für neuen
 Code**): Findet in `src/` catch-Blöcke, deren Fehler nie in Sentry/Bugsink ankommen.
