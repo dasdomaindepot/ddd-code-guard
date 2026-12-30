@@ -24,7 +24,7 @@ lokal erzeugte Guard-Ausgaben keinen Pfadbefund auslösen.
 Regeln:
     G1  PHPStan-Konfiguration (level gesenkt, ignoreErrors/excludePaths gewachsen)
     G2  PHPStan-Baseline (mehr Fehler in die Baseline geschoben)
-    G3  phpcs-Regelwerk (neue oder ausgetauschte Ausschlüsse, rule ref entfernt)
+    G3  phpcs-Regelwerk (Ausschlüsse, Einschränkungen und geänderte Regelreferenzen)
     G4  PHPUnit (more <exclude>)
     G5  Unterdrückungen im Code (@phpstan-ignore, @psalm-suppress, …)
     G6  CI (.gitlab-ci.yml: allow_failure, geprüfter Job entfernt)
@@ -50,6 +50,7 @@ import stat
 import subprocess
 import sys
 from collections import Counter
+from dataclasses import dataclass, field
 from xml.etree import ElementTree
 
 try:
@@ -339,38 +340,117 @@ def phpcs_worktree_xml(project, rel):
         return f.read()
 
 
+@dataclass
+class PhpcsEntries:
+    excludes: Counter = field(default_factory=Counter)
+    exclude_tools: set = field(default_factory=set)
+    rules: Counter = field(default_factory=Counter)
+    includes: set = field(default_factory=set)
+    disabled: set = field(default_factory=set)
+    ignores: dict = field(default_factory=dict)
+
+
+PHPCS_TOOLS = ("phpcs-only", "phpcbf-only")
+
+
+def phpcs_tools(element, enclosing):
+    if any(tool in element.attrib for tool in PHPCS_TOOLS):
+        return tuple(tool for tool in enclosing if element.get(tool) == "true")
+    return enclosing
+
+
 def phpcs_entries(xml):
-    excludes = Counter()
-    rules = 0
+    entries = PhpcsEntries()
     if xml is None:
-        return excludes, rules
+        return entries
     root = ElementTree.fromstring(xml, parser=ElementTree.XMLParser(target=PhpcsTreeBuilder()))
     if root.tag != "ruleset":
         raise ValueError("ruleset fehlt")
-    pending = [(root, ())]
+    for element in root.findall("arg"):
+        if element.get("name") == "ignore" and "value" in element.attrib:
+            tools = phpcs_tools(element, PHPCS_TOOLS)
+            # Wie PHPCS: Kommata trennen Muster, außer mit Escape; je Werkzeug
+            # gilt das erste passende Argument, auch wenn dessen Wert leer ist.
+            patterns = re.split(r"(?<=(?<!\\)\\\\),|(?<!\\),", element.attrib["value"])
+            ignores = {pattern.strip() for pattern in patterns if pattern.strip()}
+            for tool in tools:
+                entries.ignores.setdefault(tool, ignores)
+    pending = [(child, (), PHPCS_TOOLS) for child in reversed(root)]
     while pending:
-        element, scope = pending.pop()
+        element, scope, enclosing = pending.pop()
         tag = element.tag.rsplit("}", 1)[-1]
+        tools = phpcs_tools(element, enclosing)
         if tag == "rule" and "ref" in element.attrib:
             scope += (element.attrib["ref"],)
-            rules += 1
-        if tag in ("exclude-pattern", "exclude"):
+            entries.rules[scope] += 1
+            enclosing = tools
+            severity = element.find("severity")
+            if severity is not None and re.fullmatch(r"[+-]?0+", (severity.text or "").strip()):
+                entries.disabled.update((tool, scope) for tool in phpcs_tools(severity, enclosing))
+        if tag in ("exclude-pattern", "exclude", "include-pattern"):
             if len(element):
-                raise ValueError("Ausschluss enthält XML-Elemente")
-            excludes[scope, tag, tuple(sorted(element.attrib.items())), element.text or ""] += 1
-        pending.extend((child, scope) for child in element)
-    return excludes, rules
+                raise ValueError("Pfadmuster oder Ausschluss enthält XML-Elemente")
+            entry = (scope, tag, tuple(sorted(element.attrib.items())), element.text or "")
+            if tag == "include-pattern":
+                entries.includes.update((tool, entry) for tool in tools)
+            else:
+                entries.excludes[entry] += 1
+                entries.exclude_tools.update((tool, entry) for tool in tools)
+        pending.extend((child, scope, enclosing) for child in reversed(element))
+    return entries
 
 
-def part_g3(project: str, base: str, rel: str) -> int:
+def phpcs_candidates(directory):
+    # PHPCS sucht je Verzeichnis in dieser Reihenfolge, dann im Elternverzeichnis.
+    # https://github.com/PHPCSStandards/PHP_CodeSniffer/wiki/Advanced-Usage
+    while True:
+        yield from (os.path.join(directory, name) for name in PHPCS_CONFIGS)
+        if not directory:
+            return
+        directory = os.path.dirname(directory)
+
+
+def part_g3_effective(project, base, paths):
+    global RULE
+    RULE = "G3"
+    invalid = 0
+    for directory in sorted({os.path.dirname(path) for path in paths}):
+        candidates = tuple(phpcs_candidates(directory))
+        after = next((path for path in candidates if os.path.isfile(os.path.join(project, path))), None)
+        if after is None:
+            continue
+        try:
+            tree = subprocess.check_output(
+                ["git", "ls-tree", "-z", base, "--", *(f":(literal){path}" for path in candidates)],
+                cwd=project, stderr=subprocess.DEVNULL,
+            )
+        except (OSError, subprocess.SubprocessError):
+            print(f"BEFUND   {_rid()}{after}: Vorgänger in der Git-Basis nicht ermittelbar")
+            invalid += 1
+            continue
+        base_paths = set()
+        for entry in os.fsdecode(tree).split("\0"):
+            if entry:
+                metadata, path = entry.split("\t", 1)
+                if metadata.split()[1] == "blob":
+                    base_paths.add(path)
+        before = next((path for path in candidates if path in base_paths), None)
+        if before is not None and before != after:
+            invalid += part_g3(project, base, after, before)
+    return invalid
+
+
+def part_g3(project: str, base: str, rel: str, before_rel=None) -> int:
     global RULE
     RULE = "G3"
     location = "im Arbeitsbaum"
+    xml_path = rel
     try:
-        new_excludes, ar = phpcs_entries(phpcs_worktree_xml(project, rel))
+        new = phpcs_entries(phpcs_worktree_xml(project, rel))
         location = "in der Git-Basis"
-        before = phpcs_base_xml(project, base, rel)
-        old_excludes, br = phpcs_entries(before)
+        xml_path = before_rel or rel
+        before = phpcs_base_xml(project, base, xml_path)
+        old = phpcs_entries(before)
     except (OSError, subprocess.SubprocessError):
         problem = "nicht lesbar"
     except (ElementTree.ParseError, LookupError, ValueError):
@@ -379,12 +459,15 @@ def part_g3(project: str, base: str, rel: str) -> int:
         problem = None
     if problem:
         # Ohne auswertbares XML lässt sich keine Ausnahme zuordnen.
-        print(f"BEFUND   {_rid()}{rel}: XML {location} {problem}")
+        print(f"BEFUND   {_rid()}{xml_path}: XML {location} {problem}")
         return 1
     if before is None:
         # Ein erstmals angelegtes gültiges Regelwerk ist keine Abschwächung.
         return 0
 
+    predecessor = f" (bisher wirksam: {before_rel})" if before_rel else ""
+    old_excludes, new_excludes = old.excludes, new.excludes
+    br, ar = sum(old.rules.values()), sum(new.rules.values())
     snap = len(results)
     raw_before = sum(old_excludes.values())
     raw_after = sum(new_excludes.values())
@@ -402,17 +485,33 @@ def part_g3(project: str, base: str, rel: str) -> int:
         ae, be = raw_after, raw_before
     if added_excludes:
         if ae > be:
-            message = f"{rel}: {ae} exclude-Pattern/-sniffs (vorher {be})"
+            message = f"{rel}: {ae} exclude-Pattern/-sniffs (vorher {be}){predecessor}"
         else:
-            message = f"{rel}: PHPCS-Ausschlüsse ausgetauscht"
+            message = f"{rel}: PHPCS-Ausschlüsse ausgetauscht{predecessor}"
         finding(message)
         targets = {pattern if tag == "exclude-pattern" and pattern else rel
                    for _, tag, _, pattern in added_excludes}
         exception_targets[_rid() + message] = sorted(targets)
+    broadened = {entry for _, entry in new.exclude_tools - old.exclude_tools
+                 if entry in new_excludes and entry in old_excludes and entry not in added_excludes}
+    if broadened:
+        message = f"{rel}: Geltungsbereich von PHPCS-Ausschlüssen erweitert{predecessor}"
+        finding(message)
+        targets = {pattern if tag == "exclude-pattern" and pattern else rel
+                   for _, tag, _, pattern in broadened}
+        exception_targets[_rid() + message] = sorted(targets)
+    if any(patterns - old.ignores.get(tool, set()) for tool, patterns in new.ignores.items()):
+        finding(f"{rel}: <arg name=\"ignore\"> neu oder erweitert{predecessor}")
+    if new.disabled - old.disabled:
+        finding(f"{rel}: <severity>0</severity> neu gesetzt{predecessor}")
+    if old.includes - new.includes:
+        finding(f"{rel}: <include-pattern> entfernt oder geändert{predecessor}")
     if br > ar:
-        finding(f"{rel}: <rule ref>-Eintrag entfernt ({br} → {ar})")
+        finding(f"{rel}: <rule ref>-Eintrag entfernt ({br} → {ar}){predecessor}")
+    if old.rules - new.rules and new.rules - old.rules:
+        finding(f"{rel}: <rule ref>-Eintrag ausgetauscht{predecessor}")
     if _none_since(snap):
-        note(f"{rel}: phpcs-Regelwerk nicht abgeschwächt")
+        note(f"{rel}: phpcs-Regelwerk nicht abgeschwächt{predecessor}")
     return 0
 
 
@@ -699,6 +798,7 @@ def main() -> int:
         print(f"ok       keine Änderungen gegenüber {basis}")
         return 0
 
+    phpcs_paths = []
     for path, _unv, before, after, added in items:
         name = os.path.basename(path)
         # Eine neu angelegte Konfiguration verschaerft; abgeschwaecht werden kann
@@ -712,6 +812,7 @@ def main() -> int:
         ):
             part_g2(path, before, after)
         if name in PHPCS_CONFIGS:
+            phpcs_paths.append(path)
             invalid += part_g3(project, base, path)
         if name in PHPUNIT_CONFIGS and existed:
             part_g4(path, before, after)
@@ -726,6 +827,7 @@ def main() -> int:
         if path == PROFILE_PATH:
             part_g9(path, before, after)
 
+    invalid += part_g3_effective(project, base, phpcs_paths)
     nfind = invalid
 
     if exception_line is not None:

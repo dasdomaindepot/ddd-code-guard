@@ -334,9 +334,11 @@ XML-Textinhalt (einschließlich CDATA) als Ziel. Das gilt auch beim Austausch
 eines Musters oder beim Wechsel seines Geltungsbereichs.
 Für `<exclude-pattern>config/reference.php</exclude-pattern>` lautet
 `pfad:` daher `config/reference.php`. Enthält das PHPCS-Muster Regex-Zeichen,
-gehören diese zum wörtlichen Ziel. Für Befunde zu ausgeschlossenen Sniffs
-oder entfernten Regeln gilt die Konfigurationsdatei als Ziel. Für ungültiges
-oder unlesbares XML greift keine Ausnahme.
+gehören diese zum wörtlichen Ziel. Die Konfigurationsdatei ist das Ziel
+bei Befunden zu ausgeschlossenen Sniffs, Ignore-Argumenten, Severity,
+Include-Mustern und entfernten oder ausgetauschten Regeln. Befunde zu
+ungültigem, unlesbarem oder nicht auswertbarem XML bleiben auch mit
+Guard-Ausnahme bestehen.
 
 Für die von Symfony mit `secrets:generate-keys` und `secrets:set` erzeugten
 Tresordateien hat G3 eine feste Ausnahme. In `phpcs.xml` und `phpcs.xml.dist`

@@ -215,22 +215,38 @@ Ausschlüsse, ausgetauschte Ausschlüsse oder weniger Regeln im phpcs-Regelwerk,
 `phpcs:ignore`/`@codeCoverageIgnore`/
 `markTestSkipped`, `allow_failure: true` oder ein entfernter Prüf-Job in `.gitlab-ci.yml`,
 `|| true` in Make-Rezepten und neue leere `catch`-Blöcke in `src/`. Neu angelegte
-Konfigurationen zählen nicht (sie verschärfen), eine neue Baseline schon. Platzhalter im
+Konfigurationen ohne Vorgänger zählen nicht, eine neue Baseline schon. Platzhalter im
 neuen Code (`TODO`, `example.com`, `not implemented`) sind Hinweise. Eine Zeile
 `Guard-Ausnahme: <Grund>` in einer Commit-Nachricht macht Vergleichsbefunde zu Hinweisen.
 Einzeln fahrbar: `bin/check-gate-integrity . origin/main`.
 
-G3 liest PHPCS-Konfigurationen als XML und vergleicht aktive Ausschlüsse samt
+G3 liest PHPCS-Konfigurationen als XML und vergleicht Ausschlüsse samt
 Häufigkeit und Geltungsbereich (global oder innerhalb von `<rule ref="…">`).
 Der Vergleich bezieht den Inhalt von CDATA ein und ignoriert XML-Kommentare.
-Ein hinzugekommener Eintrag, ein geändertes Muster oder ein Wechsel des
-Geltungsbereichs löst auch bei gleichbleibender oder sinkender Gesamtzahl aus.
-G3 prüft dabei jedes geänderte Muster unabhängig von seiner Reichweite.
-Unveränderte, umsortierte und ersatzlos entfernte Ausschlüsse lösen für sich
-keinen Befund aus. Ungültiges, unlesbares oder wegen einer DTD nicht auswertbares
-XML in geänderten PHPCS-Dateien oder ihrer Git-Basis führt zu einem Befund.
-Die [Ausnahmen für PHPCS-Ausschlüsse](references/project-profile.md) gelten auch
-beim Austausch.
+G3 meldet neue und geänderte Ausschlüsse sowie Ausschlüsse, die durch geänderte
+`phpcs-only`- oder `phpcbf-only`-Attribute einer umschließenden Regel
+für ein weiteres Werkzeug gelten. Unveränderte, umsortierte und ersatzlos
+entfernte Ausschlüsse lösen für sich keinen Befund aus.
+
+G3 meldet außerdem neue oder geänderte Ignore-Muster in `<arg name="ignore">`,
+neu gesetztes `<severity>0</severity>`, entfernte oder geänderte
+`<include-pattern>` sowie entfernte oder ausgetauschte `<rule ref>`-Einträge.
+Musteränderungen werden anhand des XML-Inhalts geprüft. Ihre Reichweite
+wird dabei nicht berechnet.
+
+Wechselt das automatisch gewählte Regelwerk, vergleicht G3 das neue mit dem
+bisher wirksamen. Das gilt bei Umbenennung unter den Konfigurationsnamen und
+beim Wechsel des Vorrangs. Die
+[PHPCS-Suchreihenfolge](https://github.com/PHPCSStandards/PHP_CodeSniffer/wiki/Advanced-Usage)
+ist je Verzeichnis `.phpcs.xml`, `phpcs.xml`, `.phpcs.xml.dist`,
+`phpcs.xml.dist`, gefolgt von der Suche in den Elternverzeichnissen
+bis zur Repo-Wurzel. Ein erstes gültiges Regelwerk ohne Vorgänger bleibt
+ohne Befund. G3 prüft geänderte Dateien weiterhin einzeln.
+
+Ungültiges, unlesbares oder wegen einer DTD nicht auswertbares XML in einer
+geprüften PHPCS-Datei oder ihrer Git-Basis bleibt auch mit Guard-Ausnahme
+ein Befund. Die [Ausnahmen für PHPCS-Ausschlüsse](references/project-profile.md)
+gelten für Vergleichsbefunde weiterhin.
 
 **Verschluckte Fehler** (`error-visibility`, seit 28.09.2026, **blockierend für neuen
 Code**): Findet in `src/` catch-Blöcke, deren Fehler nie in Sentry/Bugsink ankommen.

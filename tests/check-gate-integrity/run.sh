@@ -305,6 +305,125 @@ writef "$d" phpcs.xml "<ruleset><rule ref=\"PSR12\"/><rule ref=\"Generic\">${gen
 run_script "$d" main
 expect 1 "BEFUND   [gate-integrity/G3] phpcs.xml:" "ausgetauscht"
 
+# --- G3: geänderter Werkzeug-Geltungsbereich einer umschließenden Regel ---
+d="$(new_repo)"
+for modifier in phpcs-only phpcbf-only; do
+    writef "$d" phpcs.xml "<ruleset><rule ref=\"PSR12\" ${modifier}=\"true\">${generated}</rule></ruleset>"
+    commit_base "$d" "Werkzeugspezifische Regel"
+    run_script "$d" HEAD
+    expect_not 0 "BEFUND"
+
+    writef "$d" phpcs.xml "<ruleset><rule ref=\"PSR12\">${generated}</rule></ruleset>"
+    run_script "$d" HEAD
+    expect 1 "BEFUND   [gate-integrity/G3] phpcs.xml:" "Geltungsbereich"
+
+    writef "$d" phpcs.xml "<ruleset><rule ref=\"PSR12\" ${modifier}=\"false\">${generated}</rule></ruleset>"
+    run_script "$d" HEAD
+    expect_not 0 "BEFUND"
+done
+writef "$d" phpcs.xml "<ruleset><rule ref=\"PSR12\" phpcs-only=\"true\">${generated}</rule></ruleset>"
+run_script "$d" HEAD
+expect 1 "BEFUND   [gate-integrity/G3] phpcs.xml:" "Geltungsbereich"
+
+# --- G3: --ignore, severity 0 und eingeschränkte Include-Muster ---
+d="$(new_repo)"
+sniff='Generic.Files.LineLength'
+include='<include-pattern>*/src/*</include-pattern>'
+writef "$d" phpcs.xml "<ruleset><rule ref=\"$sniff\">${include}</rule></ruleset>"
+commit_base "$d" "Regel mit Include-Muster"
+
+writef "$d" phpcs.xml "<ruleset><arg name=\"ignore\" value=\"*/src/Generated/*\"/><rule ref=\"$sniff\">${include}</rule></ruleset>"
+run_script "$d" HEAD
+expect 1 "BEFUND   [gate-integrity/G3] phpcs.xml:" "ignore"
+commit_base "$d" "Vorhandenes Ignore-Muster"
+writef "$d" phpcs.xml "<ruleset><arg name=\"ignore\" value=\"*/src/Generated/*,*/tests/*\"/><rule ref=\"$sniff\">${include}</rule></ruleset>"
+run_script "$d" HEAD
+expect 1 "BEFUND   [gate-integrity/G3] phpcs.xml:" "ignore"
+writef "$d" phpcs.xml "<ruleset><arg name=\"ignore\" value=\"*/src/*\"/><rule ref=\"$sniff\">${include}</rule></ruleset>"
+run_script "$d" HEAD
+expect 1 "BEFUND   [gate-integrity/G3] phpcs.xml:" "ignore"
+# Eine kürzere oder lediglich umsortierte Ignore-Liste erweitert nichts.
+writef "$d" phpcs.xml "<ruleset><arg name=\"ignore\" value=\"*/src/Generated/*, */tests/*\"/><rule ref=\"$sniff\">${include}</rule></ruleset>"
+commit_base "$d" "Zwei Ignore-Muster"
+for patterns in '*/src/Generated/*' '*/tests/*,*/src/Generated/*'; do
+    writef "$d" phpcs.xml "<ruleset><arg name=\"ignore\" value=\"$patterns\"/><rule ref=\"$sniff\">${include}</rule></ruleset>"
+    run_script "$d" HEAD
+    expect_not 0 "BEFUND"
+done
+writef "$d" phpcs.xml "<ruleset><rule ref=\"$sniff\">${include}<severity>0</severity></rule></ruleset>"
+run_script "$d" HEAD
+expect 1 "BEFUND   [gate-integrity/G3] phpcs.xml:" "severity"
+writef "$d" phpcs.xml "<ruleset><rule ref=\"$sniff\">${include}<severity>5</severity></rule></ruleset>"
+run_script "$d" HEAD
+expect_not 0 "BEFUND"
+writef "$d" phpcs.xml "<ruleset><rule ref=\"$sniff\"/></ruleset>"
+run_script "$d" HEAD
+expect 1 "BEFUND   [gate-integrity/G3] phpcs.xml:" "include-pattern"
+writef "$d" phpcs.xml "<ruleset><rule ref=\"$sniff\"><include-pattern>*/src/Domain/*</include-pattern></rule></ruleset>"
+run_script "$d" HEAD
+expect 1 "BEFUND   [gate-integrity/G3] phpcs.xml:" "include-pattern"
+writef "$d" phpcs.xml "<ruleset><rule ref=\"$sniff\">${include}<include-pattern>*/lib/*</include-pattern></rule></ruleset>"
+run_script "$d" HEAD
+expect_not 0 "BEFUND"
+
+# --- G3: wirksames Regelwerk nach Vorrangwechsel oder Umbenennung ---
+d="$(new_repo)"
+writef "$d" phpcs.xml '<ruleset><rule ref="PSR12"/></ruleset>'
+commit_base "$d" "Wirksame Konfiguration"
+writef "$d" .phpcs.xml.dist "<ruleset><rule ref=\"PSR12\"/>${generated}</ruleset>"
+run_script "$d" HEAD
+expect_not 0 "BEFUND"
+writef "$d" .phpcs.xml "<ruleset><rule ref=\"PSR12\"/>${generated}</ruleset>"
+run_script "$d" HEAD
+expect 1 "BEFUND   [gate-integrity/G3] .phpcs.xml:" "exclude"
+rm "$d/.phpcs.xml" "$d/.phpcs.xml.dist"
+git -C "$d" mv phpcs.xml phpcs.xml.dist
+run_script "$d" HEAD
+expect_not 0 "BEFUND"
+writef "$d" phpcs.xml.dist "<ruleset><rule ref=\"PSR12\"/>${generated}</ruleset>"
+run_script "$d" HEAD
+expect 1 "BEFUND   [gate-integrity/G3] phpcs.xml.dist:" "exclude"
+
+# Ein neues Regelwerk im Unterverzeichnis kann die geerbte Konfiguration verdrängen.
+git -C "$d" restore --staged --worktree -- phpcs.xml phpcs.xml.dist
+writef "$d" packages/module/.phpcs.xml "<ruleset><rule ref=\"PSR12\"/>${generated}</ruleset>"
+run_script "$d" HEAD
+expect 1 "BEFUND   [gate-integrity/G3] packages/module/.phpcs.xml:" "exclude"
+
+# Nach dem Löschen der vorrangigen Datei wird die bisher verdeckte wirksam.
+d="$(new_repo)"
+writef "$d" .phpcs.xml "<ruleset>${generated}</ruleset>"
+writef "$d" phpcs.xml "<ruleset><exclude-pattern>src/</exclude-pattern></ruleset>"
+commit_base "$d" "Vorrangige und verdeckte Konfiguration"
+rm "$d/.phpcs.xml"
+run_script "$d" HEAD
+expect 1 "BEFUND   [gate-integrity/G3] phpcs.xml:" "ausgetauscht"
+
+# Ein bislang wirksames, defektes Regelwerk darf auch bei Vorrangwechsel nicht entfallen.
+d="$(new_repo)"
+writef "$d" phpcs.xml '<ruleset>Testinhalt'
+commit_base "$d" "Defekte Konfiguration"
+git -C "$d" checkout -q -b feature
+writef "$d" .phpcs.xml '<ruleset/>'
+commit_base "$d" "Guard-Ausnahme: Vorrangwechsel"
+run_script "$d" main
+expect 1 "BEFUND   [gate-integrity/G3] phpcs.xml: XML in der Git-Basis"
+expect_not 1 "Testinhalt" "Traceback"
+
+# --- G3: Referenzen bei gleichbleibender oder steigender Regelanzahl ersetzt ---
+d="$(new_repo)"
+writef "$d" phpcs.xml '<ruleset><rule ref="./strict.xml"/><rule ref="PSR12"/></ruleset>'
+commit_base "$d" "Referenziertes Regelwerk"
+writef "$d" phpcs.xml '<ruleset><rule ref="./relaxed.xml"/><rule ref="PSR12"/></ruleset>'
+run_script "$d" HEAD
+expect 1 "BEFUND   [gate-integrity/G3] phpcs.xml:" "<rule ref>" "ausgetauscht"
+writef "$d" phpcs.xml '<ruleset><rule ref="./relaxed.xml"/><rule ref="PSR12"/><rule ref="Generic"/></ruleset>'
+run_script "$d" HEAD
+expect 1 "BEFUND   [gate-integrity/G3] phpcs.xml:" "<rule ref>" "ausgetauscht"
+writef "$d" phpcs.xml '<ruleset><rule ref="PSR12"/><rule ref="./strict.xml"/><rule ref="Generic"/></ruleset>'
+run_script "$d" HEAD
+expect_not 0 "BEFUND"
+
 # --- G3: CDATA-Inhalt wird als Muster verglichen ---
 d="$(new_repo)"
 writef "$d" phpcs.xml.dist '<ruleset><exclude-pattern><![CDATA[src/Generated/]]></exclude-pattern></ruleset>\n'
