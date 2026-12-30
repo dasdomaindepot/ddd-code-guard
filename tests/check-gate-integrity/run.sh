@@ -366,6 +366,31 @@ writef "$d" phpcs.xml "<ruleset><rule ref=\"$sniff\">${include}<include-pattern>
 run_script "$d" HEAD
 expect_not 0 "BEFUND"
 
+# --- G3: erstes Include-Muster für eine bestehende Regel je Werkzeug ---
+d="$(new_repo)"
+writef "$d" phpcs.xml "<ruleset><rule ref=\"$sniff\"/></ruleset>"
+commit_base "$d" "Regel ohne Include-Muster"
+writef "$d" phpcs.xml "<ruleset><rule ref=\"$sniff\">${include}</rule></ruleset>"
+run_script "$d" HEAD
+expect 1 "BEFUND   [gate-integrity/G3] phpcs.xml:" "include-pattern"
+
+# Eine zusätzlich aktivierte Regel prüft mehr, auch wenn sie ein Muster hat.
+writef "$d" phpcs.xml "<ruleset><rule ref=\"$sniff\"/><rule ref=\"Generic.Files.LineEndings\">${include}</rule></ruleset>"
+run_script "$d" HEAD
+expect_not 0 "BEFUND"
+
+for modifier in phpcs-only phpcbf-only; do
+    writef "$d" phpcs.xml "<ruleset><rule ref=\"$sniff\" $modifier=\"true\">${include}</rule></ruleset>"
+    commit_base "$d" "Werkzeugspezifisches Include-Muster"
+    writef "$d" phpcs.xml "<ruleset><rule ref=\"$sniff\">${include}</rule></ruleset>"
+    run_script "$d" HEAD
+    expect 1 "BEFUND   [gate-integrity/G3] phpcs.xml:" "include-pattern"
+
+    writef "$d" phpcs.xml "<ruleset><rule ref=\"$sniff\" $modifier=\"true\">${include}<include-pattern>*/lib/*</include-pattern></rule></ruleset>"
+    run_script "$d" HEAD
+    expect_not 0 "BEFUND"
+done
+
 # --- G3: wirksames Regelwerk nach Vorrangwechsel oder Umbenennung ---
 d="$(new_repo)"
 writef "$d" phpcs.xml '<ruleset><rule ref="PSR12"/></ruleset>'
@@ -398,6 +423,33 @@ commit_base "$d" "Vorrangige und verdeckte Konfiguration"
 rm "$d/.phpcs.xml"
 run_script "$d" HEAD
 expect 1 "BEFUND   [gate-integrity/G3] phpcs.xml:" "ausgetauscht"
+
+# Git erkennt die Umbenennung. Der Zielname ist keine PHPCS-Konfiguration.
+d="$(new_repo)"
+git -C "$d" config diff.renames true
+writef "$d" phpcs.xml '<ruleset><rule ref="PSR12"/></ruleset>'
+writef "$d" phpcs.xml.dist "<ruleset><rule ref=\"PSR12\"/>${generated}</ruleset>"
+commit_base "$d" "Vorrangige und schwächere verdeckte Konfiguration"
+git -C "$d" mv phpcs.xml phpcs.xml.bak
+run_script "$d" HEAD
+expect 1 "BEFUND   [gate-integrity/G3] phpcs.xml.dist:" "bisher wirksam: phpcs.xml"
+git -C "$d" restore --staged --worktree -- phpcs.xml phpcs.xml.bak
+run_script "$d" HEAD
+expect 0 "keine Änderungen"
+
+# Die vorrangige Datei wird einzeln und beim Vorrangwechsel geprüft.
+d="$(new_repo)"
+writef "$d" phpcs.xml '<ruleset/>'
+commit_base "$d" "Wirksame Konfiguration"
+writef "$d" .phpcs.xml '<ruleset>Testinhalt'
+run_script "$d" HEAD
+xml_error='BEFUND   [gate-integrity/G3] .phpcs.xml: XML im Arbeitsbaum'
+expect 1 "$xml_error" $'\n1 Befund(e).'
+expect_not 1 "Testinhalt" "Traceback"
+if [[ "${OUT#*"$xml_error"}" == *"$xml_error"* ]]; then
+    echo "FEHLER: Derselbe XML-Fehler wurde mehrfach ausgegeben" >&2
+    fail=1
+fi
 
 # Ein bislang wirksames, defektes Regelwerk darf auch bei Vorrangwechsel nicht entfallen.
 d="$(new_repo)"

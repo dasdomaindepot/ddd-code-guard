@@ -229,14 +229,20 @@ für ein weiteres Werkzeug gelten. Unveränderte, umsortierte und ersatzlos
 entfernte Ausschlüsse lösen für sich keinen Befund aus.
 
 G3 meldet außerdem neue oder geänderte Ignore-Muster in `<arg name="ignore">`,
-neu gesetztes `<severity>0</severity>`, entfernte oder geänderte
-`<include-pattern>` sowie entfernte oder ausgetauschte `<rule ref>`-Einträge.
-Musteränderungen werden anhand des XML-Inhalts geprüft. Ihre Reichweite
-wird dabei nicht berechnet.
+neu gesetztes `<severity>0</severity>` sowie entfernte oder ausgetauschte
+`<rule ref>`-Einträge. Bei `<include-pattern>` meldet G3 entfernte und
+geänderte Muster sowie das erste Muster, das ein bestehendes Regelwerk oder
+eine bestehende Regel für ein Werkzeug einschränkt. Das gilt auch, wenn beim
+Entfernen von `phpcs-only` oder `phpcbf-only` an der umschließenden Regel ein
+vorhandenes Muster für ein weiteres Werkzeug wirksam wird. Zusätzliche
+Muster neben den vorhandenen im selben Geltungsbereich bleiben ohne Befund.
+Der Vergleich verwendet den XML-Inhalt, ohne die Reichweite der Muster
+zu berechnen.
 
 Wechselt das automatisch gewählte Regelwerk, vergleicht G3 das neue mit dem
-bisher wirksamen. Das gilt bei Umbenennung unter den Konfigurationsnamen und
-beim Wechsel des Vorrangs. Die
+bisher wirksamen. Das gilt auch, wenn eine Datei auf einen Namen außerhalb
+der Konfigurationsnamen umbenannt wird und dadurch eine nachrangige Datei
+wirksam wird. Die
 [PHPCS-Suchreihenfolge](https://github.com/PHPCSStandards/PHP_CodeSniffer/wiki/Advanced-Usage)
 ist je Verzeichnis `.phpcs.xml`, `phpcs.xml`, `.phpcs.xml.dist`,
 `phpcs.xml.dist`, gefolgt von der Suche in den Elternverzeichnissen
@@ -245,7 +251,9 @@ ohne Befund. G3 prüft geänderte Dateien weiterhin einzeln.
 
 Ungültiges, unlesbares oder wegen einer DTD nicht auswertbares XML in einer
 geprüften PHPCS-Datei oder ihrer Git-Basis bleibt auch mit Guard-Ausnahme
-ein Befund. Die [Ausnahmen für PHPCS-Ausschlüsse](references/project-profile.md)
+ein Befund. Derselbe XML-Fehler wird pro Datei und Stand einmal gemeldet und
+gezählt, auch wenn G3 die Datei zusätzlich für einen Vorrangwechsel prüft.
+Die [Ausnahmen für PHPCS-Ausschlüsse](references/project-profile.md)
 gelten für Vergleichsbefunde weiterhin.
 
 **Verschluckte Fehler** (`error-visibility`, seit 28.09.2026, **blockierend für neuen

@@ -410,7 +410,7 @@ def phpcs_candidates(directory):
         directory = os.path.dirname(directory)
 
 
-def part_g3_effective(project, base, paths):
+def part_g3_effective(project, base, paths, xml_errors):
     global RULE
     RULE = "G3"
     invalid = 0
@@ -436,11 +436,11 @@ def part_g3_effective(project, base, paths):
                     base_paths.add(path)
         before = next((path for path in candidates if path in base_paths), None)
         if before is not None and before != after:
-            invalid += part_g3(project, base, after, before)
+            invalid += part_g3(project, base, after, xml_errors, before)
     return invalid
 
 
-def part_g3(project: str, base: str, rel: str, before_rel=None) -> int:
+def part_g3(project: str, base: str, rel: str, xml_errors, before_rel=None) -> int:
     global RULE
     RULE = "G3"
     location = "im Arbeitsbaum"
@@ -459,6 +459,10 @@ def part_g3(project: str, base: str, rel: str, before_rel=None) -> int:
         problem = None
     if problem:
         # Ohne auswertbares XML lässt sich keine Ausnahme zuordnen.
+        error = (location, xml_path, problem)
+        if error in xml_errors:
+            return 0
+        xml_errors.add(error)
         print(f"BEFUND   {_rid()}{xml_path}: XML {location} {problem}")
         return 1
     if before is None:
@@ -506,6 +510,11 @@ def part_g3(project: str, base: str, rel: str, before_rel=None) -> int:
         finding(f"{rel}: <severity>0</severity> neu gesetzt{predecessor}")
     if old.includes - new.includes:
         finding(f"{rel}: <include-pattern> entfernt oder geändert{predecessor}")
+    else:
+        old_include_scopes = {(tool, entry[0]) for tool, entry in old.includes}
+        new_include_scopes = {(tool, entry[0]) for tool, entry in new.includes}
+        if any(not scope or scope in old.rules for _, scope in new_include_scopes - old_include_scopes):
+            finding(f"{rel}: <include-pattern> schränkt eine bestehende Regel neu ein{predecessor}")
     if br > ar:
         finding(f"{rel}: <rule ref>-Eintrag entfernt ({br} → {ar}){predecessor}")
     if old.rules - new.rules and new.rules - old.rules:
@@ -790,15 +799,22 @@ def main() -> int:
             break
 
     items = collect_changed(project, base)
+    # Bei einer erkannten Umbenennung kann im normalen Diff nur das Ziel
+    # stehen. G3 braucht auch den Quellpfad für die Suche nach dem Vorgänger.
+    removed_phpcs = git_run(project, [
+        "diff", "--no-renames", "--diff-filter=D", "--name-only", "-z", base, "--",
+        *(f":(glob)**/{name}" for name in PHPCS_CONFIGS),
+    ])
+    phpcs_paths = {path for path in removed_phpcs.split("\0") if path and not is_excluded(path)}
+    xml_errors = set()
     invalid = profile.initial()
     part_g10(project, base)
-    if not items and not results:
+    if not items and not results and not phpcs_paths:
         if invalid:
             return 1
         print(f"ok       keine Änderungen gegenüber {basis}")
         return 0
 
-    phpcs_paths = []
     for path, _unv, before, after, added in items:
         name = os.path.basename(path)
         # Eine neu angelegte Konfiguration verschaerft; abgeschwaecht werden kann
@@ -812,8 +828,8 @@ def main() -> int:
         ):
             part_g2(path, before, after)
         if name in PHPCS_CONFIGS:
-            phpcs_paths.append(path)
-            invalid += part_g3(project, base, path)
+            phpcs_paths.add(path)
+            invalid += part_g3(project, base, path, xml_errors)
         if name in PHPUNIT_CONFIGS and existed:
             part_g4(path, before, after)
         if name.endswith(".php"):
@@ -827,7 +843,7 @@ def main() -> int:
         if path == PROFILE_PATH:
             part_g9(path, before, after)
 
-    invalid += part_g3_effective(project, base, phpcs_paths)
+    invalid += part_g3_effective(project, base, phpcs_paths, xml_errors)
     nfind = invalid
 
     if exception_line is not None:
