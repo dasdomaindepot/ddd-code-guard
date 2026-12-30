@@ -180,7 +180,14 @@ done
 cp "$RESULT" "$WORK/latest"
 plan auswahl 0
 cp "$PLAN" "$WORK/valid"
-for filter in     '.schema = 2' '.schema = true' '.scope = "full"' '.mode = "other"'     'del(.reason)' '.reason = ["fixture-secret-marker"]' '.files = []'     '.files = {"tests/run":"Name"}' '.files = {"tests/run":[1]}'     '.files = {"/tests/run":[]}' '.files = {"../tests/run":[]}'     'del(.test_argv)' '.test_argv = null' '.test_argv = "make test"'     '.test_argv = []' '.test_argv = [""]' '.test_argv = ["./tests/run",7]'     '.test_argv = ["./tests/run","\u0000"]'; do
+for filter in \
+    '.schema = 2' '.schema = true' '.scope = "full"' '.mode = "other"' \
+    'del(.reason)' '.reason = ["fixture-secret-marker"]' '.files = []' \
+    '.files = {"tests/run":"Name"}' '.files = {"tests/run":[1]}' \
+    '.files = {"/tests/run":[]}' '.files = {"../tests/run":[]}' \
+    'del(.test_argv)' '.test_argv = null' '.test_argv = "make test"' \
+    '.test_argv = []' '.test_argv = [""]' '.test_argv = ["./tests/run",7]' \
+    '.test_argv = ["./tests/run","\u0000"]'; do
     jq "$filter" "$WORK/valid" > "$PLAN"
     run_guard 2 --lane-test-plan "$PLAN"
     test ! -s "$FIXTURE_CALLS"
@@ -204,6 +211,26 @@ for options in '--only test' '--baseline HEAD' '--full' '--list' '--install-make
     test ! -s "$FIXTURE_CALLS"
     grep -Fq 'nicht kombinierbar' "$WORK/err"
 done
+run_guard 2 --lane-test-plan "$PLAN" --only ""
+grep -Fq 'nicht kombinierbar' "$WORK/err"
+
+# Ein abgebrochener Parser darf selbst mit Teilausgabe keinen Check starten.
+cat > "$WORK/bin/python3" <<'STUB'
+#!/usr/bin/env bash
+printf '{"mode":"auswahl"}\0./tests/run\0'
+exit 2
+STUB
+chmod +x "$WORK/bin/python3"
+run_guard 2 --lane-test-plan "$PLAN"
+test ! -s "$FIXTURE_CALLS"
+rm "$WORK/bin/python3"
+
+mv docs/.guard/lane/logs "$WORK/lane-logs"
+ln -s ../logs docs/.guard/lane/logs
+run_guard 2 --lane-test-plan "$PLAN"
+grep -Fq 'symbolischer Link' "$WORK/err"
+rm docs/.guard/lane/logs
+mv "$WORK/lane-logs" docs/.guard/lane/logs
 cmp "$RESULT" "$WORK/latest"
 
 cmp docs/.guard/results.json "$WORK/results.json"

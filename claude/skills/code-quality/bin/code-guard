@@ -152,8 +152,13 @@ if [ -n "$LANE_PLAN_FILE" ]; then
     fi
     # Vor dem Verzeichniswechsel lesen. NUL trennt auch leere Argumente und
     # Argumente mit Zeilenumbrüchen, ohne Shell-Auswertung.
-    mapfile -d '' -t lane_plan < <(python3 -I "$SCRIPT_DIR/lib/guard_lane_plan.py" "$LANE_PLAN_FILE")
-    [ "${#lane_plan[@]}" -gt 0 ] || exit 2
+    exec {lane_plan_fd}< <(python3 -I "$SCRIPT_DIR/lib/guard_lane_plan.py" "$LANE_PLAN_FILE")
+    lane_plan_pid=$!
+    mapfile -d '' -t lane_plan <&"$lane_plan_fd"
+    exec {lane_plan_fd}<&-
+    if ! wait "$lane_plan_pid" || [ "${#lane_plan[@]}" -eq 0 ]; then
+        exit 2
+    fi
     LANE_PLAN_JSON="${lane_plan[0]}"
     LANE_MODE="$(jq -er '.mode' <<< "$LANE_PLAN_JSON")" || exit 2
     LANE_TEST_ARGV=("${lane_plan[@]:1}")

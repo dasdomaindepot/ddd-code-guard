@@ -88,11 +88,15 @@ fi
 mkdir -p "$project/docs/.guard/logs"
 if [ -n "${STUB_LANE_RESULT:-}" ]; then
     mkdir -p "$project/docs/.guard/lane"
-    if [ "$STUB_LANE_RESULT" = standard ]; then
-        printf '{"scope":"lane-staged","verdict":"PASS","checks":[]}\n' > "$project/docs/.guard/results.json"
-    else
-        printf '{"verdict":"PASS","checks":[]}\n' > "$project/docs/.guard/lane/results.json"
-    fi
+    case "$STUB_LANE_RESULT" in
+        standard|multiple)
+            printf '{"scope":"lane-staged","verdict":"PASS","checks":[]}\n' > "$project/docs/.guard/results.json"
+            if [ "$STUB_LANE_RESULT" = multiple ]; then
+                printf '{"verdict":"PASS","checks":[]}\n' >> "$project/docs/.guard/results.json"
+            fi ;;
+        lane)
+            printf '{"verdict":"PASS","checks":[]}\n' > "$project/docs/.guard/lane/results.json" ;;
+    esac
     exit 0
 fi
 printf 'PHPStan: 3 Fehler <b>kaputt</b>\nWert aus der Umgebung: %s\n' "${STUB_LOG_VALUE:-}" > "$project/docs/.guard/logs/phpstan.log"
@@ -304,15 +308,15 @@ expect "develop existiert" 'git -C "$R" show-ref --verify --quiet refs/heads/dev
 expect "Meldung angelegt" 'grep -q "aus origin/main angelegt" <<<"$OUT"'
 
 echo "Lane-Ergebnis belegt keinen vollständigen Turnus"
-for location in standard lane; do
+for location in standard multiple lane; do
     R="$(new_repo)"
     STUB_LANE_RESULT="$location" run_weekly "$R" --no-commit
     expect "Exit 13 ($location)" '[ "$RC" -eq 13 ]'
     expect "Kein Qualitätsbericht ($location)" '[ ! -e "$R/docs/quality-report.md" ]'
-    if [ "$location" = standard ]; then
-        expect "Ungültiger Bericht gemeldet" 'grep -q "kein gültiges vollständiges Ergebnis" <<<"$OUT"'
-    else
+    if [ "$location" = lane ]; then
         expect "Fehlender Bericht gemeldet" 'grep -q "kein docs/.guard/results.json hinterlassen" <<<"$OUT"'
+    else
+        expect "Ungültiger Bericht gemeldet" 'grep -q "kein gültiges vollständiges Ergebnis" <<<"$OUT"'
     fi
 done
 
