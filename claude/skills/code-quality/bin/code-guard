@@ -38,6 +38,7 @@ done
 # ---------------------------------------------------------------- Optionen ---
 
 PROJECT_DIR="$PWD"
+PROJECT_EXPLICIT=0
 BASE_REF=""
 BASELINE_REF=""
 BASELINE_WORK=""
@@ -53,6 +54,10 @@ CHECK_TIMEOUT=""
 EXPENSIVE_TIMEOUT=3600
 USE_COLOR=1
 ONLY_CHECKS=""
+ONLY_REQUESTED=0
+LANE_PLAN_FILE=""
+LANE_MODE=""
+LANE_PLAN_JSON=null
 BOOT_STACK=0
 BOOT_TIMEOUT=180
 # Eigene Grenze fuer `docker compose up -d`. Ohne sie frisst ein haengender
@@ -80,6 +85,8 @@ Verwendung: code-guard [OPTIONEN]
   --baseline REF   Befunde mit einem temporären Checkout von REF vergleichen
                    kombinierbar mit --base; Basis ohne laufenden Web-/Docker-Stack
   --full           teure Checks mitfahren (coverage, infection, e2e, build)
+  --lane-test-plan FILE
+                   Tests nach JSON-Plan fahren, Ergebnis und Logs in docs/.guard/lane/
   --boot           Docker-Stack vor dem Lauf starten und danach wieder stoppen
                    (nur wenn er nicht ohnehin schon laeuft)
   --boot-timeout N Sekunden auf den php-Container warten (Vorgabe: 180)
@@ -102,7 +109,7 @@ USAGE
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --project)  PROJECT_DIR="${2:-}"; shift 2 ;;
+        --project)  PROJECT_EXPLICIT=1; PROJECT_DIR="${2:-}"; shift 2 ;;
         --base)     BASE_REF="${2:-}"; shift 2 ;;
         --baseline)
             if [[ -z "${2:-}" || "$2" == -* ]]; then
@@ -114,7 +121,18 @@ while [ $# -gt 0 ]; do
         --boot)     BOOT_STACK=1; shift ;;
         --boot-timeout) BOOT_TIMEOUT="${2:-180}"; shift 2 ;;
         --boot-up-timeout) BOOT_UP_TIMEOUT="${2:-300}"; shift 2 ;;
-        --only)     ONLY_CHECKS="${2:-}"; shift 2 ;;
+        --only)
+            if [[ $# -lt 2 || "$2" == -* ]]; then
+                echo "--only erwartet Check-IDs." >&2
+                exit 2
+            fi
+            ONLY_REQUESTED=1; ONLY_CHECKS="$2"; shift 2 ;;
+        --lane-test-plan)
+            if [[ -z "${2:-}" || "$2" == -* ]]; then
+                echo "--lane-test-plan erwartet eine JSON-Datei." >&2
+                exit 2
+            fi
+            LANE_PLAN_FILE="$2"; shift 2 ;;
         --list)     LIST_ONLY=1; shift ;;
         --install-make) INSTALL_MAKE=1; shift ;;
         --timeout)  CHECK_TIMEOUT="${2:-$DEFAULT_CHECK_TIMEOUT}"; shift 2 ;;
@@ -125,6 +143,21 @@ while [ $# -gt 0 ]; do
         *) echo "Unbekannte Option: $1" >&2; usage >&2; exit 2 ;;
     esac
 done
+
+if [ -n "$LANE_PLAN_FILE" ]; then
+    if [[ "$ONLY_REQUESTED" -eq 1 || -n "$BASELINE_REF" || "$RUN_EXPENSIVE" -eq 1 ||
+          "$LIST_ONLY" -eq 1 || "$INSTALL_MAKE" -eq 1 ]]; then
+        echo "--lane-test-plan ist mit --only, --baseline, --full, --list oder --install-make nicht kombinierbar." >&2
+        exit 2
+    fi
+    # Vor dem Verzeichniswechsel lesen. NUL trennt auch leere Argumente und
+    # Argumente mit Zeilenumbrüchen, ohne Shell-Auswertung.
+    mapfile -d '' -t lane_plan < <(python3 -I "$SCRIPT_DIR/lib/guard_lane_plan.py" "$LANE_PLAN_FILE")
+    [ "${#lane_plan[@]}" -gt 0 ] || exit 2
+    LANE_PLAN_JSON="${lane_plan[0]}"
+    LANE_MODE="$(jq -er '.mode' <<< "$LANE_PLAN_JSON")" || exit 2
+    LANE_TEST_ARGV=("${lane_plan[@]:1}")
+fi
 
 if [[ -n "$BASELINE_REF" && ( "$LIST_ONLY" -eq 1 || "$INSTALL_MAKE" -eq 1 ) ]]; then
     echo "--baseline erfordert einen Prüflauf und ist mit --list oder --install-make nicht kombinierbar." >&2
@@ -150,6 +183,16 @@ fi
 command -v jq >/dev/null 2>&1 || { echo "code-guard braucht jq." >&2; exit 2; }
 
 cd "$PROJECT_DIR" 2>/dev/null || { echo "Verzeichnis nicht gefunden: $PROJECT_DIR" >&2; exit 2; }
+if [ -n "$LANE_MODE" ]; then
+    if ! LANE_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)"; then
+        echo "--lane-test-plan braucht einen Git-Worktree." >&2
+        exit 2
+    fi
+    # Ohne explizites --project gilt in einer Lane der ganze Worktree.
+    if [ "$PROJECT_EXPLICIT" -eq 0 ]; then
+        cd "$LANE_ROOT" || exit 2
+    fi
+fi
 PROJECT_DIR="$PWD"
 PROJECT_NAME="$(basename "$PROJECT_DIR")"
 
@@ -163,7 +206,16 @@ if [ -f "$PROJECT_DIR/.git" ] && [ -f "$PROJECT_DIR/.worktree.env" ]; then
     echo "Worktree-Umgebung geladen: COMPOSE_PROJECT_NAME=${COMPOSE_PROJECT_NAME:-?}" >&2
 fi
 
-GUARD_DIR="$PROJECT_DIR/docs/.guard"
+GUARD_REL="docs/.guard"
+GUARD_DIR="$PROJECT_DIR/$GUARD_REL"
+if [ -n "$LANE_MODE" ]; then
+    GUARD_REL="$GUARD_REL/lane"
+    GUARD_DIR="$LANE_ROOT/$GUARD_REL"
+    if [[ -L "$GUARD_DIR" || -L "$GUARD_DIR/logs" ]]; then
+        echo "--lane-test-plan: Ausgabeverzeichnis oder Logs sind ein symbolischer Link." >&2
+        exit 2
+    fi
+fi
 LOG_DIR="$GUARD_DIR/logs"
 RESULTS_JSON="$GUARD_DIR/results.json"
 RUNNING_CONTENT=""
@@ -977,8 +1029,13 @@ test_timeout() {
 mkdir -p "$LOG_DIR" || { echo "Kann $LOG_DIR nicht anlegen." >&2; exit 2; }
 # Der Ausgabeordner versteckt sich selbst vor Git. So verschmutzt ein Guard-Lauf
 # keinen fremden Worktree und die Projekt-.gitignore bleibt unberuehrt.
-printf '*\n' > "$GUARD_DIR/.gitignore"
-rm -f "$LOG_DIR"/*.log 2>/dev/null
+if [ -z "$LANE_MODE" ]; then
+    printf '*\n' > "$GUARD_DIR/.gitignore"
+fi
+if ! rm -f "$LOG_DIR"/*.log 2>/dev/null && [ -n "$LANE_MODE" ]; then
+    echo "Kann alte Lane-Logs in $LOG_DIR nicht entfernen." >&2
+    exit 2
+fi
 
 # Kein eigener trap mehr: cleanup() haengt bereits am EXIT und raeumt diese
 # Datei mit ab. Ein zweiter trap wuerde den ersten ersetzen und einen per
@@ -1062,14 +1119,28 @@ for def in "${CHECK_DEFS[@]}"; do
 
     if [ "$id" != "verbraucherschutz" ] && [ -n "${DISABLED_CHECKS[$id]:-}" ]; then
         note="im Projekt abgeschaltet: ${DISABLED_CHECKS[$id]}"
+        if [[ "$id" = test && ( "$LANE_MODE" = auswahl || "$LANE_MODE" = doku ) ]]; then
+            echo "Lane-Testplan ($LANE_MODE): Check test $note" >&2
+        fi
+        emit "$id" "$label" "$area" "SKIPPED" "$cmd" "" "$note" 0 0
+        print_row "SKIPPED" "$label" "$note"
+        continue
+    fi
+
+    if [[ "$id" = npm-test && "$LANE_MODE" = doku ]]; then
+        note="Lane-Testplan: Dokumentationsänderung"
         emit "$id" "$label" "$area" "SKIPPED" "$cmd" "" "$note" 0 0
         print_row "SKIPPED" "$label" "$note"
         continue
     fi
 
     if ! requirement_met "$reqs"; then
-        emit "$id" "$label" "$area" "MISSING" "$cmd" "" "$(requirement_missing_reason "$reqs")" 0 0
-        print_row "MISSING" "$label" "$(requirement_missing_reason "$reqs")"
+        note="$(requirement_missing_reason "$reqs")"
+        if [[ "$id" = test && ( "$LANE_MODE" = auswahl || "$LANE_MODE" = doku ) ]]; then
+            echo "Lane-Testplan ($LANE_MODE): Check test fehlt ($note)." >&2
+        fi
+        emit "$id" "$label" "$area" "MISSING" "$cmd" "" "$note" 0 0
+        print_row "MISSING" "$label" "$note"
         continue
     fi
 
@@ -1080,6 +1151,7 @@ for def in "${CHECK_DEFS[@]}"; do
         continue
     fi
 
+    log_rel="$GUARD_REL/logs/$id.log"
     log_file="$LOG_DIR/$id.log"
     check_start=$(date +%s)
     # Teure Checks bekommen mehr Luft als die schnellen Gates.
@@ -1091,7 +1163,12 @@ for def in "${CHECK_DEFS[@]}"; do
         this_timeout="${CHECK_TIMEOUT:-$DEFAULT_CHECK_TIMEOUT}"
     fi
     check_command=(bash -c "$cmd")
-    if [ "$id" = "npm-audit" ]; then
+    lane_test=0
+    if [[ "$id" = test && ( "$LANE_MODE" = auswahl || "$LANE_MODE" = doku ) ]]; then
+        lane_test=1
+        check_command=("${LANE_TEST_ARGV[@]}")
+        cmd="Lane-Testplan ($LANE_MODE): test_argv"
+    elif [ "$id" = "npm-audit" ]; then
         check_command=("$cmd" "$NPM_LOCKFILE_SEARCH_FAILED" "${NPM_AUDIT_BIN[@]}" -- "${NPM_LOCKFILES[@]}")
     elif [ "$id" = "compose-runtime" ]; then
         check_command=("$SCRIPT_DIR/check-compose-runtime" . --base "$BASE_REF")
@@ -1099,20 +1176,30 @@ for def in "${CHECK_DEFS[@]}"; do
         check_command=(env -u GUARD_PROFILE_OVERRIDE -u GUARD_COMPARE_FINDINGS "${check_command[@]}")
     fi
     # stdin von /dev/null: kein Check darf auf eine Eingabe warten und haengen.
-    timeout --signal=TERM --kill-after=30 "$this_timeout" \
-        "${check_command[@]}" > "$log_file" 2>&1 < /dev/null
+    (
+        if [ "$lane_test" -eq 1 ]; then
+            cd "$LANE_ROOT" || exit 1
+        fi
+        exec timeout --signal=TERM --kill-after=30 "$this_timeout" "${check_command[@]}"
+    ) > "$log_file" 2>&1 < /dev/null
     code=$?
     duration=$(( $(date +%s) - check_start ))
 
     if [ $code -eq 124 ] || [ $code -eq 137 ]; then
         status="TIMEOUT"; note="nach ${this_timeout}s abgebrochen"
+        if [[ "$lane_test" -eq 1 && "$LANE_MODE" = doku ]]; then
+            status="FAIL"
+        fi
     elif [ $code -eq 0 ]; then
         status="PASS"; note=""
+        if [[ "$lane_test" -eq 1 && "$LANE_MODE" = doku ]]; then
+            status="SKIPPED"; note="statische Vorbereitung erfolgreich"
+        fi
         if [ "$id" = "house-rules" ]; then
             note="$(sed -nE 's/^Hinweis  (\[house-rules\/[^]]+\] bewusst ausgenommen: .*)$/\1/p' "$log_file" | paste -sd ' ' -)"
         fi
         if [ "$id" = "url-sinks" ] && grep -q '^Hinweis  \[url-sinks/' "$log_file"; then
-            note="$(tail -n 1 "$log_file") Siehe docs/.guard/logs/url-sinks.log."
+            note="$(tail -n 1 "$log_file") Siehe $log_rel."
         fi
         # PHPUnit laeuft ohne Coverage-Treiber anstandslos durch und meldet Exit 0 --
         # gemessen hat es dabei nichts. Als PASS gezaehlt waere das ein Gate, das
@@ -1123,7 +1210,7 @@ for def in "${CHECK_DEFS[@]}"; do
         fi
     elif [[ "$id" = "commit-message" || "$id" = "compose-runtime" ]] && [ $code -eq 78 ]; then
         status="SKIPPED"; note="$(summarize_log "$log_file")"
-    elif [ $code -eq 77 ]; then
+    elif [ $code -eq 77 ] && ! [[ "$lane_test" -eq 1 && "$LANE_MODE" = doku ]]; then
         # Der Check konnte nicht messen (etwa: lokale Instanz laeuft nicht). Das
         # ist eine Luecke, kein Verstoss.
         status="MISSING"; note="$(summarize_log "$log_file")"
@@ -1138,11 +1225,11 @@ for def in "${CHECK_DEFS[@]}"; do
         if [[ "$ADVISORY_CHECKS" == *" $id "* ]] ||
             { [ "$id" = "web-hardening" ] && [ "$WEB_HARDENING_ADVISORY" -eq 1 ]; }; then
             status="WARN"
-            note="$(grep -c '^BEFUND' "$log_file" 2>/dev/null || echo '?') Befund(e), beratend — siehe docs/.guard/logs/$id.log"
+            note="$(grep -c '^BEFUND' "$log_file" 2>/dev/null || echo '?') Befund(e), beratend — siehe $log_rel"
             if [ "$id" = "verbraucherschutz" ] && grep -q '^BEFUND' "$log_file"; then
                 note="$(grep '^BEFUND' "$log_file" | sed -E 's/^BEFUND[[:space:]]+//' | tr '\n' ' ')"
             elif [ "$id" = "verbraucherschutz" ]; then
-                note="Prüfung fehlgeschlagen (Exit $code) — siehe docs/.guard/logs/$id.log"
+                note="Prüfung fehlgeschlagen (Exit $code) — siehe $log_rel"
             fi
         fi
     fi
@@ -1157,7 +1244,7 @@ for def in "${CHECK_DEFS[@]}"; do
         fi
     fi
 
-    emit "$id" "$label" "$area" "$status" "$cmd" "docs/.guard/logs/$id.log" "$note" "$code" "$duration"
+    emit "$id" "$label" "$area" "$status" "$cmd" "$log_rel" "$note" "$code" "$duration"
     print_row "$status" "$label" "${duration}s${note:+ · $note}"
 done
 
@@ -1253,6 +1340,7 @@ if ! jq -en \
     --argjson side_effect "$SIDE_EFFECT" \
     --rawfile side_effect_files "$SIDE_EFFECT_LIST" \
     --rawfile changed_files "$CHANGED_LIST" \
+    --slurpfile lane_test_plan <(printf '%s\n' "$LANE_PLAN_JSON") \
     --argjson counts "$(jq -n --argjson p "$n_pass" --argjson f "$n_fail" --argjson m "$n_missing" --argjson s "$n_skipped" --argjson w "$n_warn" \
         '{PASS:$p,FAIL:$f,MISSING:$m,SKIPPED:$s,WARN:$w}')" \
     --slurpfile checks <(jq -s '.' "$RESULTS_TMP") \
@@ -1262,7 +1350,9 @@ if ! jq -en \
            changed_files:($changed_files | split("\n") | map(select(length>0)))},
       side_effect:{detected:$side_effect,
                    files:($side_effect_files | split("\n") | map(select(length>0)))},
-      counts:$counts, checks:$checks[0], verdict:$verdict}' \
+      counts:$counts, checks:$checks[0], verdict:$verdict}
+     | if $lane_test_plan[0] == null then .
+       else . + {scope:"lane-staged", lane_test_plan:$lane_test_plan[0]} end' \
     > "$RESULTS_OUTPUT_TMP"; then
     echo "Kann Ergebnis-JSON nicht erzeugen; bisheriges Ergebnis bleibt erhalten." >&2
     exit 2

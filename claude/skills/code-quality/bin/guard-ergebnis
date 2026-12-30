@@ -38,6 +38,9 @@ if not inhalt.strip():
 
 try:
     ergebnis = json.loads(inhalt)
+    if isinstance(ergebnis, dict) and ergebnis.get('scope') == 'lane-staged':
+        print(f'UNGÜLTIG: {datei} enthält ein Lane-Ergebnis – Guard selbst fahren')
+        sys.exit(2)
     erzeugt = datetime.fromisoformat(ergebnis['generated_at']).timestamp()
     seiteneffekt = ergebnis.get('side_effect', {})
     checks = ergebnis.get('checks', [])

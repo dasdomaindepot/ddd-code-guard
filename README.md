@@ -202,6 +202,22 @@ ref. `--base REF` still selects the diff used for changed-file checks and can
 be supplied alongside `--baseline`. See [the comparison report](#befunde-mit-einem-git-stand-vergleichen)
 for the fields and exit behavior.
 
+`code-guard --lane-test-plan FILE` writes a separate result and per-check logs
+under `docs/.guard/lane/` in the Git worktree. The JSON plan uses `schema: 1`,
+`scope: "lane-staged"`, a `mode`, a string `reason`, a `files` object mapping
+Git-relative test paths to lists of rule names, and `test_argv`.
+
+- `voll` uses normal test detection and accepts `test_argv: null`.
+- `auswahl` runs `test_argv` directly from the Git root when the `test` check is
+  available and enabled. The frontend test check still uses normal detection.
+- `doku` runs `test_argv` as static preparation under the same test timeout
+  when the `test` check is available and enabled. Successful preparation and
+  the frontend test check are reported as skipped.
+
+The plan path is relative to the invocation directory. The worktree-wide run
+marker still applies. The option cannot be combined with `--only`, `--baseline`,
+`--full`, `--list`, or `--install-make`.
+
 | Exit code | Meaning |
 |---|---|
 | `0` | Policy met (`PASS` or `PASS_WITH_GAPS`) |

@@ -995,7 +995,10 @@ else
 
     RESULTS="docs/.guard/results.json"
     [ -f "$RESULTS" ] || { fail "code-guard hat kein $RESULTS hinterlassen."; exit 13; }
-    VERDICT="$(jq -r '.verdict // "?"' "$RESULTS")"
+    if ! VERDICT="$(jq -er 'if .scope == "lane-staged" then empty else .verdict // "?" end' "$RESULTS" 2>/dev/null)"; then
+        fail "code-guard hat kein gültiges vollständiges Ergebnis in $RESULTS hinterlassen."
+        exit 13
+    fi
     log "Verdikt: $VERDICT"
 fi
 

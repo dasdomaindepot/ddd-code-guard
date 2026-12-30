@@ -158,15 +158,22 @@ def classified(item, change, previous=None):
     }
 
 
+def read_report(path):
+    report = json.loads(path.read_text())
+    if not isinstance(report, dict) or report.get("scope") == "lane-staged":
+        raise ValueError("Vollständiges Guard-Ergebnis erwartet")
+    return report
+
+
 def main(report_file, logs, baseline_project, ref, commit, reason, output):
-    report = json.loads(report_file.read_text())
+    report = read_report(report_file)
     current, current_checks = extract(report, logs, Path(report["path"]).resolve())
     baseline, baseline_checks = {}, {}
     if not reason:
         try:
             root = Path(baseline_project).resolve()
             guard_dir = root / "docs" / ".guard"
-            baseline_report = json.loads((guard_dir / "results.json").read_text())
+            baseline_report = read_report(guard_dir / "results.json")
             baseline, baseline_checks = extract(baseline_report, guard_dir / "logs", root)
         except (OSError, ValueError, KeyError, TypeError):
             reason = "Ergebnisse der Basismessung nicht lesbar"

@@ -53,6 +53,15 @@ assert_result 2 'VERALTET: .bashrc'
 printf '{"generated_at":"2099-01-01T00:00:00+00:00","verdict":"PASS","checks":[],"side_effect":{"detected":true}}' > "$RESULT"
 assert_result 3 'UNSAFE SIDE EFFECT'
 
+mkdir -p "$PROJECT/docs/.guard/lane"
+printf '{"generated_at":"2099-01-01T00:00:00+00:00","verdict":"PASS","checks":[],"scope":"lane-staged"}\n' \
+    > "$PROJECT/docs/.guard/lane/results.json"
+cp "$PROJECT/docs/.guard/lane/results.json" "$RESULT"
+assert_result 2 '^UNGÜLTIG: .* enthält ein Lane-Ergebnis'
+jq 'del(.scope)' "$RESULT" > "$PROJECT/docs/.guard/lane/results.json"
+rm "$RESULT"
+assert_result 2 '^FEHLT: .*results.json'
+
 # A failed JSON writer must preserve the last complete result.
 printf 'test:\n\t@true\n' > "$PROJECT/Makefile"
 printf '{"generated_at":"2099-01-01T00:00:00+00:00","verdict":"PASS","checks":[]}\n' > "$RESULT"
@@ -95,7 +104,8 @@ exec 3< "$RESULT"
     cat "$TMP/writer-output" >&2
     exit 1
 }
-jq -e --arg v "$GUARD_VERSION" '.guard_version == $v and (.checks | type == "array")' "$RESULT" > /dev/null
+jq -e --arg v "$GUARD_VERSION" '.guard_version == $v and (.checks | type == "array")
+    and (has("scope") or has("lane_test_plan") | not)' "$RESULT" > /dev/null
 cmp "$TMP/previous" - <&3
 exec 3<&-
 if [ "$(stat -c '%a' "$RESULT")" != '640' ]; then

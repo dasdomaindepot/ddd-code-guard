@@ -121,3 +121,27 @@ jq -e '.baseline.status == "MISSING"
 
 test "$(git status --porcelain=v1 -uall)" = "$before"
 test "$(git rev-parse HEAD)" = "$head"
+
+# Ein Lane-Bericht kann weder den aktuellen Stand noch die Basis belegen.
+baseline_tool="$root/claude/skills/code-quality/bin/lib/guard_baseline.py"
+fixture="$work/baseline"
+mkdir -p "$fixture/docs/.guard/lane"
+jq '.scope = "lane-staged"' "$result" > "$fixture/docs/.guard/lane/results.json"
+cp "$fixture/docs/.guard/lane/results.json" "$fixture/docs/.guard/results.json"
+compare_reports() {
+    python3 -I "$baseline_tool" "$1" docs/.guard/logs "$fixture" develop "$base" "" "$work/comparison.json"
+}
+current_exit=0
+compare_reports "$fixture/docs/.guard/results.json" > "$work/stdout" 2> "$work/stderr" || current_exit=$?
+test "$current_exit" -eq 1
+grep -Fq 'Basisvergleich konnte die Guard-Ergebnisse nicht verarbeiten.' "$work/stderr"
+test ! -e "$work/comparison.json"
+for location in standard lane; do
+    test "$(compare_reports "$result")" = MISSING
+    jq -e '.baseline.status == "MISSING" and .baseline.matched_checks == 0' "$work/comparison.json" > /dev/null
+    if [ "$location" = standard ]; then
+        jq 'del(.scope) | .checks = [{id:"lint",status:"PASS",log:""}]' \
+            "$fixture/docs/.guard/results.json" > "$fixture/docs/.guard/lane/results.json"
+        rm "$fixture/docs/.guard/results.json"
+    fi
+done

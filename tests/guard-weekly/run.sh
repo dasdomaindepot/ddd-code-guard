@@ -86,6 +86,15 @@ if [ "$security" -eq 1 ]; then
     exit "${STUB_SECURITY_EXIT:-0}"
 fi
 mkdir -p "$project/docs/.guard/logs"
+if [ -n "${STUB_LANE_RESULT:-}" ]; then
+    mkdir -p "$project/docs/.guard/lane"
+    if [ "$STUB_LANE_RESULT" = standard ]; then
+        printf '{"scope":"lane-staged","verdict":"PASS","checks":[]}\n' > "$project/docs/.guard/results.json"
+    else
+        printf '{"verdict":"PASS","checks":[]}\n' > "$project/docs/.guard/lane/results.json"
+    fi
+    exit 0
+fi
 printf 'PHPStan: 3 Fehler <b>kaputt</b>\nWert aus der Umgebung: %s\n' "${STUB_LOG_VALUE:-}" > "$project/docs/.guard/logs/phpstan.log"
 cat > "$project/docs/.guard/results.json" <<'JSON'
 {"verdict":"FAIL","checks":[
@@ -293,6 +302,19 @@ run_weekly "$R" --no-commit
 expect "Exit 0" '[ "$RC" -eq 0 ]'
 expect "develop existiert" 'git -C "$R" show-ref --verify --quiet refs/heads/develop'
 expect "Meldung angelegt" 'grep -q "aus origin/main angelegt" <<<"$OUT"'
+
+echo "Lane-Ergebnis belegt keinen vollständigen Turnus"
+for location in standard lane; do
+    R="$(new_repo)"
+    STUB_LANE_RESULT="$location" run_weekly "$R" --no-commit
+    expect "Exit 13 ($location)" '[ "$RC" -eq 13 ]'
+    expect "Kein Qualitätsbericht ($location)" '[ ! -e "$R/docs/quality-report.md" ]'
+    if [ "$location" = standard ]; then
+        expect "Ungültiger Bericht gemeldet" 'grep -q "kein gültiges vollständiges Ergebnis" <<<"$OUT"'
+    else
+        expect "Fehlender Bericht gemeldet" 'grep -q "kein docs/.guard/results.json hinterlassen" <<<"$OUT"'
+    fi
+done
 
 echo "c) main und develop auseinandergelaufen -> Exit 12, Branch-Abgleich bleibt Sache des Aufrufers"
 R="$(new_repo)"
