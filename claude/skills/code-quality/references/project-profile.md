@@ -335,6 +335,13 @@ Für `<exclude-pattern>config/reference.php</exclude-pattern>` lautet
 gehören diese zum wörtlichen Ziel. Für andere G3-Befunde gilt die
 Konfigurationsdatei als Ziel.
 
+Für die von Symfony mit `secrets:generate-keys` und `secrets:set` erzeugten
+Tresordateien hat G3 eine feste Ausnahme. In `phpcs.xml` und `phpcs.xml.dist`
+ist `<exclude-pattern>config/secrets/</exclude-pattern>` ohne Eintrag im
+Projektprofil zulässig. Die Ausnahme gilt für genau diesen Musterinhalt
+einschließlich des abschließenden Schrägstrichs. Ausschlüsse wie `config/`,
+`config/secrets/*` und `config/secrets/stage/` prüft G3 weiterhin.
+
 G9 meldet jede neue Abschaltung unter dem Ziel
 `.ai/guard-profile.yml#checks_aus.<check>`. Für eine Ausnahme muss `pfad:`
 genau diesem Ziel entsprechen. Im Beispiel gilt die Ausnahme nur für

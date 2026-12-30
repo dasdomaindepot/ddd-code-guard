@@ -249,6 +249,50 @@ writef "$d" "phpcs.xml" "<?xml version=\"1.0\"?>\n<ruleset>\n    <exclude-patter
 run_script "$d" main
 expect 1 "exclude"
 
+# --- G3: nur das wörtliche Ziel für generierte Symfony-Tresordateien ---
+d="$(new_repo)"
+for config in phpcs.xml phpcs.xml.dist; do
+    writef "$d" "$config" '<ruleset><rule ref="PSR12"/></ruleset>\n'
+done
+commit_base "$d" "Basis"
+git -C "$d" checkout -q -b feature
+vault='<exclude-pattern type="relative">config/secrets/</exclude-pattern>'
+for config in phpcs.xml phpcs.xml.dist; do
+    writef "$d" "$config" "<ruleset>${vault}<rule ref=\"PSR12\"/></ruleset>\n"
+    run_script "$d" main
+    expect_not 0 "BEFUND" "Traceback"
+    git -C "$d" restore -- "$config"
+done
+
+for target in 'config/' 'config/secrets' 'config/secrets/*' 'config/*/secrets/' \
+    '/config/secrets/' 'config/secrets/stage/' 'other/config/secrets/' 'config/reference.php'; do
+    writef "$d" phpcs.xml "<ruleset><exclude-pattern>${target}</exclude-pattern><rule ref=\"PSR12\"/></ruleset>\n"
+    run_script "$d" main
+    expect 1 "BEFUND   [gate-integrity/G3] phpcs.xml:"
+done
+writef "$d" phpcs.xml "<ruleset>${vault}<rule ref=\"PSR12\"><exclude name=\"PSR12.Files\"/></rule></ruleset>\n"
+run_script "$d" main
+expect 1 "BEFUND   [gate-integrity/G3] phpcs.xml:"
+writef "$d" phpcs.xml "<ruleset>${vault}</ruleset>\n"
+run_script "$d" main
+expect 1 "BEFUND   [gate-integrity/G3] phpcs.xml:" "Eintrag entfernt"
+
+# Ein vorhandener Tresorausschluss darf beim Ersetzen keinen anderen Ausschluss verdecken.
+writef "$d" phpcs.xml "<ruleset>${vault}</ruleset>\n"
+commit_base "$d" "Tresorausschluss"
+writef "$d" phpcs.xml '<ruleset><exclude-pattern>config/</exclude-pattern></ruleset>\n'
+run_script "$d" HEAD
+expect 1 "BEFUND   [gate-integrity/G3] phpcs.xml:"
+
+# Auch beim gleichzeitigen Austausch eines bestehenden Ausschlusses bleibt G3 wirksam.
+commit_base "$d" "Vorhandener Ausschluss"
+writef "$d" phpcs.xml "<ruleset>${vault}<exclude-pattern>src/</exclude-pattern></ruleset>\n"
+run_script "$d" HEAD
+expect 1 "BEFUND   [gate-integrity/G3] phpcs.xml:"
+git -C "$d" restore -- phpcs.xml
+run_script "$d" HEAD
+expect_not 0 "BEFUND" "Traceback"
+
 # --- G4: mehr <exclude> in der PHPUnit-Konfiguration → Befund; weniger → ok
 d="$(new_repo)"
 writef "$d" "phpunit.xml.dist" "<phpunit><testsuites><testsuite name=\"u\"><directory>tests</directory></testsuite></testsuites></phpunit>\n"
