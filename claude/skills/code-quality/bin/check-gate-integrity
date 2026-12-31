@@ -222,7 +222,7 @@ def git_paths(project: str, *args):
 
 
 def git_renames(project, command, *args):
-    fields = git_checked(project, command, "-z", "-M", "--diff-filter=R", "--name-status", *args).split(b"\0")
+    fields = git_checked(project, command, "--relative", "-z", "-M", "--diff-filter=R", "--name-status", *args).split(b"\0")
     return {os.fsdecode(new): os.fsdecode(old) for old, new in zip(fields[1::3], fields[2::3])}
 
 
@@ -231,7 +231,7 @@ def collect_changed(project: str, base: str):
 
     Tupel (pfad, vorher_text, nachher_text, hinzugefügte_zeilen).
     """
-    diff_names = git_paths(project, "diff", "--name-only", "-z", base, "--")
+    diff_names = git_paths(project, "diff", "--relative", "--name-only", "-z", base, "--")
     unversioned = git_paths(project, "ls-files", "--others", "--exclude-standard", "-z")
 
     entries = {}
@@ -254,10 +254,10 @@ def collect_changed(project: str, base: str):
             continue
         before = ""
         if not unv:
-            before = git_run(project, ["show", f"{base}:{path}"])
+            before = git_run(project, ["show", f"{base}:./{path}"])
             old = config_renames.get(path)
             if old and any(rule_covers(rule, old) and rule_covers(rule, path) for rule in ("G1", "G4")):
-                before = git_run(project, ["show", f"{base}:{old}"])
+                before = git_run(project, ["show", f"{base}:./{old}"])
         after = read_file(os.path.join(project, path))
         after = after if after is not None else ""
         if unv:
@@ -1414,16 +1414,15 @@ def part_g10(project: str, base: str, head: str) -> None:
     global RULE
     RULE = "G10"
     # Ohne Rename-Erkennung bleiben alter und neuer Pfad für die Prüfung sichtbar.
-    paths = git_run(project, [
-        "diff", "--name-only", "-z", "--no-renames", base, head, "--",
+    paths = git_paths(
+        project, "diff", "--relative", "--name-only", "-z", "--no-renames", base, head, "--",
         ":(glob)CHANGELOG.md", ":(glob)docs/quality-report.md", ":(glob)docs/.guard/**",
-    ])
-    for path in paths.rstrip("\0").split("\0"):
-        if path:
-            shown = path if path.isprintable() else repr(path)
-            message = f"{shown}: verbotener Dateipfad im Commit-Diff"
-            finding(message, path)
-            exception_targets[_rid() + message] = [path]
+    )
+    for path in paths:
+        shown = path if path.isprintable() else repr(path)
+        message = f"{shown}: verbotener Dateipfad im Commit-Diff"
+        finding(message, path)
+        exception_targets[_rid() + message] = [path]
 
 
 # --- Zuordnung von Commit-Ausnahmen ------------------------------------
@@ -2403,14 +2402,16 @@ def main() -> int:
         "--grep=^Guard-Ausnahme:", f"{base}..{head}",
     ).decode("ascii").splitlines()))
 
+    invalid = profile.initial()
     try:
         items = collect_changed(project, base)
         # Bei einer erkannten Umbenennung kann im normalen Diff nur das Ziel
         # stehen. G3 braucht auch den Quellpfad für die Suche nach dem Vorgänger.
         removed_phpcs = git_paths(
-            project, "diff", "--no-renames", "--diff-filter=D", "--name-only", "-z", base, "--",
+            project, "diff", "--relative", "--no-renames", "--diff-filter=D", "--name-only", "-z", base, "--",
             *(f":(glob)**/{name}" for name in PHPCS_CONFIGS),
         )
+        part_g10(project, base, head)
     except UnprovenException as error:
         print(f"Geänderte Pfade nicht ermittelbar: {error}", file=sys.stderr)
         return 2
@@ -2418,8 +2419,6 @@ def main() -> int:
     checked_phpcs = set()
     xml_errors = set()
     reported_phpcs = {}
-    invalid = profile.initial()
-    part_g10(project, base, head)
     if not items and not results and not phpcs_paths:
         if invalid:
             return 1

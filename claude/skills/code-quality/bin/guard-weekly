@@ -90,10 +90,7 @@ SECURITY_ENGINE="guard"
 # ohne diese Liste braeche der Turnus auf einem zweiten Rechner in jedem
 # einzelnen Projekt sofort ab.
 #
-# Sicher ist das, weil der Turnus nur den jeweiligen Report und beim
-# Sicherheitslauf ggf. dessen .gitignore zum Commit vormerkt.
-# Und einen Branchwechsel, der eine solche Aenderung ueberschreiben wuerde,
-# verweigert git von sich aus.
+# Vorgemerkte Änderungen bleiben auch für passende Muster eine Sperre.
 IGNORE_DIRTY=(".env" ".env.local" ".env.*.local" "*.bak" "*.bak-*" "*.bak.*")
 
 usage() {
@@ -239,19 +236,54 @@ is_ignored_path() {
     return 1
 }
 
-# Geaenderte Pfade im Worktree, ohne die eigene Guard-Ablage. `--ignored-too`
-# nimmt die bewusst geduldeten Dateien mit auf, sonst bleiben sie draussen.
-dirty_paths() {
-    local with_ignored="${1:-}" line path
-    while IFS= read -r line; do
-        [ -n "$line" ] || continue
-        path="${line:3}"
-        case "$path" in docs/.guard*) continue ;; esac
-        if [ "$with_ignored" != "--ignored-too" ] && is_ignored_path "$path"; then
+# Porcelain meldet Pfade ab der Repo-Wurzel. Änderungen außerhalb des
+# Projekts sperren weiterhin den Branchwechsel und werden nie zurückgesetzt.
+read_dirty_paths() {
+    local list entry path prefix cdup
+    DIRTY_PATHS=()
+    TOLERATED_PATHS=()
+    TOLERATED_TRACKED=()
+    if ! prefix="$(git rev-parse --show-prefix 2>/dev/null)" ||
+       ! cdup="$(git rev-parse --show-cdup 2>/dev/null)" ||
+       ! list="$(mktemp)"; then
+        fail "Git-Status kann nicht ermittelt werden."
+        return 13
+    fi
+    if ! git status --porcelain=v1 -z --no-renames -uall > "$list" 2>/dev/null; then
+        rm -f -- "$list"
+        fail "Git-Status kann nicht ermittelt werden."
+        return 13
+    fi
+    while IFS= read -r -d '' entry; do
+        path="${entry:3}"
+        if [[ "$path" != "$prefix"* ]]; then
+            DIRTY_PATHS+=("$cdup$path")
             continue
         fi
-        printf '%s\n' "$path"
-    done < <(git status --porcelain -uall 2>/dev/null)
+        path="${path#"$prefix"}"
+        case "$path" in docs/.guard*) continue ;; esac
+        # Vorgemerkte Änderungen dürfen nicht in den Report-Commit gelangen.
+        if [[ "$entry" == " "* || "$entry" == "?? "* ]] && is_ignored_path "$path"; then
+            TOLERATED_PATHS+=("$path")
+            if [[ "$entry" != "?? "* ]]; then
+                TOLERATED_TRACKED+=("$path")
+            fi
+        else
+            DIRTY_PATHS+=("$path")
+        fi
+    done < "$list" || {
+        rm -f -- "$list"
+        fail "Git-Status kann nicht gelesen werden."
+        return 13
+    }
+    rm -f -- "$list"
+}
+
+print_paths() {
+    local path
+    for path in "$@"; do
+        printf '%s\n' "${path//$'\n'/\\n}"
+    done
 }
 
 # ------------------------------------------------------------- Frontmatter ---
@@ -387,17 +419,16 @@ if [ "$DO_STATUS" -eq 1 ]; then
     else
         echo "Report:       $TARGET_BRANCH gibt es noch nicht — ein Lauf wuerde ihn anlegen"
     fi
-    dirty="$(dirty_paths)"
-    tolerated="$(dirty_paths --ignored-too | grep -vxF "${dirty:-__nichts__}" 2>/dev/null || true)"
-    if [ -n "$dirty" ]; then
+    read_dirty_paths || exit $?
+    if [ "${#DIRTY_PATHS[@]}" -ne 0 ]; then
         echo "Worktree:     NICHT sauber — ein Lauf wuerde abbrechen:"
-        printf '%s\n' "$dirty" | sed 's/^/              /'
+        print_paths "${DIRTY_PATHS[@]}" | sed 's/^/              /'
     else
         echo "Worktree:     sauber"
     fi
-    if [ -n "$tolerated" ]; then
+    if [ "${#TOLERATED_PATHS[@]}" -ne 0 ]; then
         echo "Geduldet:     weicht ab, blockiert aber nicht:"
-        printf '%s\n' "$tolerated" | sed 's/^/              /'
+        print_paths "${TOLERATED_PATHS[@]}" | sed 's/^/              /'
     fi
     exit 0
 fi
@@ -409,15 +440,14 @@ log "guard-weekly $VERSION — $PROJECT_NAME"
 # 1. Der Worktree gehoert dem Menschen, nicht dem Turnus. Ein Turnuslauf, der hier den Branch
 #    wechselt, waehrend etwas Uncommittetes herumliegt, ist ein Datenverlust —
 #    deshalb ist das die erste und haerteste Sperre.
-DIRTY="$(dirty_paths)"
-if [ -n "$DIRTY" ]; then
+read_dirty_paths || exit $?
+if [ "${#DIRTY_PATHS[@]}" -ne 0 ]; then
     fail "Der Worktree ist nicht sauber. Es wird nichts angefasst."
-    printf '%s\n' "$DIRTY" | sed 's/^/    /' >&2
+    print_paths "${DIRTY_PATHS[@]}" | sed 's/^/    /' >&2
     exit 10
 fi
-TOLERATED="$(dirty_paths --ignored-too | grep -vxF "${DIRTY:-__nichts__}" 2>/dev/null || true)"
-if [ -n "$TOLERATED" ]; then
-    log "Geduldete Abweichungen (blockieren nicht): $(printf '%s' "$TOLERATED" | tr '\n' ' ')"
+if [ "${#TOLERATED_PATHS[@]}" -ne 0 ]; then
+    log "Geduldete Abweichungen (blockieren nicht): $(print_paths "${TOLERATED_PATHS[@]}" | tr '\n' ' ')"
 fi
 
 ORIGINAL_BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null)"
@@ -437,40 +467,45 @@ TOLERATED_SAVED=()
 # nicht per `git stash`: ein Stash ueberlebt einen Abbruch und liegt dann
 # unbemerkt im Repo herum.
 preserve_tolerated() {
-    local line path
-    while IFS= read -r line; do
-        [ -n "$line" ] || continue
-        path="${line:3}"
-        case "$path" in docs/.guard*) continue ;; esac
-        is_ignored_path "$path" || continue
-        # Nur getrackte Dateien stehen dem Branchwechsel im Weg.
-        git ls-files --error-unmatch -- "$path" >/dev/null 2>&1 || continue
-
-        [ -n "$PRESERVE_DIR" ] || PRESERVE_DIR="$(mktemp -d)"
-        mkdir -p "$PRESERVE_DIR/$(dirname "$path")"
-        cp -p "$path" "$PRESERVE_DIR/$path" || continue
-        # Vor dem Zurücksetzen vermerken: Ein Signal dazwischen beendet das
-        # Script, und die Datei muss trotzdem zurückkommen.
+    local path
+    read_dirty_paths || return $?
+    if [ "${#DIRTY_PATHS[@]}" -ne 0 ]; then
+        fail "Der Worktree hat sich vor dem Branchwechsel geändert."
+        return 10
+    fi
+    for path in "${TOLERATED_TRACKED[@]}"; do
+        if [ -z "$PRESERVE_DIR" ]; then
+            PRESERVE_DIR="$(mktemp -d)" || { fail "Sicherung konnte nicht angelegt werden."; return 13; }
+        fi
+        if ! mkdir -p -- "$PRESERVE_DIR/$(dirname -- "$path")" ||
+           ! cp -pP -- "$path" "$PRESERVE_DIR/$path"; then
+            fail "Geduldete Datei konnte nicht gesichert werden: $path"
+            return 13
+        fi
+        # Vor dem Zurücksetzen vermerken, damit auch ein Signal die Datei zurückholt.
         TOLERATED_SAVED+=("$path")
-        git checkout --quiet -- "$path" || continue
-    done < <(git status --porcelain -uall 2>/dev/null)
+        git checkout --quiet -- ":(literal)$path" || { fail "Geduldete Datei konnte nicht zurückgesetzt werden: $path"; return 13; }
+    done
 
     [ ${#TOLERATED_SAVED[@]} -eq 0 ] \
         || log "Beiseite gelegt fuer den Branchwechsel: ${TOLERATED_SAVED[*]}"
 }
 
 restore_tolerated() {
-    [ ${#TOLERATED_SAVED[@]} -gt 0 ] || return 0
-    local path
+    [ -n "$PRESERVE_DIR" ] || return 0
+    local path failed=0
     for path in "${TOLERATED_SAVED[@]}"; do
-        [ -f "$PRESERVE_DIR/$path" ] || continue
-        cp -p "$PRESERVE_DIR/$path" "$path" \
-            || fail "Konnte $path nicht zurueckschreiben — die Sicherung liegt in $PRESERVE_DIR."
+        if ! cp -pP --remove-destination -- "$PRESERVE_DIR/$path" "$path"; then
+            fail "Konnte $path nicht zurueckschreiben — die Sicherung liegt in $PRESERVE_DIR."
+            failed=1
+        fi
     done
-    log "Zurueckgeschrieben: ${TOLERATED_SAVED[*]}"
-    TOLERATED_SAVED=()
-    rm -rf "$PRESERVE_DIR"
+    if [ "$failed" -eq 0 ]; then
+        [ "${#TOLERATED_SAVED[@]}" -eq 0 ] || log "Zurueckgeschrieben: ${TOLERATED_SAVED[*]}"
+        rm -rf -- "$PRESERVE_DIR"
+    fi
     PRESERVE_DIR=""
+    return "$failed"
 }
 
 # Committet den Report und ggf. die Sicherheits-.gitignore, aber nur, wenn
@@ -486,20 +521,28 @@ commit_report() {
         return 0
     fi
 
-    local unexpected
-    unexpected="$(dirty_paths | while IFS= read -r path; do
-        [ "$path" = "$REPORT" ] && continue
-        [ -n "$extra" ] && [ "$path" = "$extra" ] && continue
-        printf '%s\n' "$path"
-    done)"
-    if [ -n "$unexpected" ]; then
+    local path report_changed=0
+    local -a unexpected=()
+    read_dirty_paths || return $?
+    for path in "${DIRTY_PATHS[@]}"; do
+        if [ "$path" = "$REPORT" ] || [ "$path" = "$extra" ]; then
+            report_changed=1
+        else
+            unexpected+=("$path")
+        fi
+    done
+    if [ "${#unexpected[@]}" -ne 0 ]; then
         fail "Ausser dem Report haben sich weitere Dateien geaendert — es wird nichts committed:"
-        printf '%s\n' "$unexpected" | sed 's/^/    /' >&2
+        print_paths "${unexpected[@]}" | sed 's/^/    /' >&2
         return 15
     fi
 
-    if ! dirty_paths --ignored-too | grep -qxF -- "$REPORT" \
-        && { [ -z "$extra" ] || ! dirty_paths --ignored-too | grep -qxF -- "$extra"; }; then
+    for path in "${TOLERATED_PATHS[@]}"; do
+        if [ "$path" = "$REPORT" ] || [ "$path" = "$extra" ]; then
+            report_changed=1
+        fi
+    done
+    if [ "$report_changed" -eq 0 ]; then
         log "Der Report ist unveraendert — nichts zu committen."
         return 0
     fi
@@ -532,7 +575,7 @@ restore_branch() {
     [ "$now" = "$ORIGINAL_BRANCH" ] && return 0
     log "Zurueck auf $ORIGINAL_BRANCH."
     git checkout --quiet "$ORIGINAL_BRANCH" 2>/dev/null \
-        || fail "Konnte nicht auf $ORIGINAL_BRANCH zurueckwechseln — bitte selbst nachsehen."
+        || { fail "Konnte nicht auf $ORIGINAL_BRANCH zurueckwechseln — bitte selbst nachsehen."; return 13; }
 }
 
 # Der Report bleibt im Todo-Modus und nach einem Signal nie im Baum stehen: der
@@ -623,7 +666,10 @@ cleanup() {
     fi
     [ -z "$AUDIT_LOG" ] || rm -f "$AUDIT_LOG"
     restore_audit_files
-    restore_branch
+    if ! restore_branch; then
+        [ -z "$PRESERVE_DIR" ] || fail "Die Sicherung liegt in $PRESERVE_DIR."
+        return 13
+    fi
     restore_tolerated
 }
 
@@ -634,18 +680,24 @@ interrupted() {
     fail "Signal $1 erhalten — der Turnus wird beendet und räumt auf."
     # Ein schon geschriebener, noch nicht committeter Report sperrte den nächsten
     # Lauf. Während des Audits setzt ihn die Sicherung der Audit-Dateien zurück.
-    if [ -z "$AUDIT_RUN" ] && grep -qxF -- "$REPORT" <<<"$(dirty_paths)"; then
-        discard_report
+    local path
+    if [ -z "$AUDIT_RUN" ] && read_dirty_paths; then
+        for path in "${DIRTY_PATHS[@]}"; do
+            if [ "$path" = "$REPORT" ]; then
+                discard_report
+                break
+            fi
+        done
     fi
     cleanup
     trap - EXIT "$1"
     kill -s "$1" "$$"
 }
-trap cleanup EXIT
+trap 'cleanup || exit 13' EXIT
 trap 'interrupted INT' INT
 trap 'interrupted TERM' TERM
 
-preserve_tolerated
+preserve_tolerated || exit $?
 
 # --------------------------------------------------------------- Zielbranch ---
 #
@@ -826,6 +878,42 @@ read_report_verdict() {
     fi
 }
 
+reset_side_effects() {
+    local path tracked
+    local -a affected=() tolerated=() to_reset=()
+    read_dirty_paths || return $?
+    for path in "${DIRTY_PATHS[@]}"; do
+        [ "$path" != "$REPORT" ] || continue
+        case "$path" in
+            ../*) fail "Seiteneffekt außerhalb des Projekts: $path"; return 15 ;;
+        esac
+        affected+=("$path")
+    done
+    for path in "${TOLERATED_PATHS[@]}"; do
+        [ "$path" = "$REPORT" ] || tolerated+=("$path")
+    done
+    SIDE_EFFECT_FILES="$(print_paths "${affected[@]}")"
+    SIDE_EFFECT_TOLERATED="$(print_paths "${tolerated[@]}")"
+    for path in "${affected[@]}"; do
+        if ! tracked="$(git ls-files -- ":(literal)$path" 2>/dev/null)"; then
+            fail "Versionierte Pfade können nicht ermittelt werden."
+            return 13
+        fi
+        if [ -n "$tracked" ]; then
+            to_reset+=("$path")
+        else
+            log "Bleibt liegen (ungetrackt): $path"
+        fi
+    done
+    for path in "${to_reset[@]}"; do
+        if ! git checkout --quiet -- ":(literal)$path"; then
+            fail "Seiteneffekt konnte nicht zurückgesetzt werden: $path"
+            return 15
+        fi
+        log "Zurückgesetzt: $path"
+    done
+}
+
 SIDE_EFFECT_FILES=""
 SIDE_EFFECT_TOLERATED=""    # zusätzlich die geduldeten Dateien, die nach Exit 3 abweichen
 if [ "$SECURITY_AUDIT" -eq 1 ]; then
@@ -896,17 +984,8 @@ if [ "$SECURITY_AUDIT" -eq 1 ]; then
                   # später selbst ein Todo; die getrackten Dateien gehen auf
                   # den committeten Stand zurück — sonst bliebe jeder weitere
                   # Lauf an der Dirty-Sperre hängen, ohne dass es jemand merkt.
-                  SIDE_EFFECT_FILES="$(dirty_paths | grep -vx -- "$REPORT" || true)"
-                  SIDE_EFFECT_TOLERATED="$(dirty_paths --ignored-too | grep -vxF -- "$REPORT" || true)"
                   log "Sicherheits-Tiefenprüfung meldet UNSAFE SIDE EFFECT — Todo-Modus: wird ein Todo, getrackte Dateien werden zurückgesetzt."
-                  while IFS= read -r se_path; do
-                      [ -n "$se_path" ] || continue
-                      if git ls-files --error-unmatch -- "$se_path" >/dev/null 2>&1; then
-                          git checkout --quiet -- "$se_path" && log "Zurückgesetzt: $se_path"
-                      else
-                          log "Bleibt liegen (ungetrackt): $se_path"
-                      fi
-                  done <<<"$SIDE_EFFECT_FILES"
+                  reset_side_effects || exit $?
               else
                   fail "Sicherheits-Tiefenprüfung meldet UNSAFE SIDE EFFECT — der Lauf hat den Worktree verändert. Nichts wird committed."
                   exit 15
@@ -968,17 +1047,8 @@ else
                   # Worktree war vor dem Lauf sauber, alles jetzt Abweichende
                   # stammt also aus dem Lauf. Neue, ungetrackte Dateien bleiben
                   # liegen: loeschen ist hier nicht Sache des Turnus.
-                  SIDE_EFFECT_FILES="$(dirty_paths | grep -vx -- "$REPORT" || true)"
-                  SIDE_EFFECT_TOLERATED="$(dirty_paths --ignored-too | grep -vxF -- "$REPORT" || true)"
-                  log "code-guard meldet UNSAFE SIDE EFFECT — Todo-Modus: wird ein Todo, getrackte Dateien werden zurueckgesetzt."
-                  while IFS= read -r se_path; do
-                      [ -n "$se_path" ] || continue
-                      if git ls-files --error-unmatch -- "$se_path" >/dev/null 2>&1; then
-                          git checkout --quiet -- "$se_path" && log "Zurueckgesetzt: $se_path"
-                      else
-                          log "Bleibt liegen (ungetrackt): $se_path"
-                      fi
-                  done <<<"$SIDE_EFFECT_FILES"
+                  log "code-guard meldet UNSAFE SIDE EFFECT — Todo-Modus: wird ein Todo, getrackte Dateien werden zurückgesetzt."
+                  reset_side_effects || exit $?
               else
                   fail "code-guard meldet UNSAFE SIDE EFFECT — der Lauf hat den Worktree veraendert. Nichts wird committed."
                   exit 15

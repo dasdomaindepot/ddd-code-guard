@@ -46,7 +46,8 @@ import re
 import json
 import subprocess
 import sys
-from diff_lines import added_lines as shared_added_lines, base_commit
+from diff_lines import base_commit, lines_from_diff
+from lib.git_paths import GitPathsError, git_paths
 from lib.guard_profile import FileExclusions
 
 EXCLUSIONS = None
@@ -154,8 +155,14 @@ def is_excluded(path: str) -> bool:
 
 def added_from_diff(project: str, base: str, path: str):
     """Zeilennummern (1-gezählt, nachher) der hinzugefügten Zeilen eines Diffs."""
-    return sorted(shared_added_lines(project, base, path,
-                                     read_file(os.path.join(project, path)) or ""))
+    try:
+        diff = subprocess.run(
+            ["git", "diff", "-U0", "--relative", base, "--", f":(literal){path}"],
+            cwd=project, capture_output=True, check=True, encoding="utf-8", errors="replace",
+        ).stdout
+    except (OSError, subprocess.CalledProcessError):
+        raise GitPathsError("Git-Fehler beim Ermitteln der geänderten Zeilen") from None
+    return sorted(lines_from_diff(diff))
 
 
 def changed_files(project: str, base: str):
@@ -163,18 +170,11 @@ def changed_files(project: str, base: str):
 
     Tupel (pfad, vorher_text, nachher_text, zeilen_hinzugefgt).
     """
-    diff_names = git_run(project, ["diff", "--name-only", base])
-    unversioned = git_run(project, ["ls-files", "--others", "--exclude-standard"])
+    diff_names = git_paths(project, "diff", "--relative", "--name-only", base, "--")
+    unversioned = git_paths(project, "ls-files", "--others", "--exclude-standard")
 
-    entries = {}
-    for line in diff_names.splitlines():
-        p = line.strip()
-        if p and not is_excluded(p):
-            entries[p] = False
-    for line in unversioned.splitlines():
-        p = line.strip()
-        if p and not is_excluded(p):
-            entries[p] = True
+    entries = {path: False for path in diff_names if not is_excluded(path)}
+    entries.update((path, True) for path in unversioned if not is_excluded(path))
 
     items = []
     for path, unv in entries.items():
@@ -182,7 +182,7 @@ def changed_files(project: str, base: str):
             continue
         before = ""
         if not unv:
-            before = git_run(project, ["show", f"{base}:{path}"])
+            before = git_run(project, ["show", f"{base}:./{path}"])
         after = read_file(os.path.join(project, path))
         after = after if after is not None else ""
         if unv:
@@ -582,7 +582,11 @@ def main() -> int:
         print(f"{project}: kein src/ — nicht messbar", file=sys.stderr)
         return 77
 
-    analyze(project, base)
+    try:
+        analyze(project, base)
+    except GitPathsError as error:
+        print(f"Geänderte Pfade nicht ermittelbar: {error}", file=sys.stderr)
+        return 2
     EXCLUSIONS.announce()
 
     nfind = sum(1 for t, _ in output if t == "finding")

@@ -26,6 +26,10 @@ def added_lines(project, base, path, text):
     if path in git(project, "ls-files", "--others", "--exclude-standard", "-z").split("\0"):
         return set(range(1, len(text.splitlines()) + 1))
     out = git(project, "diff", "-U0", base, "--", path)
+    return lines_from_diff(out)
+
+
+def lines_from_diff(out):
     added = set()
     cur = None
     for line in out.splitlines():

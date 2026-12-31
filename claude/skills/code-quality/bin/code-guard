@@ -621,18 +621,41 @@ fi
 
 # Dateilisten landen in temporaeren Dateien, nie in Variablen: in einem grossen
 # Repo sprengen sie sonst die Argumentliste von jq.
-CHANGED_LIST="$(mktemp)"
-SIDE_EFFECT_LIST="$(mktemp)"
+CHANGED_LIST="$(mktemp)" || exit 2
+SIDE_EFFECT_LIST="$(mktemp)" || exit 2
 MAX_LISTED_FILES=500
 
-if [ $IS_GIT -eq 1 ]; then
-    {
-        [ -n "$BASE_REF" ] && git diff --name-only "$BASE_REF"...HEAD 2>/dev/null
-        git diff --name-only HEAD 2>/dev/null
-        git ls-files --others --exclude-standard . 2>/dev/null
-    } | grep -v 'docs/\.guard' | sort -u | head -n "$MAX_LISTED_FILES" > "$CHANGED_LIST"
+changed_paths() {
+    if [ -n "$BASE_REF" ]; then
+        git diff --relative --name-only -z "$BASE_REF"...HEAD -- || return 1
+    fi
+    if [ -n "$GIT_COMMIT" ]; then
+        git diff --relative --name-only -z HEAD -- || return 1
+    else
+        # Ein neu initialisiertes Repo hat noch keinen HEAD.
+        git diff --relative --name-only -z --cached -- || return 1
+        git diff --relative --name-only -z -- || return 1
+    fi
+    git ls-files --others --exclude-standard -z -- .
+}
+
+CHANGED_COUNT=0
+if [ "$IS_GIT" -eq 1 ]; then
+    if ! changed_paths 2>/dev/null | sort -zu | (
+        count=0
+        while IFS= read -r -d '' path; do
+            case "$path" in *docs/.guard*) continue ;; esac
+            if [ "$count" -lt "$MAX_LISTED_FILES" ]; then
+                printf '%s\0' "$path"
+                count=$((count + 1))
+            fi
+        done
+    ) > "$CHANGED_LIST"; then
+        echo "Kann geänderte Git-Pfade nicht ermitteln." >&2
+        exit 2
+    fi
+    CHANGED_COUNT="$(tr -cd '\000' < "$CHANGED_LIST" | wc -c)"
 fi
-CHANGED_COUNT=$(grep -c . "$CHANGED_LIST" 2>/dev/null || echo 0)
 
 # ------------------------------------------------------------- Check-Tabelle --
 #
@@ -978,14 +1001,16 @@ filtered_worktree_status() (
 )
 
 worktree_status_summary() {
-    if [ "${#GENERATED_FILES[@]}" -eq 0 ]; then
-        worktree_status -uall
-    else
-        local entry
-        filtered_worktree_status -uall | while IFS= read -r -d '' entry; do
-            printf '%s%q\n' "${entry:0:3}" "${entry:3}"
-        done
-    fi
+    local entry path
+    filtered_worktree_status -uall | while IFS= read -r -d '' entry; do
+        # Eine Zeile je Eintrag für sort/comm. Escape auch den Backslash,
+        # damit ein echter Zeilenumbruch von einem literalen \n unterscheidbar bleibt.
+        path="${entry:3}"
+        path="${path//\\/\\\\}"
+        path="${path//$'\n'/\\n}"
+        path="${path//$'\r'/\\r}"
+        printf '%s%s\n' "${entry:0:3}" "$path"
+    done
 }
 
 # NUL-getrennte Pfade erlauben auch Zeilenumbrüche in Dateinamen.
@@ -1353,7 +1378,7 @@ if ! jq -en \
     '{schema:($schema|tonumber), guard_version:$version, project:$project, path:$path,
       generated_at:$generated_at, duration_s:$duration, expensive_checks_run:$expensive,
       git:{branch:$branch, commit:$commit, base_ref:$base_ref,
-           changed_files:($changed_files | split("\n") | map(select(length>0)))},
+           changed_files:($changed_files | split("\u0000") | map(select(length>0)))},
       side_effect:{detected:$side_effect,
                    files:($side_effect_files | split("\n") | map(select(length>0)))},
       counts:$counts, checks:$checks[0], verdict:$verdict}

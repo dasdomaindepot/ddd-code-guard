@@ -851,26 +851,44 @@ def git_history(project):
     Zeile ist eingerückt, damit Commit-Texte keine Abschnittsgrenze vortäuschen.
     """
     try:
-        raw = git(project, "log", "--no-merges", "--no-show-signature", "--date=short", "--name-only",
-                  "--format=%x00%h%x00%ad%x00%s%x00%b%x00")
+        raw = git(project, "log", "--no-merges", "--no-show-signature", "--date=short",
+                  "--relative", "--name-only", "-z", "--format=tformat:%x00%h%x00%ad%x00%s%x00%b")
         shallow = git(project, "rev-parse", "--is-shallow-repository").strip() == b"true"
     except (OSError, subprocess.CalledProcessError):
         raise ValueError("Git-Historie nicht lesbar; Stufe historie kann nicht laufen") from None
-    fields = raw.decode("utf-8", "replace").split("\0")[1:]
-    commits = [fields[index:index + 5] for index in range(0, len(fields), 5)]
-    if not commits or len(commits[-1]) != 5:
-        raise ValueError("Git-Historie leer oder unvollständig; Stufe historie kann nicht laufen")
+    fields = iter(raw.split(b"\0"))
+    commits = []
+    # Ein leeres Feld leitet den nächsten Commit ein. Die vier Metadatenfelder
+    # können leer sein, und nur der erste Dateiname trägt Gits Trennzeilenumbruch.
+    if next(fields, None) != b"":
+        raise ValueError("Git-Historie unvollständig; Stufe historie kann nicht laufen")
+    while True:
+        header = [next(fields, None) for _ in range(4)]
+        if header[0] is None:  # Terminator nach dem letzten Commit
+            break
+        if not header[0] or None in header:
+            raise ValueError("Git-Historie unvollständig; Stufe historie kann nicht laufen")
+        names = []
+        for field in fields:
+            if not field:
+                break
+            names.append(os.fsdecode(field if names else field.removeprefix(b"\n")))
+        commits.append((*[field.decode("utf-8", "replace") for field in header], names))
+    if not commits:
+        raise ValueError("Git-Historie leer; Stufe historie kann nicht laufen")
     entries, size, detailed = [], 0, 0
     for commit, day, subject, body, names in commits:
         line = f"  {commit} {day} {shorten(subject, 200)}\n"
         entry = line
         if detailed == len(entries):
-            files = [shorten(name, 160) for name in names.split("\n") if name.strip()]
+            files = [re.sub(r"[\x00-\x1f\x7f\udc80-\udcff]", lambda match: ascii(match[0])[1:-1], name)
+                     for name in names[:8]]
+            files = [name if len(name) <= 160 else name[:159] + "…" for name in files]
             if body.strip():
                 entry += f"    {shorten(body, 400)}\n"
             if files:
-                more = f" und {len(files) - 8} weitere" if len(files) > 8 else ""
-                entry += f"    Dateien: {', '.join(files[:8])}{more}\n"
+                more = f" und {len(names) - 8} weitere" if len(names) > 8 else ""
+                entry += f"    Dateien: {', '.join(files)}{more}\n"
             if size + len(entry.encode()) <= HISTORY_DETAIL_LIMIT:
                 detailed += 1
             else:

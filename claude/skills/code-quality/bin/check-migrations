@@ -42,6 +42,7 @@ import os
 import re
 import subprocess
 import sys
+from lib.git_paths import GitPathsError, git_paths
 from lib.guard_profile import FileExclusions
 
 EXCLUSIONS = None
@@ -150,25 +151,15 @@ def is_migration(path: str) -> bool:
     return path.startswith("migrations/") and path.endswith(".php")
 
 
-def new_migrations(project: str, base: str):
+def new_migrations(project: str, base: str, unversioned):
     """Relative Pfade der neuen Migrationen (gegen base added + unversioniert).
 
     Tupel (pfad, unversioniert, text).
     """
-    added = git_run(project, ["diff", "--name-only", "--diff-filter=A", base])
-    unversioned = git_run(
-        project, ["ls-files", "--others", "--exclude-standard", "migrations"]
-    )
+    added = git_paths(project, "diff", "--relative", "--name-only", "--diff-filter=A", base, "--", "migrations")
 
-    entries = {}
-    for line in added.splitlines():
-        p = line.strip()
-        if p and is_migration(p):
-            entries[p] = False
-    for line in unversioned.splitlines():
-        p = line.strip()
-        if p and is_migration(p):
-            entries[p] = True
+    entries = {path: False for path in added if is_migration(path)}
+    entries.update((path, True) for path in unversioned if is_migration(path))
 
     items = []
     for path, unv in entries.items():
@@ -462,21 +453,16 @@ def main() -> int:
         return 77
     base = base_out
 
-    tracked = git_run(project, ["ls-files", "migrations"]).splitlines()
-    unversioned = git_run(
-        project, ["ls-files", "--others", "--exclude-standard", "migrations"]
-    ).splitlines()
-    tracked = [x.strip() for x in tracked if x.strip()]
-    unversioned = [x.strip() for x in unversioned if x.strip()]
-    if (
-        not tracked
-        and not unversioned
-        and not os.path.isdir(os.path.join(project, "migrations"))
-    ):
-        print("kein Ordner migrations/ — nicht messbar.", file=sys.stderr)
-        return 77
-
-    new_files = new_migrations(project, base)
+    try:
+        tracked = git_paths(project, "ls-files", "--", "migrations")
+        unversioned = git_paths(project, "ls-files", "--others", "--exclude-standard", "--", "migrations")
+        if not tracked and not unversioned and not os.path.isdir(os.path.join(project, "migrations")):
+            print("kein Ordner migrations/ — nicht messbar.", file=sys.stderr)
+            return 77
+        new_files = new_migrations(project, base, unversioned)
+    except GitPathsError as error:
+        print(f"Migrationspfade nicht ermittelbar: {error}", file=sys.stderr)
+        return 2
     EXCLUSIONS.announce()
     if not new_files:
         print("ok       keine neuen Migrationen")
