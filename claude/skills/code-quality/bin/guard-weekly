@@ -265,7 +265,7 @@ read_dirty_paths() {
         # Vorgemerkte Änderungen dürfen nicht in den Report-Commit gelangen.
         if [[ "$entry" == " "* || "$entry" == "?? "* ]] && is_ignored_path "$path"; then
             TOLERATED_PATHS+=("$path")
-            if [[ "$entry" != "?? "* ]]; then
+            if [[ "$entry" != "?? "* && ( -f "$path" || -L "$path" ) ]]; then
                 TOLERATED_TRACKED+=("$path")
             fi
         else

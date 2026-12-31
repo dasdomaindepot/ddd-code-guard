@@ -8,6 +8,7 @@ import runpy
 import subprocess
 import sys
 import tempfile
+from time import time
 
 
 BIN = Path(__file__).resolve().parents[2] / "claude/skills/code-quality/bin"
@@ -116,7 +117,8 @@ def cases(repo):
     # Mtime absichtlich nach dem Bericht, ohne Wartezeit und ohne andere neue Dateien.
     renamed = f"src/{DIR}/Rename -> Ziel.php"
     git(repo, "mv", "--", tracked, renamed)
-    os.utime(repo / renamed, (2_000_000_000, 2_000_000_000))
+    mtime = time() + 60
+    os.utime(repo / renamed, (mtime, mtime))
     result = run(repo, BIN / "guard-ergebnis", repo)
     yield expect("guard-ergebnis: neueres Änderungsdatum", result, 2, "VERALTET", renamed)
 
@@ -129,7 +131,7 @@ def nested(repo):
     write(project, "phpstan.neon", "parameters:\n    level: 8\n")
     write(project, "Makefile", "test:\n\t@true\n")
     write(project, ".gitignore", "docs/.guard/\n")
-    write(repo, "phpstan.neon", "parameters:\n    level: 8\n")
+    write(repo, "other/phpstan.neon", "parameters:\n    level: 8\n")
     git(repo, "add", ".")
     git(repo, "commit", "-qm", "Basis")
     git(repo, "branch", "basis")
@@ -137,12 +139,16 @@ def nested(repo):
     result = run(project, BIN / "check-gate-integrity", project, "basis")
     yield expect("gate-integrity: getrackte Änderung im Unterprojekt", result, 1, path, "G5")
     git(repo, "restore", "--", str(project / path))
-    write(repo, "phpstan.neon", "parameters:\n    level: 0\n")
+    write(repo, "other/phpstan.neon", "parameters:\n    level: 0\n")
     result = run(project, BIN / "check-gate-integrity", project, "basis")
     yield expect("gate-integrity: fremde Änderung außerhalb des Unterprojekts", result, 0)
     write(project, "phpstan.neon", "parameters:\n    level: 4\n")
     result = run(project, BIN / "check-gate-integrity", project, "basis")
     yield expect("gate-integrity: Basisinhalt im Unterprojekt", result, 1, "G1", "8 auf 4")
+    git(repo, "add", "--", str(project / "phpstan.neon"))
+    git(repo, "commit", "-qm", "Konfiguration angepasst", "-m", "Guard-Ausnahme: gewollter Testfall")
+    result = run(project, BIN / "check-gate-integrity", project, "basis")
+    yield expect("gate-integrity: Commit-Ausnahme im Unterprojekt", result, 0, "Guard-Ausnahme")
     write(project, "CHANGELOG.md", "Änderung\n")
     git(repo, "add", "--", str(project / "CHANGELOG.md"))
     git(repo, "commit", "-qm", "Änderungsprotokoll")
@@ -163,12 +169,13 @@ def nested(repo):
     ok = set(changed) == {path, migration, "phpstan.neon", "CHANGELOG.md"}
     print(f"{'OK' if ok else 'FEHLER'} code-guard: Übersicht ausschließlich mit Projektpfaden")
     yield ok
-    os.utime(project / path, (2_000_000_000, 2_000_000_000))
+    mtime = time() + 60
+    os.utime(project / path, (mtime, mtime))
     result = run(project, BIN / "guard-ergebnis", project)
     yield expect("guard-ergebnis: Änderungsdatum im Unterprojekt", result, 2, "VERALTET", path)
     result = run(project, BIN / "guard-weekly", "--status")
     yield expect("weekly: Pfade aus Projekt und Geschwistern", result, 0,
-                 "../phpstan.neon", migration)
+                 "../other/phpstan.neon", migration)
 
 
 def weekly(repo):

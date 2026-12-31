@@ -646,7 +646,7 @@ if [ "$IS_GIT" -eq 1 ]; then
         while IFS= read -r -d '' path; do
             case "$path" in *docs/.guard*) continue ;; esac
             if [ "$count" -lt "$MAX_LISTED_FILES" ]; then
-                printf '%s\0' "$path"
+                printf '%s\0' "$path" || exit 1
                 count=$((count + 1))
             fi
         done
