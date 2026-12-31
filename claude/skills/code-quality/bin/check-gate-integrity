@@ -1045,6 +1045,26 @@ COVERAGE_END = re.compile(r"//\s?@codeCoverageIgnoreEnd\s*")
 RANGE_MARKS = ("phpcs:disable", "phpcs:ignoreFile", "@codeCoverageIgnoreStart", "@codeCoverageIgnoreEnd")
 DECLARATION_MARKS = ("@codeCoverageIgnore", "@psalm-suppress")
 SKIP_CALL = re.compile(r"markTest(?:Skipped|Incomplete)\(")
+SUPPRESSION = re.compile(
+    r"@phpstan-ignore(?:-next-line|-line)?|@psalm-suppress|phpcs:(?:ignoreFile|ignore|disable)"
+    r"|@codeCoverageIgnore(?:Start|End)?"
+)
+
+# Aufbau von Anweisungen im Code ohne Kommentare und Zeichenketten.
+SPACE = re.compile(r"\s*")
+WORD = re.compile(r"[A-Za-z_]\w*")
+PHP_MARK = re.compile(r"[()\[\]{};]")
+PHP_CONTROLS = ("if", "while", "for", "foreach", "switch", "declare")
+# Sprungmarke, case oder default. Ein case mit ?: bleibt als Ausdruck bis zum Semikolon zusammen.
+PHP_LABEL = re.compile(r"(?:case\b(?:[^;:?{}]|::)*|(?!(?:else|parent|self|static)\b)[A-Za-z_]\w*\s*):(?!:)", re.IGNORECASE)
+PHP_DECLARATION = re.compile(
+    r"(?:static\s+)?(?:public|protected|private|var|final|abstract|readonly|class|interface|trait)\b"
+    r"|enum\s+\w|use\b|namespace\b|(?:static\s+)?function\s*&?\s*\w", re.IGNORECASE)
+PHP_INNER_BLOCK = re.compile(r"\b(?:match|function|fn|class)\b", re.IGNORECASE)
+PHP_FILE_SCOPE = re.compile(r"(?:namespace\b(?!\s*\\)|declare\b)", re.IGNORECASE)
+PHP_CONTINUATION = re.compile(
+    r"(?:else|elseif|catch|finally|end(?:if|while|for|foreach|switch|declare))\b|case\b[^;{}]*\?", re.IGNORECASE)
+PHP_TEST = re.compile(r"\bfunction\s+&?\s*test|#\[[^\]]*\bTest\b|@test\b")
 
 
 def phpcs_rules(text):
@@ -1061,7 +1081,9 @@ class PhpSource:
         self.comments = []
 
         def blank(match):
-            return re.sub(r"[^\n]", " ", match[0])
+            blanked = re.sub(r"[^\n]", " ", match[0])
+            # Das Ende eines PHP-Blocks beendet die Anweisung wie ein Semikolon.
+            return ";" + blanked[1:] if match[0].startswith("?>") else blanked
 
         def without_comments(match):
             if match["comment"] is None:
@@ -1103,23 +1125,178 @@ class PhpSource:
         """Beginn und Kopf der äußersten umgebenden Funktion."""
         return next(((start, header) for start, end, header in self.functions if start < position <= end), (0, None))
 
-    def statement_end(self, start):
-        """Ende der nächsten Anweisung oder Deklaration samt Rumpf."""
-        depth = 0
-        for match in re.finditer(r"[()\[\]{};]", self.code[start:]):
-            end = start + match.end()
+    @cached_property
+    def pairs(self):
+        """Schließende Position je öffnender Klammer. Unpaarige Klammern machen jeden Umfang unklar."""
+        pairs = {}
+        stack = []
+        for match in re.finditer(r"[()\[\]{}]", self.code):
             if match[0] in "([{":
-                depth += 1
-            elif match[0] == ";":
-                if not depth:
-                    return end
+                stack.append(match.start())
+            elif stack and self.code[stack[-1]] + match[0] in ("()", "[]", "{}"):
+                pairs[stack.pop()] = match.start()
             else:
-                depth -= 1
-                if depth < 0:
-                    return end - 1
-                if match[0] == "}" and not depth and not re.match(r"\s*(?:[;,).?\[(]|->)", self.code[end:]):
+                raise UnclearScope
+        if stack:
+            raise UnclearScope
+        return pairs
+
+    def skip(self, start):
+        """Position des nächsten Zeichens außerhalb von Leerraum, Kommentaren und Zeichenketten."""
+        return SPACE.match(self.code, start).end()
+
+    def group_end(self, start, opening):
+        start = self.skip(start)
+        if not self.code.startswith(opening, start):
+            raise UnclearScope
+        return self.pairs[start] + 1
+
+    def lead(self, start):
+        """Beginn der Anweisung hinter ihren Attributen."""
+        start = self.skip(start)
+        while self.code.startswith("#[", start):
+            start = self.skip(self.pairs[start + 1] + 1)
+        return start
+
+    def word(self, start):
+        match = WORD.match(self.code, self.skip(start))
+        return (match[0].lower(), match.end()) if match else ("", start)
+
+    def statement_end(self, start):
+        """Ende der nächsten Anweisung oder Deklaration samt Rumpf und Folgezweigen."""
+        start = self.lead(start)
+        if self.code.startswith("{", start):
+            return self.pairs[start] + 1
+        label = PHP_LABEL.match(self.code, start)
+        if label:
+            return label.end()
+        word, end = self.word(start)
+        while word in PHP_CONTROLS:
+            end = self.skip(self.group_end(end, "("))
+            if self.code.startswith(":", end):
+                return self.alternative_end(word, end + 1)
+            end = self.statement_end(end)
+            if word != "if":
+                return end
+            word, after = self.word(end)
+            if word == "else":
+                return self.statement_end(after)
+            if word != "elseif":
+                return end
+            word, end = "if", after
+        if word == "do":
+            word, end = self.word(self.statement_end(end))
+            if word != "while":
+                raise UnclearScope
+            return self.simple_end(self.group_end(end, "("), False)
+        if word == "try":
+            end = self.group_end(end, "{")
+            while True:
+                word, after = self.word(end)
+                if word == "catch":
+                    after = self.group_end(after, "(")
+                elif word != "finally":
                     return end
-        return len(self.code)
+                end = self.group_end(after, "{")
+        return self.simple_end(start, PHP_DECLARATION.match(self.code, start))
+
+    def simple_end(self, start, declaration):
+        """Ende am Semikolon, bei Deklarationen auch am Ende des Rumpfs."""
+        while True:
+            match = PHP_MARK.search(self.code, start)
+            if not match:
+                return len(self.code)
+            if match[0] == ";":
+                return match.end()
+            if match[0] in ")]}":
+                return match.start()
+            start = self.pairs[match.start()] + 1
+            if match[0] == "{" and declaration and not self.code.startswith(";", self.skip(start)):
+                return start
+
+    def alternative_end(self, control, start):
+        """Ende der Doppelpunkt-Schreibweise, etwa if (…): … else: … endif;"""
+        while True:
+            word, end = self.word(start)
+            if word == "end" + control:
+                return self.simple_end(end, False)
+            if control == "if" and word in ("else", "elseif"):
+                end = self.skip(self.group_end(end, "(") if word == "elseif" else end)
+                if not self.code.startswith(":", end):
+                    raise UnclearScope
+                start = end + 1
+                continue
+            end = self.statement_end(start)
+            if end <= start or end >= len(self.code):
+                raise UnclearScope
+            start = end
+
+    def unit(self, position):
+        """Anweisung um position. Bei Kontrollstrukturen und Deklarationen nur der betroffene Kopf."""
+        start = max((begin for begin, end in self.pairs.items()
+                     if begin < position < end and self.code[begin] == "{"), default=-1) + 1
+        while True:
+            end = self.statement_end(start)
+            if end > position:
+                break
+            if end <= start:
+                raise UnclearScope
+            start = end
+        lead = self.lead(start)
+        control = self.word(lead)[0] in (*PHP_CONTROLS, "do", "try")
+        if not control and not PHP_DECLARATION.match(self.code, lead):
+            return start, end
+        first = cursor = start
+        head = ""
+        while True:
+            match = PHP_MARK.search(self.code, cursor, end)
+            if not match:
+                return first, end
+            head += self.code[cursor:match.start()] + match[0]
+            if match[0] in "([":
+                cursor = self.pairs[match.start()] + 1
+            elif match.end() > position:
+                # Ohne eigene Klammern gehört ein Block im Rumpf zu dessen Ausdruck.
+                if control and PHP_INNER_BLOCK.search(head):
+                    return start, end
+                return first, match.end()
+            elif match[0] == "{":
+                first, head = self.pairs[match.start()], ""
+                cursor = first + 1
+            else:
+                first, head = match.end(), ""
+                cursor = first
+
+    def lines_code(self, start, end):
+        """Code aller Anweisungen, die an den Zeilen von start bis end beteiligt sind."""
+        first, last, position = start, end, start
+        while True:
+            position = SPACE.match(self.bare, position).end()
+            if position >= end:
+                return self.rows(first, last)
+            begin, stop = self.unit(position)
+            first, last = min(first, begin), max(last, stop)
+            position = max(stop, position + 1)
+
+    def docblock_code(self, position):
+        """Code, für den ein bei position endender Docblock gilt."""
+        target = SPACE.match(self.bare, position).end()
+        if target == len(self.bare) or self.code[target] == "}":
+            return ()
+        if PHP_FILE_SCOPE.match(self.code, target):
+            return self.rows(position, len(self.text))
+        if PHP_CONTINUATION.match(self.code, target) or PHP_LABEL.match(self.code, target):
+            raise UnclearScope
+        end = self.statement_end(position)
+        begin, stop = self.unit(target)
+        if self.code[begin:target].strip():
+            # Mitten in einer Anweisung ist offen, auf welchen Teil sich der Docblock bezieht.
+            return self.rows(begin, max(stop, end))
+        return self.rows(position, end)
+
+    def in_test(self, brace):
+        """True, wenn die Funktion mit diesem Rumpf als einzelner Test erkennbar ist."""
+        return bool(PHP_TEST.search(self.text, self.head(brace), brace)) if brace else False
 
     def try_chain(self, catch):
         """Codezeilen vom try bis zu diesem catch samt vorherigen catch-Blöcken."""
@@ -1172,7 +1349,8 @@ class PhpSource:
                 if end > position:
                     return tuple(map(Covered, self.rows(position if start is None else start, begin)))
                 start = None
-            elif "@codeCoverageIgnoreStart" in comment and begin <= position:
+            elif "@codeCoverageIgnoreStart" in comment and begin <= position and start is None:
+                # Der früheste Beginn zählt, denn ein weiterer könnte unwirksam sein.
                 start = begin
         return tuple(map(Covered, self.rows(position if start is None else start, len(self.text))))
 
@@ -1225,34 +1403,45 @@ class Lines:
         return Context(chains, self.php.function(start)[1], self.php.headers)
 
     def suppression_context(self, index):
-        php, raw = self.php, self.raw[index]
+        php = self.php
         start, end = self.starts[index:index + 2]
-        if self.is_range(index):
-            covered = ()
-            if "phpcs:ignoreFile" in raw:
-                covered += tuple(map(Covered, php.rows(0, len(php.text))))
-            disable = PHPCS_DISABLE.search(raw)
-            if disable:
-                covered += php.phpcs_range(start + disable.start(), phpcs_rules(disable[1]))
-            if "@codeCoverageIgnore" in raw:
-                covered += php.coverage_range(start + raw.index("@codeCoverageIgnore"))
-            return Context(covered=covered)
-
-        fixed = covered = ()
-        header = php.function(start)[1]
+        covered = tuple(item for mark in SUPPRESSION.finditer(self.raw[index])
+                        for item in self.suppressed_code(index, mark))
+        fixed = ()
+        header = None if self.is_range(index) else php.function(start)[1]
         skip = SKIP_CALL.search(php.code, start, end)
         if skip:
             # Ob der Test übersprungen wird, hängt vom vorherigen Code der Funktion ab.
             function, header = php.function(skip.start())
             fixed = php.rows(function, skip.start())
-        docblock = next((stop for begin, stop in php.comments
-                         if begin < end and stop > start and php.text.startswith("/**", begin)), None)
-        if docblock and any(mark in raw for mark in DECLARATION_MARKS):
-            covered = php.rows(docblock, php.statement_end(docblock))
-        elif not php.rows(start, end):
-            following = (php.rows(*self.starts[number:number + 2]) for number in range(index + 1, len(self.raw)))
-            covered = next((rows for rows in following if rows and not rows[0].startswith("#[")), ())
-        return Context(fixed, header, php.headers, tuple(map(Covered, covered)))
+            if not (php.pairs and php.in_test(function)):
+                # In setUp() oder einer Hilfsfunktion kann der Aufruf jeden Test der Datei treffen.
+                covered += tuple(map(Covered, php.rows(0, len(php.text))))
+        return Context(fixed, header, php.headers, covered)
+
+    def suppressed_code(self, index, mark):
+        """Code, für den eine einzelne Unterdrückung gilt."""
+        php, kind = self.php, mark[0]
+        start, end = self.starts[index:index + 2]
+        position = start + mark.start()
+        if kind == "phpcs:ignoreFile":
+            return map(Covered, php.rows(0, len(php.text)))
+        if kind == "phpcs:disable":
+            return php.phpcs_range(position, phpcs_rules(PHPCS_DISABLE.match(self.raw[index], mark.start())[1]))
+        if kind in RANGE_MARKS:
+            return php.coverage_range(position)
+        begin, stop = next((span for span in php.comments if span[0] <= position < span[1]), (position, position))
+        if kind in DECLARATION_MARKS and php.text.startswith("/**", begin):
+            return map(Covered, php.docblock_code(stop))
+        if "\n" in php.text[begin:stop] and (
+                php.rows(php.text.rfind("\n", 0, begin) + 1, begin)
+                or php.rows(stop, php.text.find("\n", stop) + 1 or len(php.text))):
+            # Je nach Werkzeug zählt die erste oder die letzte Zeile des Kommentars.
+            raise UnclearScope
+        if kind == "@phpstan-ignore-next-line" or not php.rows(start, end):
+            following = zip(self.starts[index + 1:], self.starts[index + 2:])
+            start, end = next((line for line in following if php.rows(*line)), (end, end))
+        return map(Covered, php.lines_code(start, end))
 
     def make_context(self, index):
         # Fortgesetzte Zeilen bilden ein Kommando.
@@ -1360,6 +1549,11 @@ class UnprovenException(Exception):
 
 class PresentInBase(UnprovenException):
     pass
+
+
+class UnclearScope(UnprovenException):
+    def __str__(self):
+        return "Umfang der Unterdrückung nicht sicher bestimmbar"
 
 
 def git_checked(project, *args):
@@ -1630,7 +1824,7 @@ def exception_outcome(check):
         return None, str(error)
     except OSError as error:
         return None, f"Dateifehler beim Prüfen des Arbeitsbaums (Fehlernummer {error.errno})"
-    except (ValueError, LookupError, TypeError, ElementTree.ParseError):
+    except (ValueError, LookupError, TypeError, RecursionError, ElementTree.ParseError):
         return None, "Dateiinhalte oder Git-Ausgabe nicht eindeutig auswertbar"
 
 

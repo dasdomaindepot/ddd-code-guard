@@ -244,18 +244,38 @@ Ausnahme nicht auf:
 | G9 | Check mit `ablaufdatum`, ohne den Text in `grund` | spätere oder entfernte Frist |
 | G10 | gesamter Dateistand | jede weitere Änderung an der geschützten Datei |
 
-Welcher Code bei G5 zählt, hängt von der Unterdrückung ab:
+G5 leitet den Umfang einer Unterdrückung aus dem Text der Datei ab und ist kein
+vollständiger PHP-Parser. Unterstützt sind diese Formen:
 
 - `phpcs:disable`: bis zum passenden `phpcs:enable`, sonst bis zum Dateiende.
   Freigaben einzelner Sniffs wie `phpcs:enable Generic.Files` zählen je Regel.
 - `@codeCoverageIgnoreStart`: bis `// @codeCoverageIgnoreEnd`, sonst bis zum
   Dateiende. `phpcs:ignoreFile` gilt für die ganze Datei.
 - `@codeCoverageIgnore` und `@psalm-suppress` im Docblock: die folgende
-  Anweisung oder Deklaration samt Rumpf.
-- Andere Unterdrückungen in einer eigenen Kommentarzeile: die nächste Codezeile
-  ohne Attribute.
+  Anweisung oder Deklaration samt Rumpf und allen Folgezweigen (`else`,
+  `elseif`, `catch`, `finally`, `while` nach `do`), auch ohne geschweifte Klammern
+  oder mit `endif` und Ähnlichem. Vor `namespace` und `declare` gilt der
+  Docblock bis zum Dateiende, mitten in einer Anweisung für die ganze Anweisung.
+- `@phpstan-ignore-next-line`: die folgende Codezeile, auch wenn die
+  Unterdrückung hinter Code steht.
+- Andere Unterdrückungen: die eigene Zeile, in einer reinen Kommentarzeile die
+  folgende Codezeile.
 - `markTestSkipped()` und `markTestIncomplete()`: der Code der umgebenden
   Funktion bis zum Aufruf, also auch Bedingungen und vorzeitige Rücksprünge.
+  Ist die Funktion nicht als Test erkennbar (Name mit `test`, `#[Test]` oder
+  `@test`), etwa bei `setUp()`, zählt die ganze Datei.
+
+Gilt eine Unterdrückung für eine Zeile, zählen alle daran beteiligten
+Anweisungen vollständig, auch wenn sie über mehrere Zeilen gehen. Bei
+Kontrollstrukturen und Deklarationen zählt nur der Kopf ohne den Rumpf.
+
+Ist der Umfang nicht sicher bestimmbar, bleibt der Befund auch mit Begründung
+blockierend. Das betrifft Docblocks vor `else`, `elseif`, `catch`, `finally`, `case`
+oder einer Sprungmarke, zeilenbezogene Unterdrückungen in mehrzeiligen Kommentaren
+neben Code und Dateien, in denen Klammern für den Vergleich nicht aufgehen, etwa
+wegen verschachtelter Anführungszeichen in einer Zeichenkette. Dann hilft eine
+eindeutige Schreibweise der Unterdrückung oder eine Ausnahme im
+[Projektprofil](references/project-profile.md).
 
 Ein entferntes oder nach unten verschobenes Bereichsende braucht deshalb eine
 neue Begründung. Änderungen außerhalb dieses Codes, ein kleinerer Bereich,
@@ -268,7 +288,9 @@ Commit begründet ist.
 
 Grenzen bei G5 und G8: Der Vergleich liest nur die Datei selbst. Ändert sich eine
 aufgerufene Funktion, etwa die in der Bedingung vor `markTestSkipped()` oder im
-`try`, bleibt die Ausnahme bestehen. Bei `phpcs:disable` und
+`try`, bleibt die Ausnahme bestehen. Dasselbe gilt für einen geänderten Rumpf,
+wenn eine zeilenbezogene Unterdrückung am Kopf einer Funktion oder Klasse eine
+Meldung verdeckt, die vom Rumpf abhängt. Bei `phpcs:disable` und
 `@codeCoverageIgnoreStart` zählt der Text der Codezeilen: Gleichlautende Zeilen
 an anderer Stelle gelten als derselbe Code.
 

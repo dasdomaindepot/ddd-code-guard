@@ -1136,6 +1136,67 @@ for mark in '@codeCoverageIgnore' '@psalm-suppress MixedAssignment'; do
         "<?php\n/**\n * Text\n */\nclass C {}\n/** $mark */\nclass A {\n    function a() {}\n    function b() { return '}'; }\n}\nclass B {\n}\n"
 done
 
+# G5: Umfang einer Unterdrückung. Im Muster steht b() für unterdrückten und
+# danach() für unabhängigen Code.
+# g5_scope <Unterdrückung> <Muster mit MARKE>
+g5_scope() {
+    local cause="<?php\n${2//MARKE/"$1"}\n" free
+    free="${cause/"danach()"/"danach(2)"}"
+    followup G5 src/A.php "<?php\ndanach();\n" "$cause" "$free" "${free/"b()"/"c()"}"
+    followup G5 src/A.php "<?php\ndanach();\n" "$cause" "$free" "${free/"b()"/"b(neu())"}"
+}
+# Hinter Code in derselben Zeile gilt die Unterdrückung für die folgende Codezeile.
+g5_scope '// @phpstan-ignore-next-line' '$a = 1; MARKE\nb();\ndanach();'
+g5_scope '/* @phpstan-ignore-next-line */' '$a = 1; MARKE\n\n// Text\nb();\ndanach();'
+g5_scope '// phpcs:ignore -- @phpstan-ignore-next-line' 'a(); MARKE\nb();\ndanach();'
+# Ein Docblock erfasst die ganze Anweisung mit allen Folgezweigen.
+for mark in '/** @codeCoverageIgnore */' '/** @psalm-suppress MixedAssignment */'; do
+    for statement in \
+        'if (x()) {\n    a();\n} else {\n    b();\n}' \
+        'if (x()) {\n    a();\n} elseif (y()) {\n    a();\n} elseif (b()) {\n    a();\n}' \
+        'if (x()) {\n    a();\n} // Text\n/* Text */ else if (y()) {\n    a();\n} else {\n    b();\n}' \
+        'if (x())\n    a();\nelse\n    b();' \
+        'if (x()):\n    while (y()) { a(); }\nelseif (y()):\n    a();\nelse:\n    b();\nendif;' \
+        'foreach (x() as $y): ?>\n<p>\n<?php a() ?>\n<?php b() ?>\n<?php endforeach;' \
+        'try {\n    a();\n} catch (FooException $e) {\n    a();\n} catch (BarException $e) {\n    b();\n}' \
+        'try {\n    a();\n} catch (FooException $e) {\n    a();\n} finally {\n    b();\n}' \
+        'do {\n    a();\n} while (b());' \
+        'do a(); while (b());' \
+        '$x = match (x()) {\n    1 => a(),\n} + b();' \
+        '#[Attr]\nabstract class A {\n    function a() {}\n    function c() { b(); }\n}'; do
+        g5_scope "$mark" "MARKE\n$statement\ndanach();"
+    done
+    # Auch mitten in einer Anweisung und vor namespace, das für den Rest der Datei gilt.
+    g5_scope "$mark" '$x = [\n    MARKE\n    a(),\n    b(),\n];\ndanach();'
+    g5_scope "$mark" 'danach();\nMARKE\nnamespace A;\na();\nb();'
+done
+# Eine mehrzeilige Anweisung zählt ganz, ihre Nachbarn in derselben Funktion nicht.
+g5_scope '// @phpstan-ignore-next-line' 'function f() {\n    MARKE\n    return [\n        a(),\n        b(),\n    ];\n    danach();\n}'
+g5_scope '// @phpstan-ignore-line' '$f = function () {\n    x([ MARKE\n        b(),\n    ]);\n    danach();\n};'
+g5_scope '// phpcs:ignore' 'x(\n    b(),\n    a() MARKE\n);\ndanach();'
+g5_scope '// phpcs:ignore' 'if (\n    a() MARKE\n    && b()\n) {\n    danach();\n}'
+g5_scope '// @phpstan-ignore-next-line' 'MARKE\n#[Attr]\nfunction f(\n    $x = new b(),\n) {\n    danach();\n}'
+# Ein unwirksamer Bereichsbeginn verkürzt den Bereich nicht.
+g5_scope '# siehe @codeCoverageIgnoreStart' "${cover}Start\nb();\nMARKE\na();\n${cover}End\ndanach();"
+
+# Ist der Umfang nicht sicher bestimmbar, bleibt auch eine begründete Unterdrückung rot.
+for unclear in 'if (x()) {\n    a();\n}\n/** @psalm-suppress X */\nelse {\n    b();\n}' \
+    'try {\n    a();\n}\n/** @codeCoverageIgnore */\ncatch (FooException $e) {\n    b();\n}' \
+    'switch (x()) {\n    /** @psalm-suppress X */\n    case 1:\n        b();\n}' \
+    'a(); /* Text\n@phpstan-ignore-line */\nb();' \
+    '/* @phpstan-ignore-next-line\n*/ a();\nb();' \
+    '$x = "{$a["}"]}";\n// @phpstan-ignore-next-line\nb();'; do
+    d="$(new_repo)"
+    writef "$d" src/A.php "<?php\n"
+    commit_base "$d" "Basis"
+    git -C "$d" checkout -q -b feature
+    writef "$d" src/A.php "<?php\n$unclear\n"
+    commit_base "$d" "Guard-Ausnahme: Vorübergehende Migration"
+    run_script "$d" main
+    expect 1 "BEFUND   [gate-integrity/G5] src/A.php:" "Guard-Ausnahme greift nicht: Umfang der Unterdrückung" $'\n1 Befund(e).'
+    expect_not 1 "Traceback"
+done
+
 # G5: Ein übersprungener Test hängt vom Code seiner Funktion bis zum Überspringen ab.
 g5_tests() {  # g5_tests <Rumpf von testA> <Rumpf von testB>
     printf '<?php\\nclass T {\\n    function testA() {\\n        %s\\n    }\\n    function testB() {\\n        %s\\n    }\\n}\\n' "$1" "$2"
@@ -1149,6 +1210,17 @@ for worse in "if (true) {\n$skip\n}\na(2);" "if (old())\n{}\n{\n$skip\n}\na(2);"
 done
 followup G5 tests/T.php "$(g5_tests 'a();' 'b();')" "$(g5_tests "if (neu()) { return; }\n$skip" 'b();')" \
     "$(g5_tests "if (neu()) { return; }\n$skip" 'b(2);')" "$(g5_tests "$skip" 'b(2);')"
+# In setUp() überspringt der Aufruf jeden Test der Klasse, mit #[Test] oder @test nur den eigenen.
+followup G5 tests/T.php "<?php\nclass T {\nfunction testA() {}\n}\n" \
+    "<?php\nclass T {\nfunction setUp() { $skip }\nfunction testA() {}\n}\n" \
+    "<?php\nclass T {\n// Text\nfunction setUp() { $skip }\nfunction testA() {}\n}\n" \
+    "<?php\nclass T {\n// Text\nfunction setUp() { $skip }\nfunction testA() {}\nfunction testB() {}\n}\n"
+for mark in '#[Test]' '/** @test */'; do
+    followup G5 tests/T.php "<?php\nclass T {\n}\n" \
+        "<?php\nclass T {\n$mark\nfunction a() {\na();\n$skip\n}\n}\n" \
+        "<?php\nclass T {\n$mark\nfunction a() {\na();\n$skip\n}\nfunction testB() {}\n}\n" \
+        "<?php\nclass T {\n$mark\nfunction a() {\n$skip\n}\nfunction testB() {}\n}\n"
+done
 
 # Eine begründete Erweiterung gilt, solange auch die ursprüngliche Unterdrückung begründet ist.
 for first in "Guard-Ausnahme: Erste Stelle" "Ohne Begründung"; do
