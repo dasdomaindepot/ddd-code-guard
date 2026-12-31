@@ -226,9 +226,34 @@ Commits in einem Sammelbefund nicht eindeutig zu trennen, bleibt er
 blockierend. Für eine neue Zuordnung kann ein regulärer Commit den betroffenen
 Stand auf die Vergleichsbasis zurückführen. Ein Folgecommit kann die gewünschte
 Abschwächung samt Begründung erneut einführen.
+
+Die Zuordnung verfolgt je Regel einzelne Merkmale. Eine teilweise
+zurückgenommene Abschwächung, eine andere Reihenfolge oder Einrückung hebt die
+Ausnahme nicht auf:
+
+| Regel | Verfolgtes Merkmal | Braucht eine neue Begründung |
+|---|---|---|
+| G1 | Level, einzelne Einträge samt Elementen wie `paths` | niedrigeres Level, neuer oder geänderter Eintrag |
+| G2 | einzelne Baseline-Einträge mit ihrem `count` | neuer Eintrag, höherer `count` |
+| G3 | einzelne Ausschlüsse, Ignore-Muster, Severity-Angaben, Include-Muster und Regelreferenzen je Werkzeug | weiterer Ausschluss, weiteres Werkzeug, jedes entfernte oder ersetzte Include-Muster und jede entfernte Regel |
+| G4 | jedes Ziel in einem `<exclude>` mit Attributen und Testsuite | neues oder geändertes Ziel, andere oder umbenannte Testsuite |
+| G5 | Unterdrückungszeile und die Codezeile oder Funktion, für die sie gilt | geänderte Unterdrückungszeile, Verschieben auf anderen Code |
+| G6 | `allow_failure` mit Job und Bedingung, entfernte Prüf-Jobs einzeln | anderer oder umbenannter Job, geänderte Bedingung, weiterer entfernter Job |
+| G7 | vollständiges Kommando mit seinem Make-Ziel | geändertes Kommando, Verschieben zu einem vorhandenen Ziel |
+| G8 | Kopf des leeren `catch`-Blocks und seine Funktion | geänderter Fehlertyp, Verschieben in eine vorhandene Funktion |
+| G9 | Check mit `ablaufdatum`, ohne den Text in `grund` | spätere oder entfernte Frist |
+| G10 | gesamter Dateistand | jede weitere Änderung an der geschützten Datei |
+
+Eine von Git erkannte Umbenennung erhält die Ausnahme bei G2 und G5 bis G8.
+Bei G3 gilt das innerhalb desselben Verzeichnisses, solange die Datei weiterhin
+als Regelwerk wirkt und Git die Umbenennung auch zwischen Basis und Arbeitsbaum
+erkennt. Sonst meldet G3 die alte Datei als entfernt. Auch dann hilft der Weg
+über den Basisstand mit erneuter Begründung im Folgecommit.
+
 Lokale Abweichungen und Fehler bei der Zuordnung bleiben blockierend. Für die
-lokale Prüfung zählt die Checkout-Darstellung von Git, einschließlich
-Zeilenenden und Filtern. Bei G10 zählt ausschließlich der Commit-Stand.
+lokale Prüfung gilt eine Datei als unverändert, wenn Git sie nach Anwendung von
+Zeilenenden und Filtern so übernähme oder auschecken würde. Verdeckt ein Filter
+eine lokale Abschwächung, bleibt der Befund blockierend. Bei G10 zählt ausschließlich der Commit-Stand.
 Einzeln fahrbar: `bin/check-gate-integrity . origin/main`.
 
 G3 liest PHPCS-Konfigurationen als XML und vergleicht Ausschlüsse samt

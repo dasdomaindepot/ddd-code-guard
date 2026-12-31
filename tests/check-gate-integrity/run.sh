@@ -963,6 +963,268 @@ grep -Fq $'Checkout-Marker\r' "$d/phpstan.neon"
 run_script "$d" main
 expect 0 "Hinweis  [gate-integrity/G1] phpstan.neon:" "Guard-Ausnahme"
 
+# Eine mit LF geschriebene und committete Datei ist auch ohne erneutes Auschecken sauber.
+d="$(new_repo)"
+git -C "$d" config core.autocrlf true
+git -C "$d" config core.safecrlf false
+writef "$d" phpstan.neon "parameters:\n    level: 8\n"
+commit_base "$d" "Basis"
+git -C "$d" checkout -q -b feature
+writef "$d" phpstan.neon "parameters:\n    level: 6\n"
+commit_base "$d" "Guard-Ausnahme: Vorübergehende Migration"
+test -z "$(git -C "$d" status --porcelain)"
+run_script "$d" main
+expect 0 "Hinweis  [gate-integrity/G1] phpstan.neon:" "Guard-Ausnahme in Commit"
+writef "$d" phpstan.neon "parameters:\n    level: 5\n"
+run_script "$d" main
+expect 1 "BEFUND   [gate-integrity/G1] phpstan.neon:" "lokale Abweichung"
+
+# Ein Clean-Filter darf eine nur lokal vorhandene Abschwächung nicht verdecken.
+d="$(new_repo)"
+git -C "$d" config filter.level.clean "sed 's/level: 4/level: 6/'"
+writef "$d" .gitattributes 'phpstan.neon filter=level\n'
+writef "$d" phpstan.neon "parameters:\n    level: 8\n"
+commit_base "$d" "Basis"
+git -C "$d" checkout -q -b feature
+writef "$d" phpstan.neon "parameters:\n    level: 6\n"
+commit_base "$d" "Guard-Ausnahme: Vorübergehende Migration"
+writef "$d" phpstan.neon "parameters:\n    level: 4\n"
+run_script "$d" main
+expect 1 "BEFUND   [gate-integrity/G1] phpstan.neon:" "von 8 auf 4" "lokale Abweichung"
+
+# Je Regel: Der begründete Befund bleibt nach einer unabhängigen Änderung ein
+# Hinweis, eine weitere unbegründete Abschwächung ist rot.
+# followup <Regel> <Datei> <Basis> <begründet> <unabhängig> <weiter abgeschwächt>
+followup() {
+    local rule="$1" file="$2" cause
+    echo "Folgeänderung $rule: $file"
+    d="$(new_repo)"
+    [ -z "$3" ] || writef "$d" "$file" "$3"
+    writef "$d" basis.txt "Basis\n"
+    commit_base "$d" "Basis"
+    git -C "$d" checkout -q -b feature
+    writef "$d" "$file" "$4"
+    commit_base "$d" "Guard-Ausnahme: Vorübergehende Migration"
+    cause="$(git -C "$d" rev-parse --short=12 HEAD)"
+    writef "$d" "$file" "$5"
+    writef "$d" basis.txt "Unabhängig\n"
+    commit_base "$d" "Unabhängige Änderung"
+    run_script "$d" main
+    expect 0 "Hinweis  [gate-integrity/$rule]" "(Guard-Ausnahme in Commit $cause begründet)"
+    writef "$d" "$file" "$6"
+    commit_base "$d" "Weitere Abschwächung"
+    run_script "$d" main
+    expect 1 "BEFUND   [gate-integrity/$rule]" "Guard-Ausnahme greift nicht: weiterer Commit" $'\n1 Befund(e).'
+}
+
+# G1: teilweise zurückgenommene Senkung, entfernte Einträge, erweiterter Eintrag
+followup G1 phpstan.neon "parameters:\n    level: 8\n" "parameters:\n    level: 6\n" \
+    "parameters:\n    level: 7\n    paths:\n        - src\n" "parameters:\n    level: 5\n"
+followup G1 phpstan.neon "parameters:\n    level: 8\n" \
+    "parameters:\n    ignoreErrors:\n        - '#alt#'\n        - message: '#x#'\n          paths:\n            - src/A.php\n            - src/B.php\n" \
+    "parameters:\n  level: 8\n  ignoreErrors:\n    - message: '#x#'\n      paths:\n        - src/A.php\n" \
+    "parameters:\n  level: 8\n  ignoreErrors:\n    - message: '#x#'\n      paths:\n        - src/A.php\n        - src/C.php\n"
+followup G1 phpstan.neon "parameters:\n    level: 8\n" \
+    "parameters:\n    excludePaths:\n        - legacy/\n        - old/\n" \
+    "parameters:\n    level: 8\n    excludePaths:\n        - legacy/\n" \
+    "parameters:\n    level: 8\n    excludePaths:\n        - src/\n"
+
+# G2: ein Eintrag schrumpft, ein anderer wächst
+baseline() {
+    printf 'parameters:\\n\\tignoreErrors:\\n'
+    while [ $# -gt 0 ]; do
+        printf '\\t\\t-\\n\\t\\t\\tmessage: "#%s#"\\n\\t\\t\\tcount: %s\\n\\t\\t\\tpath: src/%s.php\\n' "$1" "$2" "$1"
+        shift 2
+    done
+}
+followup G2 phpstan-baseline.neon "$(baseline a 1)" "$(baseline a 3 b 2)" "$(baseline b 2 a 2)" "$(baseline b 3 a 2)"
+
+# G3: je Befundart
+psr='<rule ref="PSR12"/>'
+domain='<include-pattern>*/src/Domain/*</include-pattern>'
+followup G3 phpcs.xml "<ruleset>$psr</ruleset>" "<ruleset>$psr$generated</ruleset>" \
+    "<ruleset><description>Text</description>$generated$vault$psr</ruleset>" "<ruleset>$generated$vault$psr$broader</ruleset>"
+followup G3 phpcs.xml "<ruleset><rule ref=\"PSR12\" phpcs-only=\"true\"/></ruleset>" \
+    "<ruleset><rule ref=\"PSR12\" phpcs-only=\"true\">$generated</rule></ruleset>" \
+    "<ruleset><rule ref=\"PSR12\" phpcs-only=\"true\"><!-- Text -->$generated</rule></ruleset>" \
+    "<ruleset><rule ref=\"PSR12\">$generated</rule></ruleset>"
+followup G3 phpcs.xml "<ruleset>$psr</ruleset>" "<ruleset><arg name=\"ignore\" value=\"a/,b/\"/>$psr</ruleset>" \
+    "<ruleset><arg name=\"ignore\" value=\"a/\"/>$psr</ruleset>" "<ruleset><arg name=\"ignore\" value=\"a/,c/\"/>$psr</ruleset>"
+followup G3 phpcs.xml "<ruleset>$psr<rule ref=\"Generic\"/></ruleset>" \
+    "<ruleset><rule ref=\"PSR12\"><severity>0</severity></rule><rule ref=\"Generic\"/></ruleset>" \
+    "<ruleset><rule ref=\"Generic\"><severity>5</severity></rule><rule ref=\"PSR12\"><severity>0</severity></rule></ruleset>" \
+    "<ruleset><rule ref=\"Generic\"><severity>0</severity></rule><rule ref=\"PSR12\"><severity>0</severity></rule></ruleset>"
+followup G3 phpcs.xml "<ruleset><rule ref=\"PSR12\">$include</rule></ruleset>" \
+    "<ruleset><rule ref=\"PSR12\">$domain</rule></ruleset>" \
+    "<ruleset><rule ref=\"PSR12\">$domain<include-pattern>*/lib/*</include-pattern></rule></ruleset>" \
+    "<ruleset><rule ref=\"PSR12\"><include-pattern>*/src/Domain/X/*</include-pattern><include-pattern>*/lib/*</include-pattern></rule></ruleset>"
+followup G3 phpcs.xml "<ruleset>$psr</ruleset>" "<ruleset><rule ref=\"PSR12\">$include</rule></ruleset>" \
+    "<ruleset><rule ref=\"PSR12\">$include<include-pattern>*/lib/*</include-pattern></rule></ruleset>" \
+    "<ruleset><rule ref=\"PSR12\">$domain<include-pattern>*/lib/*</include-pattern></rule></ruleset>"
+followup G3 phpcs.xml "<ruleset>$psr<rule ref=\"Generic\"/><rule ref=\"Squiz\"/></ruleset>" \
+    "<ruleset>$psr<rule ref=\"Generic\"/></ruleset>" "<ruleset>$psr<rule ref=\"Generic\"/><rule ref=\"PEAR\"/></ruleset>" \
+    "<ruleset>$psr</ruleset>"
+followup G3 phpcs.xml '<ruleset><rule ref="./strict.xml"/></ruleset>' '<ruleset><rule ref="./relaxed.xml"/></ruleset>' \
+    "<ruleset><rule ref=\"./relaxed.xml\"/>$psr</ruleset>" "<ruleset><rule ref=\"./none.xml\"/>$psr</ruleset>"
+
+# G4: Verzeichnis im selben Block geändert, ergänzt oder in eine andere Suite verschoben
+suite='<testsuite name="unit"><directory>tests</directory>'
+legacy='<directory>tests/Legacy</directory>'
+g4_base="<phpunit>\n<testsuites>$suite</testsuite></testsuites>\n</phpunit>\n"
+g4_cause="<phpunit>\n<testsuites>$suite<exclude>$legacy<directory>tests/Alt</directory></exclude></testsuite></testsuites>\n</phpunit>\n"
+g4_free="<phpunit colors=\"true\">\n<testsuites>\n$suite\n<exclude>\n  $legacy\n</exclude>\n</testsuite></testsuites>\n</phpunit>\n"
+for worse in '<directory>tests</directory>' "$legacy<directory>tests/Unit</directory>" \
+    "$legacy<file>tests/ATest.php</file>" '<directory suffix=".php">tests/Legacy</directory>'; do
+    followup G4 phpunit.xml "$g4_base" "$g4_cause" "$g4_free" "${g4_free/"$legacy"/"$worse"}"
+done
+# Ohne jede Änderung am Block vor der weiteren Abschwächung.
+for worse in '<directory>tests</directory>' "$legacy<directory>tests/Unit</directory>"; do
+    followup G4 phpunit.xml "$g4_base" "${g4_base/"$suite"/"$suite<exclude>$legacy</exclude>"}" \
+        "<!-- Text -->${g4_base/"$suite"/"$suite<exclude>$legacy</exclude>"}" \
+        "<!-- Text -->${g4_base/"$suite"/"$suite<exclude>$worse</exclude>"}"
+done
+unit='name="unit"'
+other='name="integration"'
+followup G4 phpunit.xml "$g4_base" "$g4_cause" "$g4_free" "${g4_free/"$unit"/"$other"}"
+
+# G5: Die unterdrückte Zeile darf sich ändern, die Unterdrückung aber nicht wandern.
+followup G5 src/A.php "<?php\nfoo();\nbar();\n" "<?php\n// @phpstan-ignore-next-line\nfoo();\nbar();\n" \
+    "<?php\nif (true) {\n    // @phpstan-ignore-next-line\n    foo(1);\n    bar();\n}\n" \
+    "<?php\nif (true) {\n    foo(1);\n    // @phpstan-ignore-next-line\n    bar();\n}\n"
+followup G5 src/A.php "<?php\nfoo();\nbar();\nbaz();\n" "<?php\nfoo();\n// phpcs:disable\nbar();\nbaz();\n" \
+    "<?php\nfoo();\n// phpcs:disable\nneu();\nbar();\nbaz();\n" "<?php\n// phpcs:disable\nfoo();\nneu();\nbar();\nbaz();\n"
+range='// @codeCoverageIgnore'
+followup G5 src/A.php "<?php\na();\nb();\nc();\n" "<?php\n${range}Start\na();\n${range}End\nb();\nc();\n" \
+    "<?php\n${range}Start\na(1);\n${range}End\nb();\nc();\n" "<?php\n${range}Start\na(1);\nb();\n${range}End\nc();\n"
+g5_tests() {  # g5_tests <Rumpf von testA> <Rumpf von testB>
+    printf '<?php\\nclass T {\\n    function testA() {\\n        %s\\n    }\\n    function testB() {\\n        %s\\n    }\\n}\\n' "$1" "$2"
+}
+skip='$this->markTestSkipped();'
+followup G5 tests/T.php "$(g5_tests 'a();' 'b();')" "$(g5_tests "$skip" 'b();')" "$(g5_tests "$skip" 'b(2);')" "$(g5_tests 'a();' "$skip")"
+
+# G6: allow_failure gehört zum Job und zur Bedingung, in der es steht.
+g6_jobs() {  # g6_jobs <erster Job> <zweiter Job> <Variable>
+    printf 'variables:\\n  A: "%s"\\n%s:\\n  script: run\\n  allow_failure: true\\n%s:\\n  script: run\\n' "$3" "$1" "$2"
+}
+followup G6 .gitlab-ci.yml "lint:\n  script: run\nphpstan:\n  script: run\n" "$(g6_jobs lint phpstan 1)" \
+    "$(g6_jobs lint phpstan 2)" "$(g6_jobs phpstan lint 2)"
+g6_rule() { printf 'lint:\\n  image: %s\\n  rules:\\n    - if: %s\\n      allow_failure: true\\n' "$1" "$2"; }
+followup G6 .gitlab-ci.yml "lint:\n  image: a\n" "$(g6_rule a '$X')" "$(g6_rule b '$X')" "$(g6_rule b '$Y')"
+
+# G6: Ein entfernter Prüf-Job wird einzeln verfolgt.
+g6_removed() { printf 'variables:\\n  A: "%s"\\n' "$1"; shift; printf '%s:\\n  script: run\\n' "$@"; }
+followup G6 .gitlab-ci.yml "$(g6_removed 1 phpcs lint build)" "$(g6_removed 1 lint build)" "$(g6_removed 2 lint build)" "$(g6_removed 2 build)"
+expect 1 'Hinweis  [gate-integrity/G6] .gitlab-ci.yml: Prüf-Job "phpcs" entfernt' \
+    'BEFUND   [gate-integrity/G6] .gitlab-ci.yml: Prüf-Job "lint" entfernt'
+# Nach Wiederaufnahme und erneutem Entfernen zählt der letzte Commit.
+writef "$d" .gitlab-ci.yml "$(g6_removed 2 phpcs lint build)"
+commit_base "$d" "Jobs wieder aufnehmen"
+writef "$d" .gitlab-ci.yml "$(g6_removed 2 lint build)"
+commit_base "$d" "Job erneut entfernen"
+run_script "$d" main
+expect 1 'BEFUND   [gate-integrity/G6] .gitlab-ci.yml: Prüf-Job "phpcs" entfernt' $'\n1 Befund(e).'
+
+# G7: Neue Voraussetzung und umbenanntes Ziel sind unabhängig, ein anderes Ziel oder Kommando nicht.
+followup G7 Makefile "alt:\n\trun\n\nlint:\n\trun\n" "alt:\n\trun || true\n\nlint:\n\trun\n" \
+    "archiv: vendor\n\trun || true\n\nlint:\n\trun\n" "lint:\n\trun || true\n\narchiv: vendor\n\trun\n"
+followup G7 Makefile "alt:\n\trun\n" "alt:\n\tphpcs \\\\\n\t  || true\n" \
+    "# Text\nalt:\n\tphpcs \\\\\n\t  || true\n" "# Text\nalt:\n\tphpunit \\\\\n\t  || true\n"
+
+# G8: Ein weiterer Fehlertyp verschluckt mehr.
+g8_catch() { printf '<?php\\nfunction a() {\\n%stry {\\n%s    work(%s);\\n%s} catch (%s $e) {\\n%s}\\n}\\n' "$1" "$1" "$2" "$1" "$3" "$1"; }
+followup G8 src/A.php "<?php\nfunction a() {\nwork();\n}\n" "$(g8_catch '' 1 FooException)" \
+    "$(g8_catch '    ' 2 FooException)" "$(g8_catch '    ' 2 '\\Throwable')"
+
+# G9: Begründungstext und kürzere Frist sind unabhängig, eine längere Frist nicht.
+g9_profile() { printf 'version: 1\\nchecks_aus:\\n  - check: phpstan\\n    grund: %s\\n    ablaufdatum: %s\\n' "$1" "$2"; }
+followup G9 .ai/guard-profile.yml "version: 1\n" "$(g9_profile Alt 2099-06-30)" "$(g9_profile Neu 2099-05-31)" "$(g9_profile Neu 2099-12-31)"
+
+# G10: Jede weitere Änderung an der geschützten Datei zählt, Änderungen an anderen Dateien nicht.
+followup G10 CHANGELOG.md "Alt\n" "Neu\n" "Neu\n" "Noch neuer\n"
+
+# Dieselbe Unterdrückung an zwei begründeten Stellen bleibt je Stelle zugeordnet.
+d="$(new_repo)"
+writef "$d" src/A.php "<?php\nfoo();\nbar();\n"
+commit_base "$d" "Basis"
+git -C "$d" checkout -q -b feature
+writef "$d" src/A.php "<?php\n// phpcs:ignore\nfoo();\nbar();\n"
+commit_base "$d" "Guard-Ausnahme: Erste Stelle"
+writef "$d" src/A.php "<?php\n// phpcs:ignore\nfoo();\n// phpcs:ignore\nbar();\n"
+commit_base "$d" "Guard-Ausnahme: Zweite Stelle"
+run_script "$d" main
+expect 0 "Hinweis  [gate-integrity/G5] src/A.php:2:" "Hinweis  [gate-integrity/G5] src/A.php:4:"
+
+# Eine reine Umbenennung erhält die Ausnahme.
+standard='<description>Regelwerk für die Anwendung, die Bibliothek und alle Testverzeichnisse dieses Projekts</description>'
+while IFS='|' read -r rule old new before after worse; do
+    echo "Umbenennung $rule: $old"
+    d="$(new_repo)"
+    [ -z "$before" ] || writef "$d" "$old" "$before"
+    writef "$d" basis.txt "Basis\n"
+    commit_base "$d" "Basis"
+    git -C "$d" checkout -q -b feature
+    writef "$d" "$old" "$after"
+    commit_base "$d" "Guard-Ausnahme: Vorübergehende Migration"
+    cause="$(git -C "$d" rev-parse --short=12 HEAD)"
+    mkdir -p "$d/$(dirname "$new")"
+    git -C "$d" mv "$old" "$new"
+    commit_base "$d" "Datei umbenennen"
+    run_script "$d" main
+    expect 0 "Hinweis  [gate-integrity/$rule] $new:" "(Guard-Ausnahme in Commit $cause begründet)"
+    writef "$d" "$new" "$worse"
+    commit_base "$d" "Weitere Abschwächung"
+    run_script "$d" main
+    expect 1 "BEFUND   [gate-integrity/$rule] $new:" "weiterer Commit"
+done <<EOF
+G2|phpstan-baseline.neon|config/phpstan-baseline.neon|$(baseline a 1)|$(baseline a 2)|$(baseline a 3)
+G3|phpcs.xml|phpcs.xml.dist|<ruleset>$standard$psr</ruleset>|<ruleset>$standard$psr$generated</ruleset>|<ruleset>$standard$psr$generated$broader</ruleset>
+G5|src/A.php|src/B.php|<?php\nclass A {}\n|<?php\n// phpcs:ignore\nclass A {}\n|<?php\n// phpcs:ignore\nclass A {}\n// phpcs:ignore\nclass B {}\n
+G6|ci/a/.gitlab-ci.yml|ci/b/.gitlab-ci.yml||lint:\n  allow_failure: true\n|lint:\n  allow_failure: true\ntest:\n  allow_failure: true\n
+G7|a/Makefile|b/Makefile|test:\n\trun\n|test:\n\t-run\n|test:\n\t-run\nlint:\n\t-run\n
+G8|src/A.php|src/B.php|<?php\nwork();\n|$(g8_catch '' 1 FooException)|$(g8_catch '' 1 BarException)
+EOF
+
+# Eine begründete Umbenennung deckt den Bestand der Basis, aber keine
+# unbegründete Unterdrückung, die vor ihr hinzukam.
+d="$(new_repo)"
+writef "$d" src/A.php "<?php\n// phpcs:ignore\nclass A {}\nclass B {}\n"
+commit_base "$d" "Basis"
+git -C "$d" checkout -q -b feature
+git -C "$d" mv src/A.php src/C.php
+commit_base "$d" "Guard-Ausnahme: Datei umbenannt"
+run_script "$d" main
+expect 0 "Hinweis  [gate-integrity/G5] src/C.php:2:" "Guard-Ausnahme in Commit"
+git -C "$d" checkout -q -b hidden main
+writef "$d" src/A.php "<?php\n// phpcs:ignore\nclass A {}\n// phpcs:ignore\nclass B {}\n"
+commit_base "$d" "Weitere Unterdrückung"
+git -C "$d" mv src/A.php src/C.php
+commit_base "$d" "Guard-Ausnahme: Datei umbenannt"
+run_script "$d" main
+expect 1 "Hinweis  [gate-integrity/G5] src/C.php:2:" "BEFUND   [gate-integrity/G5] src/C.php:4:" \
+    "weiterer Commit" $'\n1 Befund(e).'
+
+# Eine Kopie bringt die Unterdrückung an eine weitere Stelle und erbt die Ausnahme nicht.
+d="$(new_repo)"
+writef "$d" basis.txt "Basis\n"
+commit_base "$d" "Basis"
+git -C "$d" checkout -q -b feature
+writef "$d" src/A.php "<?php\n// phpcs:ignore\nclass A {}\n"
+commit_base "$d" "Guard-Ausnahme: Vorübergehende Migration"
+cp "$d/src/A.php" "$d/src/B.php"
+commit_base "$d" "Datei kopieren"
+run_script "$d" main
+expect 1 "Hinweis  [gate-integrity/G5] src/A.php:2:" "BEFUND   [gate-integrity/G5] src/B.php:2:" $'\n1 Befund(e).'
+
+# Erst das Verschieben nach src/ bringt den leeren Block in den Geltungsbereich von G8.
+git -C "$d" checkout -q -b scope main
+writef "$d" lib/A.php "$(g8_catch '' 1 FooException)"
+commit_base "$d" "Guard-Ausnahme: Hilfsklasse"
+mkdir -p "$d/src"
+git -C "$d" mv lib/A.php src/A.php
+commit_base "$d" "Hilfsklasse verschieben"
+run_script "$d" main
+expect 1 "BEFUND   [gate-integrity/G8] src/A.php:" "weiterer Commit" $'\n1 Befund(e).'
+
 # Die Git-Attrappe erzeugt erst nach der Erkennung des Befunds eine Symlink-Schleife.
 d="$(new_repo)"
 writef "$d" config/phpstan.neon "parameters:\n    level: 8\n"

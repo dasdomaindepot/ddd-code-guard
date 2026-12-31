@@ -34,7 +34,8 @@ Regeln:
     G10 Änderungen an CHANGELOG.md, docs/quality-report.md und unter docs/.guard/
 
 Ausnahme: Eine Zeile `Guard-Ausnahme: <Grund>` gilt für Befunde, die sich
-eindeutig dem Commit mit dieser Zeile zuordnen lassen.
+eindeutig dem Commit mit dieser Zeile zuordnen lassen. Welche Merkmale je Regel
+verfolgt werden, steht in SKILL.md.
 Fehler bei der Auswertung einer PHPCS-Konfiguration bleiben Befunde.
 
 Exit-Codes:
@@ -51,7 +52,6 @@ import subprocess
 import sys
 from collections import Counter
 from dataclasses import dataclass, field
-from difflib import SequenceMatcher
 from functools import lru_cache
 from xml.etree import ElementTree
 
@@ -101,9 +101,24 @@ G8_PATTERNS = (
 results = []
 profile = Profile("", "gate-integrity")
 exception_targets = {}
-finding_projections = {}
-finding_lines = {}
+finding_evidence = {}
 
+
+@dataclass(frozen=True)
+class Evidence:
+    """Woran ein Befund durch die Historie verfolgt wird.
+
+    gained: Funktion {Pfad: Blob} → {Merkmal: Gewicht}. Ein höheres Gewicht
+            bedeutet eine stärkere Abschwächung, ein fehlendes Merkmal zählt 0.
+    lost:   Funktion {Pfad: Blob} → Menge schützender Merkmale. Ihr Fehlen
+            schwächt die Prüfung ab.
+    lines:  einzelne Befundzeilen mit ihrer Beschreibung.
+    """
+    rule: str
+    gained: object = None
+    lost: object = None
+    lines: tuple = ()
+    describe: object = None
 
 
 # Stabile Regel-ID der gerade laufenden Prüfung (#1957). Sie steht vor jeder
@@ -125,13 +140,10 @@ def _rid() -> str:
             pass
     return f"[{rid}] "
 
-def finding(msg: str, *paths: str, projection=None, lines=None) -> None:
+def finding(msg: str, *paths: str, **evidence) -> None:
     message = _rid() + msg
     results.append(("finding", message, paths))
-    if projection is not None:
-        finding_projections[message, paths] = projection
-    if lines is not None:
-        finding_lines[message, paths] = lines
+    finding_evidence[message, paths] = Evidence(RULE, **evidence)
 
 
 def note(msg: str) -> None:
@@ -272,6 +284,56 @@ def count_list_block(text: str, key: str) -> int:
     return sum(line.lstrip().startswith("- ") for line in list_block(text, key))
 
 
+# Ohne count unterdrückt ein Eintrag beliebig viele Treffer.
+UNLIMITED = 10 ** 9
+
+
+def neon_entries(rows):
+    """Listeneinträge mit Gewicht, unabhängig von Reihenfolge und Einrückungstiefe.
+
+    Verschachtelte Listen (etwa paths) zählen je Element, damit ein entferntes
+    Element den übrigen Eintrag nicht verändert. count ist das Gewicht.
+    """
+    entries = Counter()
+    section, item, item_indent = "", [], None
+
+    def close():
+        if not item:
+            return
+        core, nested, weight, label = [], [], UNLIMITED, ""
+        for number, row in enumerate(item):
+            count = re.fullmatch(r"(?:- )?count:\s*(\d+)", row)
+            if count:
+                weight = int(count[1])
+            elif number and row.startswith("- "):
+                nested.append((label, row))
+            else:
+                core.append(row)
+                label = row
+        key = (section, tuple(sorted(core)))
+        entries[key] += weight
+        for element in nested:
+            entries[key, element] += 1
+        item.clear()
+
+    for line in rows:
+        row = line.strip()
+        if not row or row.startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip())
+        if item and indent > item_indent:
+            item.append(row)
+            continue
+        close()
+        if row.startswith("-"):
+            item.append(row)
+            item_indent = indent
+        else:
+            section = row
+    close()
+    return entries
+
+
 def part_g1(rel: str, before: str, after: str) -> None:
     global RULE
     RULE = "G1"
@@ -279,21 +341,22 @@ def part_g1(rel: str, before: str, after: str) -> None:
     bl = extract_level(before)
     al = extract_level(after)
     if bl is not None and al is not None and al < bl:
-        def level_projection(files):
+        def level_weight(files):
             level = extract_level(source(files[rel]))
-            return max(level, al) if level is not None else None
+            # Ohne eigenes Level kann jedes gelten, daher zählt das als stärkste Senkung.
+            return {"level": UNLIMITED if level is None else UNLIMITED - 1 - level}
 
-        finding(f"{rel}: PHPStan-Level von {bl} auf {al} gesenkt", rel, projection=level_projection)
+        finding(f"{rel}: PHPStan-Level von {bl} auf {al} gesenkt", rel, gained=level_weight)
     bic = count_list_block(before, "ignoreErrors")
     aic = count_list_block(after, "ignoreErrors")
     if aic > bic:
         finding(f"{rel}: {aic} ignoreErrors-Einträge (vorher {bic})", rel,
-                projection=lambda files: list_block(source(files[rel]), "ignoreErrors"))
+                gained=lambda files: neon_entries(list_block(source(files[rel]), "ignoreErrors")))
     bep = count_list_block(before, "excludePaths")
     aep = count_list_block(after, "excludePaths")
     if aep > bep:
         finding(f"{rel}: {aep} excludePaths-Einträge (vorher {bep})", rel,
-                projection=lambda files: list_block(source(files[rel]), "excludePaths"))
+                gained=lambda files: neon_entries(list_block(source(files[rel]), "excludePaths")))
     if _none_since(snap):
         note(f"{rel}: PHPStan-Konfiguration nicht abgeschwächt")
 
@@ -307,11 +370,6 @@ def baseline_total(text: str) -> int:
     return len(re.findall(r"message:", text))
 
 
-def baseline_entries(text):
-    return baseline_total(text), tuple(line.rstrip() for line in text.splitlines()
-                                       if line.strip() and not line.lstrip().startswith("#"))
-
-
 def part_g2(rel: str, before: str, after: str) -> None:
     global RULE
     RULE = "G2"
@@ -321,7 +379,7 @@ def part_g2(rel: str, before: str, after: str) -> None:
     if at > bt:
         finding(
             f"{rel}: {at - bt} neue Fehler in die Baseline geschoben "
-            f"({bt} → {at})", rel, projection=lambda files: baseline_entries(source(files[rel])),
+            f"({bt} → {at})", rel, gained=lambda files: neon_entries(source(files[rel]).splitlines()),
         )
     if _none_since(snap):
         note(f"{rel}: Baseline nicht vergrößert ({at})")
@@ -519,12 +577,21 @@ def part_g3(project: str, base: str, rel: str, xml_errors, reported, before_rel=
 
     predecessor = f" (bisher wirksam: {before_rel})" if before_rel else ""
     paths = tuple(phpcs_candidates(os.path.dirname(rel))) if before_rel else (rel,)
-    def report(message, select):
-        def projection(files):
-            path = next((path for path in paths if files[path] is not None), None)
-            return path if before_rel else None, select(phpcs_entries(files[path] if path else None))
+    def report(message, gained=None, lost=None):
+        def effective(select):
+            def read(files):
+                path = next((path for path in paths if files[path] is not None), None)
+                return select(phpcs_entries(files[path] if path else None))
+            return select and read
 
-        finding(message, *paths, projection=projection)
+        finding(message, *paths, gained=effective(gained), lost=effective(lost))
+
+    def report_excludes(message, details):
+        # Anzahl und Werkzeuge verfolgen: Auch ein weiteres Werkzeug schwächt ab.
+        report(message, gained=lambda entries: {
+            **{("Anzahl", entry): entries.excludes[entry] for entry in details},
+            **{key: 1 for key in entries.exclude_tools if key[1] in details},
+        })
 
     weakened = False
 
@@ -562,22 +629,25 @@ def part_g3(project: str, base: str, rel: str, xml_errors, reported, before_rel=
             message = f"{rel}: {ae} exclude-Pattern/-sniffs (vorher {be}){predecessor}"
         else:
             message = f"{rel}: PHPCS-Ausschlüsse ausgetauscht{predecessor}"
-        report(message, lambda entries: (entries.excludes, entries.exclude_tools))
+        report_excludes(message, added_excludes)
         targets = {pattern if tag == "exclude-pattern" and pattern else rel
                    for _, tag, _, pattern in added_excludes}
         exception_targets[_rid() + message] = sorted(targets)
     broadened = unreported("exclude", broadened)
     if broadened:
         message = f"{rel}: Geltungsbereich von PHPCS-Ausschlüssen erweitert{predecessor}"
-        report(message, lambda entries: (entries.excludes, entries.exclude_tools))
+        report_excludes(message, broadened)
         targets = {pattern if tag == "exclude-pattern" and pattern else rel
                    for _, tag, _, pattern in broadened}
         exception_targets[_rid() + message] = sorted(targets)
     if unreported("ignore", {(tool, pattern) for tool, patterns in new.ignores.items()
                              for pattern in patterns - old.ignores.get(tool, set())}):
-        report(f"{rel}: <arg name=\"ignore\"> neu oder erweitert{predecessor}", lambda entries: entries.ignores)
+        report(f"{rel}: <arg name=\"ignore\"> neu oder erweitert{predecessor}", gained=lambda entries: {
+            (tool, pattern): 1 for tool, patterns in entries.ignores.items() for pattern in patterns
+        })
     if unreported("severity", new.disabled - old.disabled):
-        report(f"{rel}: <severity>0</severity> neu gesetzt{predecessor}", lambda entries: entries.disabled)
+        report(f"{rel}: <severity>0</severity> neu gesetzt{predecessor}",
+               gained=lambda entries: dict.fromkeys(entries.disabled, 1))
     old_include_scopes = {(tool, entry[0]) for tool, entry in old.includes}
     new_include_scopes = {(tool, entry[0]) for tool, entry in new.includes}
     known_refs = {scope[-1] for scope in old.rules}
@@ -586,18 +656,26 @@ def part_g3(project: str, base: str, rel: str, xml_errors, reported, before_rel=
         (tool, scope) for tool, scope in new_include_scopes - old_include_scopes
         if not scope or any(phpcs_may_activate(known, scope[-1]) for known in known_refs)
     })
+    include_evidence = {
+        "gained": lambda entries: {(tool, entry[0]): 1 for tool, entry in entries.includes
+                                   if (tool, entry[0]) in first_includes},
+        "lost": lambda entries: entries.includes,
+    }
     # Ein verschobenes Muster ist beides zugleich und zählt einmal.
     if removed_includes:
-        report(f"{rel}: <include-pattern> entfernt oder geändert{predecessor}", lambda entries: entries.includes)
+        report(f"{rel}: <include-pattern> entfernt oder geändert{predecessor}", **include_evidence)
     elif first_includes:
         report(f"{rel}: <include-pattern> schränkt eine Regel neu ein, "
-                f"die bisher ohne Muster aktiv sein konnte{predecessor}", lambda entries: entries.includes)
+                f"die bisher ohne Muster aktiv sein konnte{predecessor}", **include_evidence)
     removed_rules = Counter({("-", scope): count for scope, count in (old.rules - new.rules).items()})
     added_rules = Counter({("+", scope): count for scope, count in (new.rules - old.rules).items()})
+    def active_rules(entries):
+        return {(scope, number) for scope, count in entries.rules.items() for number in range(count)}
+
     if br > ar and unreported("rule", removed_rules):
-        report(f"{rel}: <rule ref>-Eintrag entfernt ({br} → {ar}){predecessor}", lambda entries: entries.rules)
+        report(f"{rel}: <rule ref>-Eintrag entfernt ({br} → {ar}){predecessor}", lost=active_rules)
     if removed_rules and added_rules and unreported("rule", removed_rules + added_rules):
-        report(f"{rel}: <rule ref>-Eintrag ausgetauscht{predecessor}", lambda entries: entries.rules)
+        report(f"{rel}: <rule ref>-Eintrag ausgetauscht{predecessor}", lost=active_rules)
     if not weakened:
         note(f"{rel}: phpcs-Regelwerk nicht abgeschwächt{predecessor}")
     return 0
@@ -605,10 +683,35 @@ def part_g3(project: str, base: str, rel: str, xml_errors, reported, before_rel=
 
 # --- G4: PHPUnit --------------------------------------------------------
 
-def phpunit_excludes(text):
-    return len(re.findall(r"<exclude\b", text)), Counter(
-        re.findall(r"<exclude\b[^>]*(?:/>|>[^<]*(?:</exclude\s*>)?)", text)
-    )
+def xml_content(element):
+    return (element.tag, tuple(sorted(element.attrib.items())), (element.text or "").strip(),
+            tuple(xml_content(child) for child in element))
+
+
+def phpunit_excludes(blob):
+    """Ausgeschlossene Ziele mit Attributen und Fundort, je Kindelement eines <exclude>."""
+    entries = Counter()
+    if blob is None:
+        return entries
+    # G4 zählt auch auskommentierte Einträge.
+    for comment in re.findall(r"<!--.*?-->", source(blob), re.DOTALL):
+        if re.search(r"<exclude\b", comment):
+            entries["Kommentar", " ".join(comment.split())] += 1
+    root = ElementTree.fromstring(blob, parser=ElementTree.XMLParser(target=PhpcsTreeBuilder()))
+    pending = [(root, ())]
+    while pending:
+        element, scope = pending.pop()
+        if element.tag == "exclude":
+            tag, attributes, text, children = xml_content(element)
+            if attributes or text or not children:
+                entries[scope, attributes, text] += 1
+            for child in children:
+                entries[scope, attributes, child] += 1
+            continue
+        # Ein Ausschluss gilt nur in seiner Testsuite.
+        scope += ((element.tag, element.get("name") if element.tag == "testsuite" else None),)
+        pending.extend((child, scope) for child in element)
+    return entries
 
 
 def part_g4(rel: str, before: str, after: str) -> None:
@@ -619,7 +722,7 @@ def part_g4(rel: str, before: str, after: str) -> None:
     ae = len(re.findall(r"<exclude\b", after))
     if ae > be:
         finding(f"{rel}: {ae} <exclude>-Einträge (vorher {be})", rel,
-                projection=lambda files: phpunit_excludes(source(files[rel])))
+                gained=lambda files: phpunit_excludes(files[rel]))
     if _none_since(snap):
         note(f"{rel}: kein zusätzlicher <exclude>")
 
@@ -680,7 +783,8 @@ def part_g6(rel: str, before: str, after: str, added) -> None:
     removed = parse_ci_jobs(before) - parse_ci_jobs(after)
     for name in sorted(removed):
         if any(k in name for k in CHECK_JOB_NAMES):
-            finding(f"{rel}: Prüf-Job \"{name}\" entfernt", rel)
+            finding(f"{rel}: Prüf-Job \"{name}\" entfernt", rel,
+                    lost=lambda files, name=name: {name} & parse_ci_jobs(source(files[rel])))
     if _none_since(snap):
         note(f"{rel}: CI-Prüf-Jobs unverändert")
 
@@ -800,10 +904,20 @@ def part_g9(rel: str, before: str, after: str) -> None:
             if check in advisory:
                 hint(message + " (beratender Check)")
             else:
-                finding(message, rel, projection=lambda files, check=check: tuple(
-                    item for item in entries(source(files[rel]), "checks_aus")
-                    if isinstance(item, dict) and item.get("check") == check
-                ))
+                def shutdown(files, check=check):
+                    # Der Begründungstext ist frei änderbar, eine längere Frist schwächt weiter ab.
+                    weights = {}
+                    for item in entries(source(files[rel]), "checks_aus"):
+                        if isinstance(item, dict) and item.get("check") == check:
+                            key = repr(sorted((str(name), repr(value)) for name, value in item.items()
+                                              if name not in ("grund", "ablaufdatum")))
+                            until = str(item.get("ablaufdatum"))
+                            limited = re.fullmatch(r"\d{4}-\d\d-\d\d", until)
+                            weight = int(until.replace("-", "")) if limited else UNLIMITED
+                            weights[key] = max(weights.get(key, 0), weight)
+                    return weights
+
+                finding(message, rel, gained=shutdown)
     old_files = {repr(e) for e in entries(before, "dateien_aus") if isinstance(e, dict)}
     for entry in entries(after, "dateien_aus"):
         if isinstance(entry, dict) and repr(entry) not in old_files:
@@ -852,14 +966,198 @@ def line_message(path, group, describe, rule):
 
 def line_finding(path, group, describe):
     group = sorted(set(group), key=lambda line: line.number)
-    finding(line_message(path, group, describe, RULE), path, lines=(group, describe, RULE))
+    finding(line_message(path, group, describe, RULE), path, lines=tuple(group), describe=describe)
 
 
 def source(blob):
     return blob.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n") if blob is not None else ""
 
 
+@dataclass(frozen=True)
+class Context:
+    """Worauf sich eine Befundzeile bezieht.
+
+    fixed muss gleich bleiben. anchor darf sich an Ort und Stelle ändern, aber
+    nicht zu etwas wechseln, das in known schon vorher vorhanden war.
+    """
+    fixed: tuple = ()
+    anchor: object = None
+    known: frozenset = frozenset()
+
+    def same(self, other):
+        return (self.fixed, self.anchor) == (other.fixed, other.anchor)
+
+    def fits(self, other):
+        return self.fixed == other.fixed and (self.anchor == other.anchor or (
+            None not in (self.anchor, other.anchor)
+            and self.anchor not in other.known and other.anchor not in self.known))
+
+
+# Reine Kommentar-, Attribut- und Leerzeilen. Code hinter */ zählt als Code.
+PHP_NO_CODE = re.compile(r"//|#|/?\*(?!.*\*/\s*\S)|$")
+PHP_FUNCTION = re.compile(r"\bfunction\s+&?\s*\w+")
+# Diese Unterdrückungen gelten für einen Bereich statt für die nächste Codezeile.
+PHP_RANGE_START = ("phpcs:disable", "phpcs:ignoreFile", "@codeCoverageIgnoreStart")
+PHP_RANGE_END = "@codeCoverageIgnoreEnd"
+MAKE_TARGET = re.compile(r"([^\s#:=][^#:=]*?)\s*::?(?!:?=)")
+
+
+class Lines:
+    """Zeilen eines Dateistands in der für eine Regel maßgeblichen Form."""
+
+    def __init__(self, text, rule):
+        self.rule = rule
+        self.raw = text.splitlines()
+        # Die Einrückung allein ändert keinen Befund. Im Makefile markiert der Tab das Rezept.
+        self.rows = [("\t" if rule == "G7" and line.startswith("\t") else "") + line.strip()
+                     for line in self.raw]
+        if rule == "G8":
+            # Der Block muss leer bleiben. Kommentare darin gehören nicht
+            # zum Nachweis, ein behandelter Block hat keinen solchen Eintrag.
+            for number, headers in catch_headers(text).items():
+                self.rows[number - 1] = headers
+        self.counts = Counter(self.rows)
+        if rule == "G7":
+            targets = (MAKE_TARGET.match(line) for line in self.raw)
+            self.known = frozenset(" ".join(match[1].split()) for match in targets if match)
+        else:
+            self.known = frozenset(self.rows)
+
+    @lru_cache(maxsize=None)
+    def context(self, index):
+        if self.rule == "G6":
+            return self.ci_context(index)
+        if self.rule == "G7":
+            return self.make_context(index)
+        row = self.raw[index].strip()
+        if self.is_range(index):
+            return Context()
+        if self.rule == "G5" and PHP_NO_CODE.match(row):
+            return Context(anchor=self.code_after(index), known=self.known)
+        function = next((line.strip() for line in reversed(self.raw[:index]) if PHP_FUNCTION.search(line)), None)
+        return Context(anchor=function, known=self.known)
+
+    def is_range(self, index):
+        return self.rule == "G5" and any(mark in self.raw[index] for mark in (*PHP_RANGE_START, PHP_RANGE_END))
+
+    def code_after(self, index):
+        return next((line.strip() for line in self.raw[index + 1:] if not PHP_NO_CODE.match(line.strip())), None)
+
+    def code_before(self, index):
+        return next((line.strip() for line in reversed(self.raw[:index])
+                     if not PHP_NO_CODE.match(line.strip())), None)
+
+    def make_context(self, index):
+        # Fortgesetzte Zeilen bilden ein Kommando.
+        start = end = index
+        while start and self.raw[start - 1].endswith("\\"):
+            start -= 1
+        while end + 1 < len(self.raw) and self.raw[end].endswith("\\"):
+            end += 1
+        targets = (MAKE_TARGET.match(line) for line in reversed(self.raw[:start]))
+        target = next((" ".join(match[1].split()) for match in targets if match), None)
+        return Context((index - start, *self.rows[start:end + 1]), target, self.known)
+
+    def ci_context(self, index):
+        def indent(line):
+            return len(line) - len(line.lstrip())
+
+        # Job und Listeneintrag (etwa eine Bedingung unter rules) grenzen allow_failure ein.
+        level = indent(self.raw[index])
+        item = index if self.rows[index].startswith("- ") else None
+        job = None
+        for number in range(index - 1, -1, -1):
+            line = self.raw[number]
+            if not self.rows[number] or self.rows[number].startswith("#") or indent(line) >= level:
+                continue
+            level = indent(line)
+            if item is None and self.rows[number].startswith("- "):
+                item = number
+            if not level:
+                job = line.split(":")[0]
+                break
+        rows = []
+        if item is not None:
+            rows.append(self.rows[item])
+            for number in range(item + 1, len(self.raw)):
+                if not self.rows[number] or self.rows[number].startswith("#"):
+                    continue
+                if indent(self.raw[number]) <= indent(self.raw[item]):
+                    break
+                rows.append(self.rows[number])
+        return Context((job, *rows))
+
+    def extended(self, index, other, position):
+        """True, wenn other den Bereich der Unterdrückung auf vorhandenen Code ausdehnt."""
+        if not self.is_range(index):
+            return False
+        above, below = self.rows[:index], self.rows[index + 1:]
+        if PHP_RANGE_END in self.raw[index]:
+            code = other.code_before(position)
+            return code in below and code not in above
+        code = other.code_after(position)
+        return code in above and code not in below
+
+    def window(self, other, position):
+        """Bereich zwischen den nächsten Zeilen, die in beiden Ständen genau einmal stehen."""
+        def shared(row):
+            return self.counts[row] == 1 and other.counts[row] == 1
+
+        lower = next((i for i in range(position - 1, -1, -1) if shared(other.rows[i])), None)
+        upper = next((i for i in range(position + 1, len(other.rows)) if shared(other.rows[i])), None)
+        return (
+            range(-1 if lower is None else self.rows.index(other.rows[lower]),
+                  len(self.rows) if upper is None else self.rows.index(other.rows[upper])),
+            range(-1 if lower is None else lower, len(other.rows) if upper is None else upper),
+        )
+
+    def predecessor(self, other, position):
+        """Index der Befundzeile in diesem Elternstand oder None, wenn other sie einführt."""
+        if self.raw == other.raw:
+            return position
+        text, context = other.rows[position], other.context(position)
+        old = [i for i, row in enumerate(self.rows) if row == text]
+        new = [i for i, row in enumerate(other.rows) if row == text]
+        same = [i for i in old if self.context(i).same(context)]
+        if len(same) == 1 == sum(other.context(i).same(context) for i in new):
+            previous = same[0]
+        else:
+            possible = same or [i for i in old if self.context(i).fits(context)]
+            if not possible:
+                return None
+            # Mehrere gleiche Zeilen trennt nur ihre Lage zwischen eindeutigen Nachbarzeilen.
+            before, after = self.window(other, position)
+            if not before:
+                raise UnprovenException("Befundzeile in einem weiteren Commit nicht eindeutig zuordenbar")
+            nearby = [i for i in possible if i in before]
+            if not nearby:
+                return None
+            rivals = [i for i in new if i in after and self.context(nearby[0]).fits(other.context(i))]
+            if len(nearby) != 1 or len(rivals) != 1:
+                raise UnprovenException("Befundzeile in einem weiteren Commit nicht eindeutig zuordenbar")
+            previous = nearby[0]
+        return None if self.extended(previous, other, position) else previous
+
+
+def rule_covers(rule, path):
+    """Regeln, die Dateien auch ohne Vorgänger unter demselben Namen prüfen."""
+    name = os.path.basename(path)
+    if is_excluded(path):
+        return False
+    return {
+        "G2": "baseline" in name and name.endswith((".neon", ".php")),
+        "G5": name.endswith(".php"),
+        "G6": name == ".gitlab-ci.yml",
+        "G7": name.lower() == "makefile",
+        "G8": name.endswith(".php") and path.startswith("src/"),
+    }.get(rule, False)
+
+
 class UnprovenException(Exception):
+    pass
+
+
+class PresentInBase(UnprovenException):
     pass
 
 
@@ -876,25 +1174,30 @@ def git_checked(project, *args):
 
 
 class CommitAttribution:
+    """Ordnet Befunde an festen Pfaden den Commits zwischen Basis und HEAD zu."""
+
     def __init__(self, project, base, head, paths, committed_only, candidates):
         self.project = project
         self.base = base
         self.head = head
         self.paths = paths
         self.candidates = candidates
-        history = git_checked(project, "log", "--full-history", "--no-show-signature", "--format=%H %P",
-                              f"{base}..{head}", "--", *(f":(literal){path}" for path in paths))
+        span = f"{base}..{head}"
+        # Commits mit Änderungen an den Pfaden, danach alle Commits mit ihren Eltern.
+        self.touched = git_checked(
+            project, "log", "--full-history", "--no-show-signature", "--format=%H", span,
+            "--", *(f":(literal){path}" for path in paths),
+        ).decode("ascii").split()
         self.parents = {}
-        for line in history.decode("ascii").splitlines():
+        for line in git_checked(project, "log", "--no-show-signature", "--format=%H %P", span).decode("ascii").splitlines():
             commit, *parents = line.split()
             self.parents[commit] = parents
         self.local = None if committed_only else self.worktree()
 
-    @lru_cache(maxsize=256)
-    def tree(self, rev):
+    @lru_cache(maxsize=None)
+    def tree(self, rev, paths):
         entries = {}
-        tree = git_checked(self.project, "ls-tree", "-z", rev, "--",
-                           *(f":(literal){path}" for path in self.paths))
+        tree = git_checked(self.project, "ls-tree", "-z", rev, "--", *(f":(literal){path}" for path in paths))
         for entry in tree.split(b"\0"):
             if entry:
                 metadata, path = entry.split(b"\t", 1)
@@ -902,17 +1205,54 @@ class CommitAttribution:
                 entries[os.fsdecode(path)] = (mode, oid.decode("ascii"))
         return entries
 
-    @lru_cache(maxsize=256)
-    def blobs(self, rev):
+    @lru_cache(maxsize=None)
+    def blob(self, oid):
+        return git_checked(self.project, "cat-file", "blob", oid)
+
+    def files(self, rev, names):
+        """Inhalte unter den heutigen Pfaden, bei einer Umbenennung aus dem früheren Namen."""
+        paths = self.paths if names is None else (names[rev],) if names[rev] else ()
+        tree = self.tree(rev, paths) if paths else {}
         files = dict.fromkeys(self.paths)
-        for path, (mode, oid) in self.tree(rev).items():
+        for path, (mode, oid) in tree.items():
             if mode not in (b"100644", b"100755"):
                 raise UnprovenException("Dateityp im Commit nicht eindeutig auswertbar")
-            files[path] = git_checked(self.project, "cat-file", "blob", oid)
+            files[path if names is None else self.paths[0]] = self.blob(oid)
         return files
 
+    def earlier_name(self, parent, commit, name, rule):
+        if name is None or name in self.tree(parent, (name,)):
+            return name
+        renames = os.fsdecode(git_checked(
+            self.project, "diff-tree", "-r", "-z", "-M", "--diff-filter=R", "--name-status", parent, commit,
+        )).split("\0")
+        for old, new in zip(renames[1::3], renames[2::3]):
+            if new == name:
+                return old if rule_covers(rule, old) else None
+        return None
+
+    @lru_cache(maxsize=None)
+    def names(self, rule):
+        """Dateiname je Commit, wenn die Datei seit der Basis umbenannt wurde, sonst None."""
+        if (len(self.paths) != 1 or not rule_covers(rule, self.paths[0])
+                or self.paths[0] in self.tree(self.base, self.paths)):
+            return None
+        names = {self.head: self.paths[0]}
+        pending = [self.head]
+        while pending:
+            commit = pending.pop()
+            for parent in self.parents.get(commit, ()):
+                name = self.earlier_name(parent, commit, names[commit], rule)
+                known = names.get(parent)
+                if None not in (name, known) and name != known:
+                    raise UnprovenException("früherer Dateiname nicht eindeutig")
+                if parent not in names or (known is None and name is not None):
+                    names[parent] = name
+                    pending.append(parent)
+        return names if set(names.values()) - {None, self.paths[0]} else None
+
     def worktree(self):
-        tree = self.tree(self.head)
+        tree = self.tree(self.head, self.paths)
         files = {}
         for path in self.paths:
             expected = tree.get(path)
@@ -929,132 +1269,143 @@ class CommitAttribution:
                 raise UnprovenException("lokale Abweichung vom Commit")
             with open(local, "rb") as file:
                 files[path] = file.read()
-            # Die Checkout-Darstellung erhält auch Änderungen, die ein Clean-Filter
-            # beim Git-Diff verwerfen würde. Zeilenenden und Smudge-Filter sind zulässig.
-            if files[path] != git_checked(self.project, "cat-file", "--filters",
-                                          f"--path={path}", expected[1]):
+            # Als unverändert gilt, was Git unverändert übernähme (Clean-Filter,
+            # Zeilenenden) oder selbst so auscheckt. Ob ein Filter dabei eine lokale
+            # Abschwächung verdeckt, prüft der Vergleich des einzelnen Befunds mit HEAD.
+            cleaned = git_checked(self.project, "hash-object", f"--path={path}", "--", path)
+            if cleaned.decode("ascii").strip() != expected[1] and files[path] != git_checked(
+                    self.project, "cat-file", "--filters", f"--path={path}", expected[1]):
                 raise UnprovenException("lokale Abweichung vom Commit")
         return files
 
-    def parents_of(self, commit):
-        # Die pfadbezogene Historie kann unveränderte Zwischenstände auslassen.
-        if commit not in self.parents:
-            line = git_checked(self.project, "rev-list", "--parents", "-n", "1", commit)
-            self.parents[commit] = line.decode("ascii").split()[1:]
-        return self.parents[commit]
-
-    def cause(self, projection=None, line=None, rule=None):
-        if line is None:
-            value = (lambda rev: projection(self.blobs(rev))) if projection else self.tree
-            head_value = value(self.head)
-            base_value = value(self.base)
-            if head_value == base_value or (projection and projection(self.local) != head_value):
-                raise UnprovenException("Befund im Commit nicht belegbar")
-        elif lines_at(self.lines(self.head, rule), line.number, line.text) != line.text:
-            raise UnprovenException("Befund im Commit nicht belegbar")
-
-        pending = [(self.head, line.number if line else None)]
+    def origins(self, state, inherit, optional=False):
+        """Commits, die einen Zustand einführen. inherit liefert ihn je Elterncommit."""
+        pending = [(self.head, state)]
         visited = set()
         origins = set()
         while pending:
-            commit, number = pending.pop()
-            if (commit, number) in visited:
+            commit, state = pending.pop()
+            if (commit, state) in visited:
                 continue
-            visited.add((commit, number))
-            if commit == self.base:
-                raise UnprovenException("Befund reicht bis in die Git-Basis zurück")
-            parents = self.parents_of(commit)
+            visited.add((commit, state))
+            if commit not in self.parents:
+                if optional:
+                    continue
+                raise PresentInBase("Befund reicht bis in die Git-Basis zurück")
+            parents = self.parents[commit]
             if not parents:
                 raise UnprovenException("Elterncommit in der Git-Historie fehlt")
-            if line is None:
-                inherited = [(parent, None) for parent in parents if value(parent) == head_value]
-                if not inherited and any(value(parent) != base_value for parent in parents):
-                    raise UnprovenException("weiterer Commit hat denselben Befund verändert")
-            else:
-                inherited = []
-                for parent in parents:
-                    previous = self.previous_line(parent, commit, number, line.text, rule)
-                    if previous is not None:
-                        inherited.append((parent, previous))
+            inherited = inherit(parents, commit, state)
             if inherited:
                 pending.extend(inherited)
             else:
                 origins.add(commit)
-
-        if len(origins) != 1:
+        if len(origins) > 1:
             raise UnprovenException("Befund stammt aus mehreren Commits")
-        commit = origins.pop()
-        if commit not in self.candidates:
+        return origins
+
+    def weight_origins(self, weight, optional=False):
+        """Verfolgt ein Merkmal bis zu dem Commit, der sein heutiges Gewicht einführt."""
+        base_weight, head_weight = weight(self.base), weight(self.head)
+
+        def inherit(parents, commit, state):
+            weights = [(parent, weight(parent)) for parent in parents]
+            inherited = [(parent, state) for parent, value in weights if value >= head_weight]
+            if not inherited and any(value > base_weight for _, value in weights):
+                raise UnprovenException("weiterer Commit hat denselben Befund verändert")
+            return inherited
+
+        return self.origins(None, inherit, optional)
+
+    def feature_origins(self, evidence, names):
+        def reader(read):
+            return lru_cache(maxsize=None)(lambda rev: read(self.files(rev, names)))
+
+        def check_local(read, value):
+            if read(self.local) != value:
+                raise UnprovenException("lokale Abweichung vom Commit")
+
+        origins = set()
+        if evidence.gained:
+            gained = reader(evidence.gained)
+            head, base = gained(self.head), gained(self.base)
+            check_local(evidence.gained, head)
+            for feature, weight in head.items():
+                if weight > base.get(feature, 0):
+                    origins |= self.weight_origins(lambda rev: gained(rev).get(feature, 0))
+        if evidence.lost:
+            lost = reader(evidence.lost)
+            head, base = lost(self.head), lost(self.base)
+            check_local(evidence.lost, head)
+            # Auch ein erst nach der Basis eingeführter Schutz kann wieder entfallen,
+            # etwa wenn ein ausgetauschtes Regelwerk erneut ausgetauscht wird.
+            features = set(base).union(*(lost(commit) for commit in self.touched)) - set(head)
+            for feature in features:
+                origins |= self.weight_origins(lambda rev: feature not in lost(rev), optional=feature not in base)
+        if not origins:
+            raise PresentInBase("Befund im Commit nicht belegbar")
+        return origins
+
+    def line_origins(self, line, rule, names):
+        @lru_cache(maxsize=None)
+        def lines(rev):
+            return self.lines(self.files(rev, names)[self.paths[0]], rule)
+
+        index = line.number - 1
+        local = self.lines(self.local[self.paths[0]], rule)
+        if (index >= len(lines(self.head).rows) or index >= len(local.rows)
+                or local.rows[index] != lines(self.head).rows[index]
+                or not local.context(index).same(lines(self.head).context(index))):
+            raise UnprovenException("lokale Abweichung vom Commit")
+
+        def inherit(parents, commit, position):
+            previous = ((parent, lines(parent).predecessor(lines(commit), position)) for parent in parents)
+            return [(parent, position) for parent, position in previous if position is not None]
+
+        return self.origins(index, inherit)
+
+    @lru_cache(maxsize=None)
+    def lines(self, blob, rule):
+        return Lines(source(blob), rule)
+
+    def tree_origins(self):
+        # Ohne einzelne Merkmale (G10) zählt jede Änderung an der Datei.
+        head, base = (self.tree(rev, self.paths) for rev in (self.head, self.base))
+
+        def weight(rev):
+            tree = self.tree(rev, self.paths)
+            return 2 if tree == head else 0 if tree == base else 1
+
+        return self.weight_origins(weight)
+
+    def cause(self, evidence, line=None):
+        def find(names):
+            if line:
+                return self.line_origins(line, evidence.rule, names)
+            if evidence.gained or evidence.lost:
+                return self.feature_origins(evidence, names)
+            return self.tree_origins()
+
+        names = self.names(evidence.rule)
+        try:
+            origins = find(names)
+        except PresentInBase:
+            if names is None:
+                raise
+            # Der Vergleich meldet nach einer Umbenennung auch den Bestand der Basis.
+            # Ihn begründet der Commit, der die Datei unter dem heutigen Namen anlegt.
+            origins = find(None)
+        if origins - self.candidates:
             raise UnprovenException("weiterer Commit ohne passende Begründung")
+        if len(origins) > 1:
+            raise UnprovenException("Befund stammt aus mehreren Commits")
+        commit, = origins
         message = git_checked(self.project, "show", "-s", "--no-notes", "--no-show-signature", "--format=%B", commit)
         marker = "Guard-Ausnahme:"
         if not any(row.startswith(marker) and row[len(marker):].strip()
                    for row in message.decode("utf-8", errors="replace").splitlines()):
             raise UnprovenException("Begründung im verursachenden Commit fehlt")
         return commit
-
-    @lru_cache(maxsize=256)
-    def lines(self, rev, rule):
-        text = source(self.blobs(rev)[self.paths[0]])
-        lines = text.splitlines()
-        if rule == "G8":
-            # Der Block muss leer bleiben. Kommentare darin gehören nicht
-            # zum Nachweis, ein behandelter Block hat keinen solchen Eintrag.
-            for number, headers in catch_headers(text).items():
-                lines[number - 1] = headers
-        return lines
-
-    @lru_cache(maxsize=256)
-    def line_matches(self, parent, commit, rule):
-        return SequenceMatcher(None, self.lines(parent, rule), self.lines(commit, rule),
-                               autojunk=False).get_matching_blocks()
-
-    def previous_line(self, parent, commit, number, text, rule):
-        before, after = self.lines(parent, rule), self.lines(commit, rule)
-        if before == after:
-            return number
-        previous = None
-        for start_before, start_after, size in self.line_matches(parent, commit, rule):
-            offset = number - 1 - start_after
-            if 0 <= offset and offset + len(text) <= size:
-                previous = start_before + offset + 1
-                break
-        if before.count(text[0]) > 1 or after.count(text[0]) > 1:
-            # Eindeutig erhaltene Nachbarzeilen trennen identische Befunde
-            # an verschiedenen Stellen. Ohne solche Anker bleibt der Befund rot.
-            before_counts, after_counts = Counter(before), Counter(after)
-            lower_before = lower_after = 0
-            upper_before, upper_after = len(before), len(after)
-            for start_before, start_after, size in self.line_matches(parent, commit, rule):
-                for offset in range(size):
-                    old_index, new_index = start_before + offset, start_after + offset
-                    row = after[new_index]
-                    if before_counts[row] != 1 or after_counts[row] != 1:
-                        continue
-                    if new_index < number - 1:
-                        lower_before, lower_after = old_index + 1, new_index + 1
-                    elif new_index >= number - 1 + len(text):
-                        upper_before, upper_after = old_index, new_index
-                        break
-                else:
-                    continue
-                break
-            old_occurrences = count_occurrences(before, text, lower_before, upper_before)
-            new_occurrences = count_occurrences(after, text, lower_after, upper_after)
-            if old_occurrences and (previous is None or old_occurrences != 1 or new_occurrences != 1):
-                raise UnprovenException("Befundzeile in einem weiteren Commit nicht eindeutig zuordenbar")
-        elif previous is None and count_occurrences(before, text, 0, len(before)):
-            raise UnprovenException("Befundzeile in einem weiteren Commit nicht eindeutig zuordenbar")
-        return previous
-
-
-def lines_at(lines, number, text):
-    return tuple(lines[number - 1:number - 1 + len(text)])
-
-
-def count_occurrences(lines, text, start, end):
-    return sum(lines_at(lines, i + 1, text) == text
-               for i in range(start, end - len(text) + 1) if lines[i] == text[0])
 
 
 def exception_outcome(check):
@@ -1064,7 +1415,7 @@ def exception_outcome(check):
         return None, str(error)
     except OSError as error:
         return None, f"Dateifehler beim Prüfen des Arbeitsbaums (Fehlernummer {error.errno})"
-    except (ValueError, LookupError, ElementTree.ParseError):
+    except (ValueError, LookupError, TypeError, ElementTree.ParseError):
         return None, "Dateiinhalte oder Git-Ausgabe nicht eindeutig auswertbar"
 
 
@@ -1144,22 +1495,20 @@ def main() -> int:
         existed = before != ""
         if name in PHPS_CONFIGS and existed:
             part_g1(path, before, after)
-        if "baseline" in name and (
-            name.endswith(".neon") or name.endswith(".php")
-        ):
+        if rule_covers("G2", path):
             part_g2(path, before, after)
         if name in PHPCS_CONFIGS:
             checked_phpcs.add(path)
             invalid += part_g3(project, base, path, xml_errors, reported_phpcs)
         if name in PHPUNIT_CONFIGS and existed:
             part_g4(path, before, after)
-        if name.endswith(".php"):
+        if rule_covers("G5", path):
             part_g5(path, after, added)
-        if name.endswith(".php") and path.startswith("src/"):
+        if rule_covers("G8", path):
             part_g8(path, after, added)
-        if name == ".gitlab-ci.yml":
+        if rule_covers("G6", path):
             part_g6(path, before, after, added)
-        if name.lower() == "makefile":
+        if rule_covers("G7", path):
             part_g7(path, after, added)
         if path == PROFILE_PATH:
             part_g9(path, before, after)
@@ -1184,20 +1533,18 @@ def main() -> int:
         if problem:
             yield msg, None, problem
             return
-        line_group = finding_lines.get((msg, paths))
-        if line_group is None:
-            commit, problem = exception_outcome(
-                lambda: attribution.cause(projection=finding_projections.get((msg, paths)))
-            )
+        evidence = finding_evidence[msg, paths]
+        if not evidence.lines:
+            commit, problem = exception_outcome(lambda: attribution.cause(evidence))
             yield msg, commit, problem
             return
-        group, describe, rule = line_group
         grouped = {}
-        for line in group:
-            outcome = exception_outcome(lambda: attribution.cause(line=line, rule=rule))
+        for line in evidence.lines:
+            outcome = exception_outcome(lambda: attribution.cause(evidence, line))
             grouped.setdefault(outcome, []).append(line)
         for (commit, problem), entries in grouped.items():
-            yield f"[gate-integrity/{rule}] {line_message(paths[0], entries, describe, rule)}", commit, problem
+            text = line_message(paths[0], entries, evidence.describe, evidence.rule)
+            yield f"[gate-integrity/{evidence.rule}] {text}", commit, problem
 
     for typ, msg, paths in results:
         if typ == "finding":
