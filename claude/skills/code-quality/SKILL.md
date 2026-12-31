@@ -217,9 +217,12 @@ NEON- oder PHP-Baseline, mehr Ausschlüsse, ausgetauschte Ausschlüsse oder weni
 `|| true` in Make-Rezepten und neue leere `catch`-Blöcke in `src/`. Neu angelegte
 Konfigurationen ohne Vorgänger zählen nicht, eine neue Baseline schon. Erkennt Git
 die Umbenennung einer PHPStan- oder PHPUnit-Konfiguration, wird sie mit dem
-Inhalt am vorherigen Pfad verglichen. Für `ignoreErrors` zählt auch ein
-Listeneintrag, dessen Strich allein auf der Zeile steht. In PHP-Baselines werden
-die literalen `count`-Werte der einzelnen Einträge ausgewertet, ohne PHP auszuführen.
+Inhalt am vorherigen Pfad verglichen. Bei umfangreichen Änderungen kann Git den
+Vorgänger übersehen, dann fehlt dieser Vergleich. Für `ignoreErrors` und
+`excludePaths` zählen auch Listeneinträge, deren Strich allein auf der Zeile
+steht. In PHP-Baselines werden die literalen `count`-Werte der Einträge auch bei
+zusätzlichen Schlüsseln ausgewertet, ohne PHP auszuführen. Neue Einträge ohne
+auswertbaren `count` werden in PHP- und NEON-Baselines ebenfalls gemeldet.
 Platzhalter im neuen Code (`TODO`, `example.com`, `not implemented`) sind Hinweise. Eine Zeile
 `Guard-Ausnahme: <Grund>` in einer Commit-Nachricht stuft nur eindeutig diesem
 Commit zugeordnete Befunde zu Hinweisen herab. Der Grund muss nichtleer sein.
@@ -238,7 +241,7 @@ Ausnahme nicht auf:
 | Regel | Verfolgtes Merkmal | Braucht eine neue Begründung |
 |---|---|---|
 | G1 | Level, einzelne Einträge samt Elementen wie `paths` | niedrigeres Level, neuer oder geänderter Eintrag |
-| G2 | einzelne Baseline-Einträge mit ihrem `count` | neuer Eintrag, höherer `count` |
+| G2 | einzelne Baseline-Einträge mit ihrem `count` | neuer Eintrag auch ohne auswertbaren `count`, höherer `count` |
 | G3 | einzelne Ausschlüsse, Ignore-Muster, Severity-Angaben, Include-Muster und Regelreferenzen je Werkzeug | weiterer Ausschluss, weiteres Werkzeug, jedes entfernte oder ersetzte Include-Muster und jede entfernte Regel |
 | G4 | jedes Ziel in einem `<exclude>` mit Attributen und Testsuite | neues oder geändertes Ziel, andere oder umbenannte Testsuite |
 | G5 | Unterdrückungszeile und der Code, für den sie gilt (siehe unten) | geänderte Unterdrückungszeile, durch ein geändertes Bereichsende zusätzlich unterdrückter Code, jede neue oder geänderte Codezeile im unterdrückten Code, geänderter Code vor `markTestSkipped()`, Verschieben in eine vorhandene Funktion |
@@ -255,8 +258,10 @@ vollständiger PHP-Parser. Unterstützt sind diese Formen:
   Freigaben einzelner Sniffs wie `phpcs:enable Generic.Files` zählen je Regel.
 - `@codeCoverageIgnoreStart`: bis `// @codeCoverageIgnoreEnd`, sonst bis zum
   Dateiende. `phpcs:ignoreFile` gilt für die ganze Datei.
-  Entfällt eine Endmarke oder wird sie unwirksam und ist dadurch mehr Code
-  unterdrückt, meldet G5 die Startzeile auch bei einer unveränderten Startmarke.
+  Entfällt eine Endmarke, wird sie unwirksam oder nach unten verschoben und
+  unterdrückt der Bereich dadurch mehr Code, meldet G5 die Startzeile auch bei
+  einer unveränderten Startmarke. Für die Verschiebung zählt der Code, den die
+  Endmarke überquert. Eine vorgezogene Endmarke verkürzt die Unterdrückung.
 - `@codeCoverageIgnore` und `@psalm-suppress` im Docblock: die folgende
   Anweisung oder Deklaration samt Rumpf und allen Folgezweigen (`else`,
   `elseif`, `catch`, `finally`, `while` nach `do`), auch ohne geschweifte Klammern

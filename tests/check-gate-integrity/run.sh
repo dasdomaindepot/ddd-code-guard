@@ -1746,6 +1746,103 @@ writef "$d" src/A.php "<?php\n// phpcs:disable\na(2);\n// phpcs:enable -- Ende d
 run_script "$d" HEAD
 expect_not 0 "BEFUND"
 
+# G5: Eine Freigabe um genau eine Codezeile verschieben.
+while IFS='|' read -r opening closing; do
+    d="$(new_repo)"
+    original="<?php\n$opening\na();\n$closing\nb();\n"
+    writef "$d" src/A.php "$original"
+    commit_base "$d" "Basis"
+    git -C "$d" checkout -q -b feature
+    writef "$d" src/A.php "<?php\n$opening\n$closing\na();\nb();\n"
+    run_script "$d" main
+    expect_not 0 "BEFUND"
+    writef "$d" src/A.php "<?php\n$opening\na();\nb();\n$closing\n"
+    run_script "$d" main
+    expect 1 "BEFUND   [gate-integrity/G5] src/A.php:2: Unterdrückungsbereich erweitert"
+    commit_base "$d" "Guard-Ausnahme: Vorübergehende Migration"
+    writef "$d" src/A.php "<?php\n$opening\na();\nb();\n$closing\nc();\n"
+    commit_base "$d" "Anweisung außerhalb des Bereichs ergänzen"
+    run_script "$d" main
+    expect 0 "Hinweis  [gate-integrity/G5] src/A.php:2:" "Guard-Ausnahme in Commit"
+done <<'EOF'
+// phpcs:disable|// phpcs:enable
+// @codeCoverageIgnoreStart|// @codeCoverageIgnoreEnd
+EOF
+
+# Git kann bei mehreren Codezeilen die vorgezogene Endmarke als neu führen.
+d="$(new_repo)"
+writef "$d" src/A.php "<?php\n${cover}Start\na();\nb();\nc();\n${cover}End\nd();\n"
+commit_base "$d" "Basis"
+writef "$d" src/A.php "<?php\n${cover}Start\n${cover}End\na();\nb();\nc();\nd();\n"
+run_script "$d" HEAD
+expect_not 0 "BEFUND"
+
+# G1: Auch ein alleinstehender Strich leitet einen excludePaths-Eintrag ein.
+d="$(new_repo)"
+neon='parameters:\n    excludePaths:\n        analyse:\n            - src/Alt\n'
+writef "$d" phpstan.neon "$neon"
+commit_base "$d" "Basis"
+writef "$d" phpstan.neon "${neon}    # Listenkommentar\n"
+run_script "$d" HEAD
+expect_not 0 "BEFUND"
+writef "$d" phpstan.neon "${neon}            -\n                src/Neu\n"
+run_script "$d" HEAD
+expect 1 "BEFUND   [gate-integrity/G1] phpstan.neon: 2 excludePaths-Einträge (vorher 1)"
+commit_base "$d" "Guard-Ausnahme: Vorübergehende Migration"
+run_script "$d" HEAD^
+expect 0 "Hinweis  [gate-integrity/G1] phpstan.neon:" "Guard-Ausnahme in Commit"
+
+# G2: Zusätzliche Felder verdecken weder einen neuen Eintrag noch dessen count.
+php_entry='<?php\nreturn ["parameters" => ["ignoreErrors" => [\n'
+php_extra="    ['message' => '#Fehler#', 'reportUnmatched' => false, 'count' => 2, 'path' => __DIR__ . '/src/A.php'],\n"
+d="$(new_repo)"
+writef "$d" phpstan-baseline.php "${php_entry}]]];\n"
+commit_base "$d" "Basis"
+writef "$d" phpstan-baseline.php "${php_entry}${php_extra}]]];\n"
+run_script "$d" HEAD
+expect 1 "BEFUND   [gate-integrity/G2] phpstan-baseline.php: 2 neue Fehler"
+commit_base "$d" "Guard-Ausnahme: Vorübergehende Migration"
+run_script "$d" HEAD^
+expect 0 "Hinweis  [gate-integrity/G2] phpstan-baseline.php:" "Guard-Ausnahme in Commit"
+writef "$d" phpstan-baseline.php "${php_entry}${php_extra}]]];\n// Kommentar\n"
+run_script "$d" HEAD
+expect_not 0 "BEFUND"
+writef "$d" phpstan-baseline.php "${php_entry}${php_extra/"=> 2"/"=> 3"}]]];\n"
+run_script "$d" HEAD
+expect 1 "BEFUND   [gate-integrity/G2] phpstan-baseline.php: 1 neue Fehler"
+
+# G2: Einträge ohne count bleiben auch neben gezählten Einträgen sichtbar.
+while IFS='|' read -r ext prefix counted unlimited suffix comment; do
+    d="$(new_repo)"
+    path="phpstan-baseline.$ext"
+    writef "$d" "$path" "$prefix$counted$unlimited$suffix"
+    commit_base "$d" "Basis"
+    writef "$d" "$path" "$prefix$counted$unlimited$suffix$comment"
+    run_script "$d" HEAD
+    expect_not 0 "BEFUND"
+    writef "$d" "$path" "$prefix$counted$unlimited${unlimited/Bestand/Neu}$suffix"
+    run_script "$d" HEAD
+    expect 1 "BEFUND   [gate-integrity/G2] $path:"
+    commit_base "$d" "Guard-Ausnahme: Vorübergehende Migration"
+    run_script "$d" HEAD^
+    expect 0 "Hinweis  [gate-integrity/G2] $path:" "Guard-Ausnahme in Commit"
+done <<'EOF'
+php|<?php\nreturn ['parameters' => ['ignoreErrors' => [\n|    ['message' => '#Gezählt#', 'count' => 2],\n|    ['message' => '#Bestand#'],\n|]]];\n|// Kommentar\n
+neon|parameters:\n    ignoreErrors:\n|        - message: '#Gezählt#'\n          count: 2\n|        - message: '#Bestand#'\n||# Kommentar\n
+EOF
+
+# Ein Ausdruck als Trefferzahl darf nicht als Null gelten.
+d="$(new_repo)"
+writef "$d" phpstan-baseline.php "${php_entry}]]];\n"
+commit_base "$d" "Basis"
+writef "$d" phpstan-baseline.php "${php_entry}${php_extra/"=> 2"/"=> 1 + 1"}]]];\n"
+run_script "$d" HEAD
+expect 1 "BEFUND   [gate-integrity/G2] phpstan-baseline.php: neue Baseline-Einträge ohne auswertbaren count"
+expect_not 1 "Traceback"
+writef "$d" phpstan-baseline.php "${php_entry}    '#Ungezählter Fehler#',\n]]];\n"
+run_script "$d" HEAD
+expect 1 "BEFUND   [gate-integrity/G2] phpstan-baseline.php: neue Baseline-Einträge ohne auswertbaren count"
+
 if [ "$fail" -eq 0 ]; then
     echo "OK: alle Fälle bestanden"
     exit 0

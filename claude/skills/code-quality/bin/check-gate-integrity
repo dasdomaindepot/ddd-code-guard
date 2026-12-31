@@ -50,7 +50,7 @@ import re
 import stat
 import subprocess
 import sys
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
@@ -298,7 +298,7 @@ def list_block(text: str, key: str):
 
 
 def count_list_block(text: str, key: str) -> int:
-    return sum(row.lstrip().startswith("- ") or (key == "ignoreErrors" and row.strip() == "-")
+    return sum(row.lstrip().startswith("- ") or row.strip() == "-"
                for row in list_block(text, key))
 
 
@@ -306,7 +306,7 @@ def count_list_block(text: str, key: str) -> int:
 UNLIMITED = 10 ** 9
 
 
-def neon_entries(rows):
+def neon_entries(rows, uncounted=False):
     """Listeneinträge mit Gewicht, unabhängig von Reihenfolge und Einrückungstiefe.
 
     Verschachtelte Listen (etwa paths) zählen je Element, damit ein entferntes
@@ -318,20 +318,24 @@ def neon_entries(rows):
     def close():
         if not item:
             return
-        core, nested, weight, label = [], [], UNLIMITED, ""
+        core, nested, count_value, label = [], [], None, ""
         for number, row in enumerate(item):
             count = re.fullmatch(r"(?:- )?count:\s*(\d+)", row)
             if count:
-                weight = int(count[1])
+                count_value = int(count[1])
             elif number and row.startswith("- "):
                 nested.append((label, row))
             else:
                 core.append(row)
                 label = row
         key = (section, tuple(sorted(core)))
-        entries[key] += weight
-        for element in nested:
-            entries[key, element] += 1
+        if uncounted:
+            if count_value is None:
+                entries[key] += 1
+        else:
+            entries[key] += UNLIMITED if count_value is None else count_value
+            for element in nested:
+                entries[key, element] += 1
         item.clear()
 
     for line in rows:
@@ -381,35 +385,72 @@ def part_g1(rel: str, before: str, after: str) -> None:
 
 # --- G2: PHPStan-Baseline ----------------------------------------------
 
-PHP_BASELINE_STRING = r"""'(?:\\.|[^'\\])*'""" + r'|"(?:\\.|[^"\\])*"'
-PHP_BASELINE_VALUE = rf"(?:__DIR__\s*\.\s*)?(?:{PHP_BASELINE_STRING}|[0-9]+)"
-PHP_BASELINE_KEY = r"""['"](?:message|rawMessage|identifier|count|path)['"]"""
-PHP_BASELINE_PAIR = rf"{PHP_BASELINE_KEY}\s*=>\s*{PHP_BASELINE_VALUE}"
-PHP_BASELINE_FIELD = re.compile(rf"({PHP_BASELINE_KEY})\s*=>\s*({PHP_BASELINE_VALUE})")
-PHP_BASELINE_ARRAY = re.compile(
-    rf"\[\s*(?P<fields>(?:{PHP_BASELINE_PAIR}\s*,\s*)*(?:{PHP_BASELINE_PAIR}\s*)?)\]"
-    rf"|{PHP_BASELINE_STRING}"
-)
+PHP_BASELINE_FIELD = re.compile(r"""\s*(['"])(message|rawMessage|identifier|count|path)\1\s*=>""")
+PHP_ARRAY_OPENING = re.compile(r"\[|\barray\s*\(", re.IGNORECASE)
+PHP_FIELD_SEPARATOR = re.compile(r"[,([{]")
+PHP_IGNORE_ERRORS = re.compile(r"""(?:(['"])ignoreErrors\1|\$ignoreErrors(?P<append>\s*\[\s*\])?)\s*(?P<op>=>|=(?!=))\s*""")
+
+
+def php_array_elements(php, begin, end):
+    """Trennt Array-Elemente an Kommas auf ihrer eigenen Klammerebene."""
+    position = begin
+    while delimiter := PHP_FIELD_SEPARATOR.search(php.code, position, end):
+        if delimiter[0] == ",":
+            yield begin, delimiter.start()
+            begin = position = delimiter.end()
+        else:
+            position = php.pairs[delimiter.start()] + 1
+    yield begin, end
 
 
 def php_baseline_entries(text):
-    """Literale Einträge einer PHP-Baseline lesen, ohne die Datei auszuführen."""
-    entries = Counter()
-    text = PHP_TOKEN.sub(lambda match: " " if match["comment"] is not None else match[0], text)
-    for array in PHP_BASELINE_ARRAY.finditer(text):
-        if array["fields"] is None:
-            continue
-        fields = {key[1:-1]: value for key, value in PHP_BASELINE_FIELD.findall(array["fields"])}
-        count = fields.get("count", "")
-        if ("message" in fields or "rawMessage" in fields) and count.isascii() and count.isdecimal():
+    """Liest Einträge und ihre literale Trefferzahl, ohne PHP auszuführen."""
+    php = PhpSource(text)
+    try:
+        pairs = php.pairs
+    except UnclearScope:
+        yield (php.bare.strip(),), None
+        return
+    parsed = set()
+    for array in PHP_ARRAY_OPENING.finditer(php.code):
+        begin = array.end()
+        end = pairs[begin - 1]
+        fields = {}
+        for begin, stop in php_array_elements(php, begin, end):
+            field = PHP_BASELINE_FIELD.match(php.bare, begin, stop)
+            if field:
+                fields[field[2]] = php.bare[field.end():stop].strip()
+        if {"message", "rawMessage", "identifier"} & fields.keys():
+            parsed.add(array.start())
             path = re.sub(r"^__DIR__\s*\.\s*", "__DIR__.", fields.get("path", ""))
-            entries[fields.get("message"), fields.get("rawMessage"), fields.get("identifier"), path] += int(count)
-    return entries
+            key = fields.get("message"), fields.get("rawMessage"), fields.get("identifier"), path
+            value = fields.get("count", "")
+            try:
+                count = int(value) if re.fullmatch(r"[0-9]+", value) else None
+            except ValueError:
+                count = None
+            yield key, count
+    for assignment in PHP_IGNORE_ERRORS.finditer(php.bare):
+        if php.code[assignment.start("op")] != "=":
+            continue
+        begin = assignment.end()
+        if assignment["append"]:
+            end = php.code.find(";", begin)
+            elements = [(begin, len(text) if end < 0 else end)]
+        else:
+            array = PHP_ARRAY_OPENING.match(php.code, begin)
+            if not array:
+                continue
+            elements = php_array_elements(php, array.end(), pairs[array.end() - 1])
+        for start, end in elements:
+            value = php.bare[start:end]
+            if value.strip() and start + len(value) - len(value.lstrip()) not in parsed:
+                yield (value.strip(),), None
 
 
 def baseline_total(text: str) -> int:
     if is_php_baseline(text):
-        return sum(php_baseline_entries(text).values())
+        return sum(count for _, count in php_baseline_entries(text) if count is not None)
     counts = re.findall(r"count:\s*(\d+)", text)
     if counts:
         return sum(int(c) for c in counts)
@@ -420,9 +461,24 @@ def is_php_baseline(text):
     return text.lstrip("\ufeff \t\r\n").startswith("<?php")
 
 
-def baseline_entries(text):
+def baseline_entries(text, uncounted=False):
     if is_php_baseline(text):
-        return php_baseline_entries(text)
+        entries = Counter()
+        for key, count in php_baseline_entries(text):
+            if uncounted:
+                if count is None:
+                    entries[key] += 1
+            else:
+                entries[key] += UNLIMITED if count is None else count
+        return entries
+    if uncounted:
+        rows = list_block(text, "ignoreErrors")
+        first = next((line for line in text.splitlines()
+                      if line.strip() and not line.lstrip().startswith("#")), "")
+        # Auch eine Baseline mit direkter Liste als Wurzel wird ausgewertet.
+        if first.lstrip().startswith("-"):
+            rows = text.splitlines()
+        return neon_entries(rows, uncounted=True)
     return neon_entries(text.splitlines())
 
 
@@ -437,6 +493,9 @@ def part_g2(rel: str, before: str, after: str) -> None:
             f"{rel}: {at - bt} neue Fehler in die Baseline geschoben "
             f"({bt} → {at})", rel, gained=lambda files: baseline_entries(source(files[rel])),
         )
+    elif baseline_entries(after, uncounted=True) - baseline_entries(before, uncounted=True):
+        finding(f"{rel}: neue Baseline-Einträge ohne auswertbaren count", rel,
+                gained=lambda files: baseline_entries(source(files[rel]), uncounted=True))
     if _none_since(snap):
         note(f"{rel}: Baseline nicht vergrößert ({at})")
 
@@ -791,11 +850,12 @@ def part_g5(rel: str, before: str, after: str, added) -> None:
     snap = len(results)
     if not after:
         return
+    expanded, shortened = changed_ranges(before, after, added)
     lines = after.splitlines()
     suppressions = []
     for ln in added:
         idx = ln - 1
-        if idx >= len(lines):
+        if idx >= len(lines) or idx in shortened:
             continue
         raw = lines[idx]
         for needle, label in G5_PATTERNS:
@@ -804,22 +864,30 @@ def part_g5(rel: str, before: str, after: str, added) -> None:
                 break
     if suppressions:
         line_finding(rel, suppressions, describe_suppressions)
-    expanded = expanded_ranges(before, after, added)
     if expanded:
         line_finding(rel, expanded, describe_expanded_ranges)
     if _none_since(snap):
         note(f"{rel}: keine neue Unterdrückung")
 
 
-def expanded_ranges(before, after, added):
-    """Findet gewachsene Bereiche mit unveränderter Startmarke und geändertem Ende."""
+def changed_ranges(before, after, added):
+    """Findet gewachsene Bereiche und wiederverwendete, vorgezogene Coverage-Enden."""
     if "phpcs:enable" not in before.lower() and "@codeCoverageIgnoreEnd" not in before:
-        return []
+        return [], set()
     old, new = Lines(before, "G5"), Lines(after, "G5")
     equal = SequenceMatcher(None, old.range_rows(), new.range_rows(), autojunk=False).get_matching_blocks()
     previous = {b + offset: a + offset for a, b, size in equal for offset in range(size)}
+    # Endmarken dürfen sich beim Diff nicht gegen die Zeilen durchsetzen,
+    # deren Unterdrückung sich durch das Verschieben ändert.
+    old_code, new_code = old.code_rows(), new.code_rows()
+    common = SequenceMatcher(None, [row for _, row in old_code],
+                             [row for _, row in new_code], autojunk=False).get_matching_blocks()
+    old_matched, new_matched = [], []
+    for a, b, size in common:
+        old_matched.extend(index for index, _ in old_code[a:a + size])
+        new_matched.extend(index for index, _ in new_code[b:b + size])
     added = set(added)
-    findings = []
+    findings, shortened = [], set()
     for index, row in enumerate(new.raw):
         if index + 1 in added or index not in previous:
             continue
@@ -836,15 +904,22 @@ def expanded_ranges(before, after, added):
             else:
                 old_ends = (old.php.coverage_bounds(start)[1],)
                 new_ends = (new.php.coverage_bounds(current)[1],)
-            previous_ends = old.end_lines(old_ends)
-            kept = {previous.get(end) for end in new.end_lines(new_ends)}
-            if not previous_ends - kept:
-                continue
+            previous_ends, current_ends = old.end_lines(old_ends), new.end_lines(new_ends)
+            kept = {previous[end]: end for end in current_ends if end in previous}
+            moved_down = any(bisect_left(old_matched, end) < bisect_left(new_matched, kept[end])
+                             for end in previous_ends & kept.keys())
             old_scope = Context(covered=tuple(old.suppressed_code(prior, old_mark)))
             new_scope = Context(covered=tuple(new.suppressed_code(index, mark)))
-            if not old_scope.fits(new_scope):
+            grows = not old_scope.fits(new_scope)
+            if grows and (previous_ends - kept.keys() or moved_down):
                 findings.append(LineEvidence(index + 1, (row,), mark[0]))
-    return findings
+            if not grows and mark[0] == "@codeCoverageIgnoreStart" and previous_ends and current_ends:
+                old_end, new_end = min(previous_ends), min(current_ends)
+                if (old.rows[old_end] == new.rows[new_end]
+                        and COVERAGE_END.fullmatch(new.rows[new_end])
+                        and bisect_left(new_matched, new_end) < bisect_left(old_matched, old_end)):
+                    shortened.add(new_end)
+    return findings, shortened
 
 
 # --- G6: CI (.gitlab-ci.yml) -------------------------------------------
@@ -1516,6 +1591,10 @@ class Lines:
 
     def end_lines(self, positions):
         return {bisect_right(self.starts, end) - 1 for end in positions if end < len(self.php.text)}
+
+    def code_rows(self):
+        return [(index, row) for index, raw in enumerate(self.php.bare.splitlines())
+                if (row := raw.strip())]
 
     def range_rows(self):
         """Freigaben auch nach geändertem Kommentartext wiedererkennen."""
