@@ -232,12 +232,19 @@ G3 meldet außerdem neue oder geänderte Ignore-Muster in `<arg name="ignore">`,
 neu gesetztes `<severity>0</severity>` sowie entfernte oder ausgetauschte
 `<rule ref>`-Einträge. Bei `<include-pattern>` meldet G3 entfernte und
 geänderte Muster sowie das erste Muster, das ein bestehendes Regelwerk oder
-eine bestehende Regel für ein Werkzeug einschränkt. Das gilt auch, wenn beim
-Entfernen von `phpcs-only` oder `phpcbf-only` an der umschließenden Regel ein
-vorhandenes Muster für ein weiteres Werkzeug wirksam wird. Zusätzliche
-Muster neben den vorhandenen im selben Geltungsbereich bleiben ohne Befund.
-Der Vergleich verwendet den XML-Inhalt, ohne die Reichweite der Muster
-zu berechnen.
+eine Regel für ein Werkzeug einschränkt, die vorher ohne Muster aktiv sein
+konnte. Das gilt auch, wenn beim Entfernen von `phpcs-only` oder
+`phpcbf-only` an der umschließenden Regel ein vorhandenes Muster für ein
+weiteres Werkzeug wirksam wird. Zusätzliche Muster neben den vorhandenen im
+selben Geltungsbereich bleiben ohne Befund. Der Vergleich verwendet den
+XML-Inhalt, ohne die Reichweite der Muster zu berechnen.
+
+G3 löst referenzierte Standards, Kategorien und Regelwerksdateien nicht auf.
+Enthält das bisherige Regelwerk eine solche Referenz, etwa `PSR12`, meldet G3
+deshalb auch das erste Muster an einer neu aufgeführten Regel wie
+`Generic.Files.LineLength`. Ohne Befund bleibt eine neue Regel mit Muster nur,
+wenn sie ein einzelner Sniff ist und das bisherige Regelwerk ausschließlich
+andere einzelne Sniffs nennt.
 
 Wechselt das automatisch gewählte Regelwerk, vergleicht G3 das neue mit dem
 bisher wirksamen. Das gilt auch, wenn eine Datei auf einen Namen außerhalb
@@ -247,7 +254,11 @@ wirksam wird. Die
 ist je Verzeichnis `.phpcs.xml`, `phpcs.xml`, `.phpcs.xml.dist`,
 `phpcs.xml.dist`, gefolgt von der Suche in den Elternverzeichnissen
 bis zur Repo-Wurzel. Ein erstes gültiges Regelwerk ohne Vorgänger bleibt
-ohne Befund. G3 prüft geänderte Dateien weiterhin einzeln.
+ohne Befund. G3 prüft geänderte Dateien weiterhin einzeln. Wird ein
+vorhandenes Regelwerk geändert und zugleich wirksam, zählt dieselbe Änderung
+nur einmal; weitere Abschwächungen gegenüber dem bisher wirksamen Regelwerk
+bleiben eigene Befunde. Bleibt nach einer Umbenennung kein Regelwerk
+wirksam, meldet G3 das wie das Löschen der Datei.
 
 Ungültiges, unlesbares oder wegen einer DTD nicht auswertbares XML in einer
 geprüften PHPCS-Datei oder ihrer Git-Basis bleibt auch mit Guard-Ausnahme

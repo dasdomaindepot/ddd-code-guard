@@ -374,10 +374,33 @@ writef "$d" phpcs.xml "<ruleset><rule ref=\"$sniff\">${include}</rule></ruleset>
 run_script "$d" HEAD
 expect 1 "BEFUND   [gate-integrity/G3] phpcs.xml:" "include-pattern"
 
-# Eine zusätzlich aktivierte Regel prüft mehr, auch wenn sie ein Muster hat.
+# Aktivieren die bisherigen Referenzen nur andere einzelne Sniffs, prüft eine
+# zusätzliche Regel mit Muster mehr als vorher.
 writef "$d" phpcs.xml "<ruleset><rule ref=\"$sniff\"/><rule ref=\"Generic.Files.LineEndings\">${include}</rule></ruleset>"
 run_script "$d" HEAD
 expect_not 0 "BEFUND"
+# Eine Meldung desselben Sniffs und ein ganzer Standard können bereits aktive Regeln treffen.
+for ref in "$sniff.TooLong" Generic.Files Generic; do
+    writef "$d" phpcs.xml "<ruleset><rule ref=\"$sniff\"/><rule ref=\"$ref\">${include}</rule></ruleset>"
+    run_script "$d" HEAD
+    expect 1 "BEFUND   [gate-integrity/G3] phpcs.xml:" "include-pattern" $'\n1 Befund(e).'
+done
+
+# Standards und Regelwerksdateien können die neu aufgeführte Regel bereits aktivieren.
+for known in PSR12 Generic.Files "$sniff.TooLong" ./strict.xml Eigene.Regeln.xml; do
+    writef "$d" phpcs.xml "<ruleset><rule ref=\"$known\"/></ruleset>"
+    commit_base "$d" "Referenz $known"
+    for ref in "$sniff" Generic.Files.LineEndings; do
+        # Eine andere Einzelregel kann über eine Meldung von $sniff nicht aktiv sein.
+        [ "$known:$ref" != "$sniff.TooLong:Generic.Files.LineEndings" ] || continue
+        writef "$d" phpcs.xml "<ruleset><rule ref=\"$known\"/><rule ref=\"$ref\">${include}</rule></ruleset>"
+        run_script "$d" HEAD
+        expect 1 "BEFUND   [gate-integrity/G3] phpcs.xml:" "include-pattern" $'\n1 Befund(e).'
+        writef "$d" phpcs.xml "<ruleset><rule ref=\"$known\"/><rule ref=\"$ref\"/></ruleset>"
+        run_script "$d" HEAD
+        expect_not 0 "BEFUND"
+    done
+done
 
 for modifier in phpcs-only phpcbf-only; do
     writef "$d" phpcs.xml "<ruleset><rule ref=\"$sniff\" $modifier=\"true\">${include}</rule></ruleset>"
@@ -436,6 +459,96 @@ expect 1 "BEFUND   [gate-integrity/G3] phpcs.xml.dist:" "bisher wirksam: phpcs.x
 git -C "$d" restore --staged --worktree -- phpcs.xml phpcs.xml.bak
 run_script "$d" HEAD
 expect 0 "keine Änderungen"
+
+# Ohne Nachfolger gilt eine Umbenennung wie das Löschen, unabhängig davon, ob Git
+# sie erkennt. Ein Konfigurationsname in einem anderen Verzeichnis ist kein Nachfolger.
+d="$(new_repo)"
+writef "$d" phpcs.xml '<ruleset><rule ref="PSR12"/></ruleset>'
+commit_base "$d" "Einziges Regelwerk"
+rm "$d/phpcs.xml"
+run_script "$d" HEAD
+removed='BEFUND   [gate-integrity/G3] phpcs.xml: <rule ref>-Eintrag entfernt (1 → 0)'
+expect 1 "$removed" $'\n1 Befund(e).'
+git -C "$d" restore -- phpcs.xml
+mkdir -p "$d/packages/module"
+for renames in true false; do
+    git -C "$d" config diff.renames "$renames"
+    for target in phpcs.xml.bak packages/module/phpcs.xml; do
+        git -C "$d" mv phpcs.xml "$target"
+        run_script "$d" HEAD
+        expect 1 "$removed" $'\n1 Befund(e).'
+        git -C "$d" mv "$target" phpcs.xml
+        mkdir -p "$d/packages/module"
+    done
+done
+git -C "$d" config diff.renames true
+git -C "$d" checkout -q -b feature
+git -C "$d" mv phpcs.xml phpcs.xml.bak
+commit_base "$d" "Guard-Ausnahme: Regelwerk umbenannt"
+run_script "$d" main
+expect_not 0 "BEFUND" "Traceback"
+
+# Defektes XML bleibt auch bei einer solchen Umbenennung ein Befund.
+d="$(new_repo)"
+git -C "$d" config diff.renames true
+writef "$d" phpcs.xml '<ruleset>Testinhalt'
+commit_base "$d" "Defektes einziges Regelwerk"
+git -C "$d" mv phpcs.xml phpcs.xml.bak
+run_script "$d" HEAD
+expect 1 "BEFUND   [gate-integrity/G3] phpcs.xml: XML in der Git-Basis" $'\n1 Befund(e).'
+expect_not 1 "Testinhalt" "Traceback"
+
+# Wird ein vorhandenes Regelwerk geändert und zugleich wirksam, zählt dieselbe
+# Änderung einmal. Je Zeile: bisher wirksam | vorhanden | geändert.
+while IFS='|' read -r effective existing changed; do
+    d="$(new_repo)"
+    git -C "$d" config diff.renames true
+    writef "$d" .phpcs.xml "<ruleset>${effective}</ruleset>"
+    writef "$d" phpcs.xml "<ruleset>${existing}</ruleset>"
+    commit_base "$d" "Wirksames und verdecktes Regelwerk"
+    git -C "$d" mv .phpcs.xml phpcs.xml.bak
+    writef "$d" phpcs.xml "<ruleset>${changed}</ruleset>"
+    run_script "$d" HEAD
+    expect 1 "BEFUND   [gate-integrity/G3] phpcs.xml:" $'\n1 Befund(e).'
+    expect_not 1 "nicht abgeschwächt"
+done <<EOF
+||${generated}
+<rule ref="PSR12"/>|<rule ref="PSR12"/>|<rule ref="PSR12"/><arg name="ignore" value="src/"/>
+<rule ref="PSR12"/>|<rule ref="PSR12"/>|<rule ref="PSR12"><severity>0</severity></rule>
+<rule ref="PSR12"/>|<rule ref="PSR12"/>|<rule ref="PSR12">${include}</rule>
+<rule ref="PSR12">${include}</rule>|<rule ref="PSR12">${include}</rule>|<rule ref="PSR12"/>
+<rule ref="PSR12" phpcs-only="true">${include}</rule>|<rule ref="PSR12" phpcs-only="true">${include}</rule>|<rule ref="PSR12" phpcbf-only="true">${include}</rule>
+<rule ref="PSR12"/>|<rule ref="PSR12"/>|<rule ref="Generic"/>
+<rule ref="PSR12"/><rule ref="Generic"/>|<rule ref="PSR12"/><rule ref="Generic"/>|<rule ref="PSR12"/>
+<rule ref="PSR12"/><rule ref="Generic"/>|<rule ref="PSR12"/>|<rule ref="Generic"/>
+<rule ref="PSR12" phpcs-only="true">${generated}</rule>|<rule ref="PSR12" phpcs-only="true">${generated}</rule>|<rule ref="PSR12">${generated}</rule>
+<rule ref="PSR12" phpcs-only="true">${generated}</rule>|<rule ref="PSR12"/>|<rule ref="PSR12">${generated}</rule>
+EOF
+
+# Schwächt der Vorrangwechsel darüber hinaus ab, bleibt das ein eigener Befund.
+d="$(new_repo)"
+git -C "$d" config diff.renames true
+writef "$d" .phpcs.xml '<ruleset/>'
+writef "$d" phpcs.xml '<ruleset><exclude-pattern>lib/</exclude-pattern></ruleset>'
+commit_base "$d" "Verdecktes Regelwerk mit weiterem Ausschluss"
+git -C "$d" mv .phpcs.xml phpcs.xml.bak
+writef "$d" phpcs.xml "<ruleset><exclude-pattern>lib/</exclude-pattern>${generated}</ruleset>"
+run_script "$d" HEAD
+expect 1 "bisher wirksam: .phpcs.xml" $'\n2 Befund(e).'
+
+# Verlieren zwei Verzeichnisse ihr Regelwerk, bleiben beide Vorrangwechsel sichtbar.
+d="$(new_repo)"
+git -C "$d" config diff.renames true
+writef "$d" phpcs.xml "<ruleset>${generated}</ruleset>"
+for module in a b; do
+    writef "$d" "packages/$module/phpcs.xml" "<ruleset><!-- $module --></ruleset>"
+done
+commit_base "$d" "Eigene Regelwerke je Verzeichnis"
+for module in a b; do
+    git -C "$d" mv "packages/$module/phpcs.xml" "packages/$module/phpcs.xml.bak"
+done
+run_script "$d" HEAD
+expect 1 "bisher wirksam: packages/a/phpcs.xml" "bisher wirksam: packages/b/phpcs.xml" $'\n2 Befund(e).'
 
 # Die vorrangige Datei wird einzeln und beim Vorrangwechsel geprüft.
 d="$(new_repo)"
