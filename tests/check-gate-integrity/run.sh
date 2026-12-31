@@ -884,6 +884,28 @@ expect 1 "BEFUND   [gate-integrity/G5] src/A.php:6:" "weiterer Commit" "1 Befund
 # Unterdrückung. Das Original aus dem ersten Commit blieb durchgehend erhalten.
 expect 1 "Hinweis  [gate-integrity/G5] src/A.php:2:" "Commit $cause"
 
+# G8: Ein Kommentar im bereits leeren Block ändert den Befund nicht.
+d="$(new_repo)"
+writef "$d" src/A.php "<?php\nwork();\n"
+commit_base "$d" "Basis"
+git -C "$d" switch -qc feature
+writef "$d" src/A.php "<?php\ntry {\n    work();\n} catch (Exception \$e) {\n}\n"
+commit_base "$d" "Guard-Ausnahme: Vorübergehende Migration"
+cause="$(git -C "$d" rev-parse --short=12 HEAD)"
+writef "$d" src/A.php "<?php\ntry {\n    work();\n} catch (Exception \$e) {\n    // Absichtlich leer\n}\n"
+commit_base "$d" "Leeren Fehlerpfad dokumentieren"
+run_script "$d" main
+expect 0 "Hinweis  [gate-integrity/G8] src/A.php:4:" "Commit $cause"
+
+# Umgekehrt erzeugt erst das Leeren eines bisher behandelten Blocks den Befund.
+git -C "$d" switch -qc nonempty main
+writef "$d" src/A.php "<?php\ntry {\n    work();\n} catch (Exception \$e) {\n    report();\n}\n"
+commit_base "$d" "Guard-Ausnahme: Vorübergehende Migration"
+sed -i '/report();/d' "$d/src/A.php"
+commit_base "$d" "Fehlerbehandlung entfernen"
+run_script "$d" main
+expect 1 "BEFUND   [gate-integrity/G8] src/A.php:4:" "weiterer Commit"
+
 # Zwei unabhängige Ursprünge für dieselbe Befundzeile im Merge sind mehrdeutig.
 d="$(new_repo)"
 writef "$d" src/A.php "<?php\nclass A {}\n"

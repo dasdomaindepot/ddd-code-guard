@@ -718,9 +718,17 @@ def part_g7(rel: str, after: str, added) -> None:
 # G8: leerer catch-Block — `catch … {}`; innerhalb der Klammern zählen nur
 # Whitespace und Kommentare (// …, /* … */) als leer, regex über re.DOTALL.
 G8_EMPTY_CATCH = re.compile(
-    r"catch\s*\([^)]*\)\s*\{\s*(?:\/\/[^\n]*|/\*.*?\*/\s*)*\s*\}",
+    r"(catch\s*\([^)]*\)\s*\{)\s*(?:\/\/[^\n]*|/\*.*?\*/\s*)*\s*\}",
     re.DOTALL,
 )
+
+
+def catch_headers(text):
+    headers = {}
+    for match in G8_EMPTY_CATCH.finditer(text):
+        line = text.count("\n", 0, match.start()) + 1
+        headers.setdefault(line, []).append(match[1])
+    return {line: tuple(group) for line, group in headers.items()}
 
 
 def part_g8(rel: str, after: str, added) -> None:
@@ -759,12 +767,8 @@ def part_g8(rel: str, after: str, added) -> None:
         hint(f"{rel}:{head}: Platzhalter im neuen Code ({', '.join(sorted(kinds))}) — vor dem Merge auflösen")
 
     # Befund: leerer catch-Block, dessen catch-Zeile neu ist.
-    catch = []
-    for m in G8_EMPTY_CATCH.finditer(after):
-        lineno = after.count("\n", 0, m.start()) + 1
-        if lineno in added_set:
-            block = lines[lineno - 1:lineno + m.group().count("\n")]
-            catch.append(LineEvidence(lineno, tuple(block)))
+    catch = [LineEvidence(line, (headers,)) for line, headers in catch_headers(after).items()
+             if line in added_set]
     if catch:
         line_finding(rel, catch, lambda group: "leerer catch-Block verschluckt den Fehler — "
                      "behandeln, loggen oder weiterwerfen")
@@ -939,14 +943,14 @@ class CommitAttribution:
             self.parents[commit] = line.decode("ascii").split()[1:]
         return self.parents[commit]
 
-    def cause(self, projection=None, line=None):
+    def cause(self, projection=None, line=None, rule=None):
         if line is None:
             value = (lambda rev: projection(self.blobs(rev))) if projection else self.tree
             head_value = value(self.head)
             base_value = value(self.base)
             if head_value == base_value or (projection and projection(self.local) != head_value):
                 raise UnprovenException("Befund im Commit nicht belegbar")
-        elif lines_at(self.lines(self.head), line.number, line.text) != line.text:
+        elif lines_at(self.lines(self.head, rule), line.number, line.text) != line.text:
             raise UnprovenException("Befund im Commit nicht belegbar")
 
         pending = [(self.head, line.number if line else None)]
@@ -969,7 +973,7 @@ class CommitAttribution:
             else:
                 inherited = []
                 for parent in parents:
-                    previous = self.previous_line(parent, commit, number, line.text)
+                    previous = self.previous_line(parent, commit, number, line.text, rule)
                     if previous is not None:
                         inherited.append((parent, previous))
             if inherited:
@@ -990,19 +994,27 @@ class CommitAttribution:
         return commit
 
     @lru_cache(maxsize=256)
-    def lines(self, rev):
-        return source(self.blobs(rev)[self.paths[0]]).splitlines()
+    def lines(self, rev, rule):
+        text = source(self.blobs(rev)[self.paths[0]])
+        lines = text.splitlines()
+        if rule == "G8":
+            # Der Block muss leer bleiben. Kommentare darin gehören nicht
+            # zum Nachweis, ein behandelter Block hat keinen solchen Eintrag.
+            for number, headers in catch_headers(text).items():
+                lines[number - 1] = headers
+        return lines
 
     @lru_cache(maxsize=256)
-    def line_matches(self, parent, commit):
-        return SequenceMatcher(None, self.lines(parent), self.lines(commit), autojunk=False).get_matching_blocks()
+    def line_matches(self, parent, commit, rule):
+        return SequenceMatcher(None, self.lines(parent, rule), self.lines(commit, rule),
+                               autojunk=False).get_matching_blocks()
 
-    def previous_line(self, parent, commit, number, text):
-        before, after = self.lines(parent), self.lines(commit)
+    def previous_line(self, parent, commit, number, text, rule):
+        before, after = self.lines(parent, rule), self.lines(commit, rule)
         if before == after:
             return number
         previous = None
-        for start_before, start_after, size in self.line_matches(parent, commit):
+        for start_before, start_after, size in self.line_matches(parent, commit, rule):
             offset = number - 1 - start_after
             if 0 <= offset and offset + len(text) <= size:
                 previous = start_before + offset + 1
@@ -1013,7 +1025,7 @@ class CommitAttribution:
             before_counts, after_counts = Counter(before), Counter(after)
             lower_before = lower_after = 0
             upper_before, upper_after = len(before), len(after)
-            for start_before, start_after, size in self.line_matches(parent, commit):
+            for start_before, start_after, size in self.line_matches(parent, commit, rule):
                 for offset in range(size):
                     old_index, new_index = start_before + offset, start_after + offset
                     row = after[new_index]
@@ -1182,7 +1194,7 @@ def main() -> int:
         group, describe, rule = line_group
         grouped = {}
         for line in group:
-            outcome = exception_outcome(lambda: attribution.cause(line=line))
+            outcome = exception_outcome(lambda: attribution.cause(line=line, rule=rule))
             grouped.setdefault(outcome, []).append(line)
         for (commit, problem), entries in grouped.items():
             yield f"[gate-integrity/{rule}] {line_message(paths[0], entries, describe, rule)}", commit, problem
