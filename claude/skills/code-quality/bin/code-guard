@@ -627,21 +627,33 @@ MAX_LISTED_FILES=500
 
 changed_paths() {
     if [ -n "$BASE_REF" ]; then
-        git diff --relative --name-only -z "$BASE_REF"...HEAD -- || return 1
+        git diff "$1" --name-only -z "$BASE_REF"...HEAD -- || return 1
     fi
     if [ -n "$GIT_COMMIT" ]; then
-        git diff --relative --name-only -z HEAD -- || return 1
+        git diff "$1" --name-only -z HEAD -- || return 1
     else
         # Ein neu initialisiertes Repo hat noch keinen HEAD.
-        git diff --relative --name-only -z --cached -- || return 1
-        git diff --relative --name-only -z -- || return 1
+        git diff "$1" --name-only -z --cached -- || return 1
+        git diff "$1" --name-only -z -- || return 1
     fi
-    git ls-files --others --exclude-standard -z -- .
+    [ "$1" = --no-relative ] || git ls-files --others --exclude-standard -z -- .
+}
+
+# Erst die Pfade des Projekts, dann in einem Unterprojekt die übrigen mit ../:
+# So verdrängen Änderungen am Rest des Repos keine eigenen aus der Liste.
+changed_overview() {
+    local prefix cdup path
+    changed_paths --relative | sort -zu || return 1
+    prefix="$(git rev-parse --show-prefix)" && cdup="$(git rev-parse --show-cdup)" || return 1
+    [ -n "$prefix" ] || return 0
+    changed_paths --no-relative | sort -zu | while IFS= read -r -d '' path; do
+        [[ "$path" == "$prefix"* ]] || printf '%s\0' "$cdup$path" || exit 1
+    done
 }
 
 CHANGED_COUNT=0
 if [ "$IS_GIT" -eq 1 ]; then
-    if ! changed_paths 2>/dev/null | sort -zu | (
+    if ! changed_overview 2>/dev/null | (
         count=0
         while IFS= read -r -d '' path; do
             case "$path" in *docs/.guard*) continue ;; esac

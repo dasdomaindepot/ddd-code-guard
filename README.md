@@ -564,8 +564,18 @@ Namen, und der Lauf setzt sie nicht zurück. Betroffene Pfade außerhalb des Pro
 und erscheinen im Log und im Todo. Ein schon offenes Todo bekommt einen Kommentar und bleibt offen,
 bis ein Lauf ohne Exit 3 endet.
 
+Scheitert das Zurücksetzen einer Datei an einem Git-Fehler, setzt der Lauf die übrigen trotzdem zurück und
+legt das Todo an. Log und Todo nennen die nicht zurückgesetzten Dateien. Der Lauf endet dann mit Exit 15,
+ohne Ergebnisdatei des Guards mit Exit 13. Bis jemand die Dateien bereinigt, sperren sie den nächsten Lauf.
+
 Vorgemerkte Änderungen sperren den Turnus auch bei einem passenden `--ignore-dirty`-Muster (Exit 10).
-So gelangen sie nicht in den Report-Commit.
+So gelangen sie nicht in den Report-Commit. Liegt das Projekt in einem Unterordner des Repos, gelten die
+geduldeten Muster, auch die Vorgaben wie `.env` und `*.bak`, nur innerhalb des Projekts. Änderungen
+außerhalb sperren immer (Exit 10), etwa an einer `.env` in der Repo-Wurzel.
+
+Geduldete versionierte Dateien legt der Lauf für den Branchwechsel beiseite und schreibt sie am Ende zurück.
+Scheitert der Rückwechsel auf den Ausgangsbranch (Exit 13), schreibt er sie auf dem Zielbranch zurück, sofern
+dort keine anderen Änderungen liegen. Sonst nennt die Meldung den Ort der Sicherung, die dann liegen bleibt.
 
 Das Verdikt in Log und Commit-Betreff übernimmt `guard-weekly` aus dem Report des Laufs. Fehlt es dort,
 ist es nicht lesbar oder hat der Lauf keinen neuen Report geschrieben, steht dort `UNBEKANNT`, nie GREEN,

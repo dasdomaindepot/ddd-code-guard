@@ -780,7 +780,8 @@ Merge), fährt `code-guard --boot`, ruft **dich** für den Reporttext und
 committet anschließend nur `docs/quality-report.md`.
 
 Vorgemerkte Änderungen sperren den Turnus auch bei einem passenden `--ignore-dirty`-Muster (Exit 10).
-So gelangen sie nicht in den Report-Commit.
+So gelangen sie nicht in den Report-Commit. In einem Unterprojekt gelten geduldete Muster nur innerhalb
+des Projekts, Änderungen außerhalb sperren (Exit 10).
 
 Umgebungsarbeit gehört nicht in den Guard, sondern in den Cron-Job, der ihn
 aufruft: `main` nach `develop` holen, Abhängigkeiten installieren, Migrationen,
@@ -796,7 +797,8 @@ committet, sondern nach `docs/.guard/quality-report.md` beiseitegelegt. Meldet
 `code-guard` einen Seiteneffekt, wird der ein eigenes Todo und die veränderten
 getrackten Dateien gehen auf den committeten Stand zurück. Das Todo entsteht auch, wenn nur
 geduldete Dateien wie `.env` abweichen; diese bleiben, wie sie sind. Betroffene Pfade außerhalb des
-Projekts bleiben unverändert und erscheinen im Log und im Todo. Im Sicherheits-Turnus endet ein
+Projekts bleiben unverändert und erscheinen im Log und im Todo. Lässt sich eine Datei nicht zurücksetzen,
+nennen Log und Todo sie, und der Lauf endet mit Fehler. Im Sicherheits-Turnus endet ein
 Lauf mit Seiteneffekt danach mit Exit 15: Er hat keinen Fund beurteilt, schreibt und committet
 keinen Report, zählt nicht als Monatsprüfung und lässt die Todos gespeicherter Funde unberührt.
 Wurde die Datei eines gespeicherten Funds gelöscht, schließt ein Urteil `erledigt` Fund und Todo

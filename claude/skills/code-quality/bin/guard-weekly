@@ -39,7 +39,8 @@
 #   13  abgebrochen: Messung fehlgeschlagen (Umgebung, Timeout, Audit)
 #   14  abgebrochen: der Agent fehlt oder hat keinen Report geschrieben
 #   15  abgebrochen: nach dem Lauf lagen fremde Aenderungen im Worktree; im
-#       Sicherheits-Turnus auch im Todo-Modus, weil dann kein Report entsteht
+#       Sicherheits-Turnus auch im Todo-Modus, weil dann kein Report entsteht;
+#       im Gate-Turnus mit Todo-Modus, wenn das Zurücksetzen scheiterte
 #   16  Todo-Modus: Vikunja nicht erreichbar oder ohne Zugangsdaten
 #  130  abgebrochen durch INT (Strg+C), 143 durch TERM; aufgeräumt wird trotzdem
 
@@ -491,11 +492,25 @@ preserve_tolerated() {
         || log "Beiseite gelegt fuer den Branchwechsel: ${TOLERATED_SAVED[*]}"
 }
 
+# True, wenn unter dem Pfad nichts liegt, was nur dort steht: Er fehlt, ist
+# schon wie die Sicherung oder entspricht dem committeten Stand.
+is_replaceable() {
+    [ -e "$1" ] || [ -L "$1" ] || return 0
+    cmp -s -- "$PRESERVE_DIR/$1" "$1" && return 0
+    git ls-files --error-unmatch -- ":(literal)$1" >/dev/null 2>&1 \
+        && git diff --quiet HEAD -- ":(literal)$1" 2>/dev/null
+}
+
+# Mit --careful, wenn der Baum nicht auf dem Ausgangsbranch steht: Dann kann
+# unter dem Pfad etwas liegen, das der Lauf hinterlassen hat.
 restore_tolerated() {
     [ -n "$PRESERVE_DIR" ] || return 0
     local path failed=0
     for path in "${TOLERATED_SAVED[@]}"; do
-        if ! cp -pP --remove-destination -- "$PRESERVE_DIR/$path" "$path"; then
+        if [ "${1:-}" = --careful ] && ! is_replaceable "$path"; then
+            fail "$path enthält andere Änderungen und bleibt stehen — die Sicherung liegt in $PRESERVE_DIR."
+            failed=1
+        elif ! mkdir -p -- "$(dirname -- "$path")" || ! cp -pP --remove-destination -- "$PRESERVE_DIR/$path" "$path"; then
             fail "Konnte $path nicht zurueckschreiben — die Sicherung liegt in $PRESERVE_DIR."
             failed=1
         fi
@@ -591,7 +606,7 @@ discard_report() {
         git checkout --quiet -- "$REPORT"
     else
         rm -f "$REPORT"
-    fi
+    fi || { fail "Konnte $REPORT nicht zurücksetzen — die Datei sperrt den nächsten Lauf."; return 1; }
 }
 
 # Alles, was das Audit neben der Guard-Ablage schreibt. Bricht es ab, bliebe
@@ -667,7 +682,7 @@ cleanup() {
     [ -z "$AUDIT_LOG" ] || rm -f "$AUDIT_LOG"
     restore_audit_files
     if ! restore_branch; then
-        [ -z "$PRESERVE_DIR" ] || fail "Die Sicherung liegt in $PRESERVE_DIR."
+        restore_tolerated --careful
         return 13
     fi
     restore_tolerated
@@ -878,10 +893,16 @@ read_report_verdict() {
     fi
 }
 
+# Bricht nie ab: Ein Fehler bei einem Pfad darf weder die übrigen Pfade noch das
+# Todo aufhalten. Der Lauf endet dafür später mit Fehler (side_effects_left).
 reset_side_effects() {
     local path tracked
-    local -a affected=() outside=() tolerated=() to_reset=()
-    read_dirty_paths || return $?
+    local -a restored=() untracked=() failed=() outside=() tolerated=()
+    if ! read_dirty_paths; then
+        fail "Veränderte Pfade sind unbekannt, nichts wurde zurückgesetzt."
+        SIDE_EFFECT_UNKNOWN=1
+        return
+    fi
     for path in "${DIRTY_PATHS[@]}"; do
         [ "$path" != "$REPORT" ] || continue
         case "$path" in
@@ -890,44 +911,60 @@ reset_side_effects() {
                 outside+=("$path")
                 continue ;;
         esac
-        affected+=("$path")
+        # Gegen HEAD, denn der Lauf kann seine Änderungen vorgemerkt haben. Vorher
+        # war nichts vorgemerkt, sonst hätte die Dirty-Sperre gegriffen.
+        if ! tracked="$(git ls-files --with-tree=HEAD -- ":(literal)$path")"; then
+            failed+=("$path")
+        elif [ -z "$tracked" ]; then
+            log "Bleibt liegen (ungetrackt): $(print_paths "$path")"
+            untracked+=("$path")
+            continue
+        elif git checkout --quiet HEAD -- ":(literal)$path"; then
+            log "Zurückgesetzt: $(print_paths "$path")"
+            restored+=("$path")
+            continue
+        else
+            failed+=("$path")
+        fi
+        fail "Nicht zurückgesetzt (Git-Fehler): $(print_paths "$path")"
     done
     for path in "${TOLERATED_PATHS[@]}"; do
         [ "$path" = "$REPORT" ] || tolerated+=("$path")
     done
-    SIDE_EFFECT_FILES="$(print_paths "${affected[@]}")"
+    SIDE_EFFECT_RESTORED="$(print_paths "${restored[@]}")"
+    SIDE_EFFECT_UNTRACKED="$(print_paths "${untracked[@]}")"
+    SIDE_EFFECT_FAILED="$(print_paths "${failed[@]}")"
     SIDE_EFFECT_OUTSIDE="$(print_paths "${outside[@]}")"
     SIDE_EFFECT_TOLERATED="$(print_paths "${tolerated[@]}")"
-    for path in "${affected[@]}"; do
-        if ! tracked="$(git ls-files -- ":(literal)$path" 2>/dev/null)"; then
-            fail "Versionierte Pfade können nicht ermittelt werden."
-            return 13
-        fi
-        if [ -n "$tracked" ]; then
-            to_reset+=("$path")
-        else
-            log "Bleibt liegen (ungetrackt): $path"
-        fi
-    done
-    for path in "${to_reset[@]}"; do
-        if ! git checkout --quiet -- ":(literal)$path"; then
-            fail "Seiteneffekt konnte nicht zurückgesetzt werden: $path"
-            return 15
-        fi
-        log "Zurückgesetzt: $path"
-    done
 }
 
-SIDE_EFFECT_FILES=""
+side_effects_left() {
+    [ -n "$SIDE_EFFECT_UNKNOWN$SIDE_EFFECT_FAILED" ]
+}
+
+SIDE_EFFECT_UNKNOWN=""      # 1, wenn die veränderten Pfade nicht zu ermitteln waren
+SIDE_EFFECT_RESTORED=""
+SIDE_EFFECT_UNTRACKED=""
+SIDE_EFFECT_FAILED=""       # versioniert oder ungeklärt, Git-Fehler beim Zurücksetzen
 SIDE_EFFECT_OUTSIDE=""
 SIDE_EFFECT_TOLERATED=""    # zusätzlich die geduldeten Dateien, die nach Exit 3 abweichen
+
+# Im Cron ist der PATH karg (/usr/bin:/bin), opencode liegt als Snap in /snap/bin.
+# Vor der Messung prüfen: Danach ginge ein Todo zu einem Seiteneffekt verloren.
+if [ "$AGENT" != "none" ] && ! command -v "$AGENT" >/dev/null 2>&1; then
+    fail "Der Agent \"$AGENT\" ist nicht im PATH ($PATH)."
+    echo "    Im Cron fehlt oft /snap/bin — dort im Crontab eine PATH-Zeile setzen." >&2
+    exit 14
+fi
+if [ "$SECURITY_AUDIT" -eq 0 ]; then
+    case "$AGENT" in
+        none|opencode|claude|codex) ;;
+        *) fail "Unbekannter Agent: $AGENT (opencode|claude|codex|none)"; exit 2 ;;
+    esac
+fi
+
 if [ "$SECURITY_AUDIT" -eq 1 ]; then
     # Der Tiefenscan ist statisch: kein Docker, kein --boot.
-    if ! command -v "$AGENT" >/dev/null 2>&1; then
-        fail "Der Agent \"$AGENT\" ist nicht im PATH ($PATH)."
-        echo "    Im Cron fehlt oft /snap/bin — dort im Crontab eine PATH-Zeile setzen." >&2
-        exit 14
-    fi
     log "Fahre die Sicherheits-Tiefenprüfung (Agent: $AGENT) …"
     # Vorherige Fingerabdrücke sind lokal gespeichert und bestimmen, ob der
     # Todo-Weg einen Fund erstmals sieht.
@@ -989,8 +1026,8 @@ if [ "$SECURITY_AUDIT" -eq 1 ]; then
                   # später selbst ein Todo; die getrackten Dateien gehen auf
                   # den committeten Stand zurück — sonst bliebe jeder weitere
                   # Lauf an der Dirty-Sperre hängen, ohne dass es jemand merkt.
-                  log "Sicherheits-Tiefenprüfung meldet UNSAFE SIDE EFFECT — Todo-Modus: wird ein Todo, getrackte Dateien werden zurückgesetzt."
-                  reset_side_effects || exit $?
+                  log "Sicherheits-Tiefenprüfung meldet UNSAFE SIDE EFFECT — Todo-Modus: wird ein Todo, getrackte Dateien sollen zurück auf den committeten Stand."
+                  reset_side_effects
               else
                   fail "Sicherheits-Tiefenprüfung meldet UNSAFE SIDE EFFECT — der Lauf hat den Worktree verändert. Nichts wird committed."
                   exit 15
@@ -1052,8 +1089,8 @@ else
                   # Worktree war vor dem Lauf sauber, alles jetzt Abweichende
                   # stammt also aus dem Lauf. Neue, ungetrackte Dateien bleiben
                   # liegen: loeschen ist hier nicht Sache des Turnus.
-                  log "code-guard meldet UNSAFE SIDE EFFECT — Todo-Modus: wird ein Todo, getrackte Dateien werden zurückgesetzt."
-                  reset_side_effects || exit $?
+                  log "code-guard meldet UNSAFE SIDE EFFECT — Todo-Modus: wird ein Todo, getrackte Dateien sollen zurück auf den committeten Stand."
+                  reset_side_effects
               else
                   fail "code-guard meldet UNSAFE SIDE EFFECT — der Lauf hat den Worktree veraendert. Nichts wird committed."
                   exit 15
@@ -1069,15 +1106,23 @@ else
     esac
 
     RESULTS="docs/.guard/results.json"
-    [ -f "$RESULTS" ] || { fail "code-guard hat kein $RESULTS hinterlassen."; exit 13; }
-    if ! VERDICT="$(jq -ser '
+    VERDICT=""
+    if [ ! -f "$RESULTS" ]; then
+        fail "code-guard hat kein $RESULTS hinterlassen."
+    elif ! VERDICT="$(jq -ser '
         select(length == 1) | .[0] |
         select(type == "object" and .scope != "lane-staged") | .verdict // "?"
     ' "$RESULTS" 2>/dev/null)"; then
+        VERDICT=""
         fail "code-guard hat kein gültiges vollständiges Ergebnis in $RESULTS hinterlassen."
-        exit 13
+    else
+        log "Verdikt: $VERDICT"
     fi
-    log "Verdikt: $VERDICT"
+    # Ohne Ergebnis gibt es keinen Report. Das Todo zum Seiteneffekt entsteht weiter unten trotzdem.
+    if [ -z "$VERDICT" ]; then
+        [ -n "$VIKUNJA_PROJECT" ] && [ "$GUARD_EXIT" -eq 3 ] || exit 13
+        RESULTS=/dev/null
+    fi
 fi
 
 # -------------------------------------------------------------- Reporttext ----
@@ -1088,7 +1133,7 @@ fi
 # Der Sicherheits-Turnus überspringt diesen Abschnitt: Der Tiefenscan hat seinen
 # Report bereits in der Messung geschrieben, es fehlt hier nichts.
 
-if [ "$SECURITY_AUDIT" -eq 0 ]; then
+if [ "$SECURITY_AUDIT" -eq 0 ] && [ -n "$VERDICT" ]; then
 
 AGENT_PROMPT="Fuehre den semantischen Teil des Qualitaets-Audits fuer dieses Projekt aus.
 
@@ -1100,16 +1145,6 @@ Arbeite nach dem code-quality-Skill und schreibe das Ergebnis nach
 docs/quality-report.md. Diese Datei ist deine einzige Schreibdatei.
 Schreibe KEIN YAML-Frontmatter an den Anfang — das ergaenzt das Turnus-Script.
 Committe nichts."
-
-# Im Cron ist der PATH karg (/usr/bin:/bin). opencode liegt als Snap in
-# /snap/bin und ist dort nicht auffindbar -- der Lauf kaeme bis hierher und
-# scheiterte dann daran, dass kein Report entsteht. Lieber vorher sagen, was
-# fehlt, als hinterher raten.
-if [ "$AGENT" != "none" ] && ! command -v "$AGENT" >/dev/null 2>&1; then
-    fail "Der Agent \"$AGENT\" ist nicht im PATH ($PATH)."
-    echo "    Im Cron fehlt oft /snap/bin — dort im Crontab eine PATH-Zeile setzen." >&2
-    exit 14
-fi
 
 case "$AGENT" in
     none)
@@ -1151,9 +1186,6 @@ case "$AGENT" in
         agent_exit=$?
         [ "$agent_exit" -eq 0 ] || log "Hinweis: codex endete mit Exit $agent_exit."
         ;;
-    *)
-        fail "Unbekannter Agent: $AGENT (opencode|claude|codex|none)"
-        exit 2 ;;
 esac
 
 fi
@@ -1295,22 +1327,25 @@ create_todos() {
     if [ "$GUARD_EXIT" -eq 3 ]; then
         # Als Pseudo-Check in dieselbe Schleife: gleiche Dubletten-Logik.
         local nl=$'\n'
-        findings+="${findings:+$nl}$(jq -cn --arg files "$SIDE_EFFECT_FILES" \
-            --arg outside "$SIDE_EFFECT_OUTSIDE" --arg tolerated "$SIDE_EFFECT_TOLERATED" '
-            def names: split("\n") | join(", ");
-            {id: "side-effect", label: "Seiteneffekt im Worktree", status: "UNSAFE", log: "",
-             note: ([
-                 if $files != "" then
-                     "Veränderte Pfade im Projekt: " + ($files | names) + ". Versionierte Dateien wurden zurückgesetzt. Generierte Dateien bei Bedarf neu erzeugen und committen."
-                 elif $tolerated != "" and $outside == "" then
-                     "Es weichen nur geduldete Dateien ab (nicht zurückgesetzt): " + ($tolerated | names) + ". Bitte von Hand prüfen."
-                 elif $outside == "" then
-                     "Der Lauf meldet einen Seiteneffekt, danach weicht aber keine Datei mehr vom committeten Stand ab. Bitte von Hand prüfen."
-                 else empty end,
-                 if $outside != "" then
-                     "Seiteneffekt außerhalb des Projekts (nicht zurückgesetzt): " + ($outside | names) + ". Bitte von Hand prüfen."
-                 else empty end
-             ] | join(" "))}')"
+        findings+="${findings:+$nl}$(jq -cn --arg unknown "$SIDE_EFFECT_UNKNOWN" \
+            --arg restored "$SIDE_EFFECT_RESTORED" --arg untracked "$SIDE_EFFECT_UNTRACKED" \
+            --arg failed "$SIDE_EFFECT_FAILED" --arg outside "$SIDE_EFFECT_OUTSIDE" \
+            --arg tolerated "$SIDE_EFFECT_TOLERATED" '
+            def part($title; $paths; $advice):
+                if $paths == "" then empty else "\($title): \($paths | split("\n") | join(", ")). \($advice)" end;
+            [part("Nicht zurückgesetzt (Git-Fehler)"; $failed; "Bitte von Hand prüfen, die Dateien sperren den nächsten Lauf."),
+             part("Zurückgesetzt"; $restored; "Generierte Dateien bei Bedarf neu erzeugen und committen."),
+             part("Neue Dateien im Projekt (nicht gelöscht)"; $untracked; "Bitte von Hand prüfen, die Dateien sperren den nächsten Lauf."),
+             part("Seiteneffekt außerhalb des Projekts (nicht zurückgesetzt)"; $outside; "Bitte von Hand prüfen.")] as $parts
+            | {id: "side-effect", label: "Seiteneffekt im Worktree", status: "UNSAFE", log: "",
+               note: (if $unknown != "" then
+                   "Die veränderten Pfade ließen sich nicht ermitteln, der Worktree ist unverändert liegen geblieben. Bitte von Hand prüfen."
+               elif $parts != [] then $parts | join(" ")
+               elif $tolerated != "" then
+                   "Es weichen nur geduldete Dateien ab (nicht zurückgesetzt): " + ($tolerated | split("\n") | join(", ")) + ". Bitte von Hand prüfen."
+               else
+                   "Der Lauf meldet einen Seiteneffekt, danach weicht aber keine Datei mehr vom committeten Stand ab. Bitte von Hand prüfen."
+               end)}')"
     fi
 
     local open_tasks
@@ -1509,7 +1544,15 @@ if [ -n "$VIKUNJA_PROJECT" ]; then
     else
         # Die Funde bleiben; .gitignore und Report setzt cleanup zurück.
         discard_report
-        exit "$todo_exit"
+        report_exit=$?
+        [ "$todo_exit" -eq 0 ] || exit "$todo_exit"
+        [ -n "$VERDICT" ] || exit 13
+        [ "$report_exit" -eq 0 ] || exit 15
+        if side_effects_left; then
+            fail "Der Seiteneffekt ist nicht vollständig zurückgesetzt — bitte den Worktree von Hand prüfen."
+            exit 15
+        fi
+        exit 0
     fi
 fi
 

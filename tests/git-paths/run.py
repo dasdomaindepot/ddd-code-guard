@@ -60,6 +60,48 @@ def expect(label, result, rc, *needles):
     return ok
 
 
+def check(label, ok, detail=""):
+    print(f"{'OK' if ok else 'FEHLER'} {label}")
+    if not ok:
+        print(detail)
+    return ok
+
+
+def script(path, text):
+    path.parent.mkdir(exist_ok=True)
+    path.write_text("#!/bin/bash\n" + text)
+    path.chmod(0o755)
+    return path
+
+
+def todo_stub(stubs):
+    """curl-Attrappe ohne Netz. Das angelegte Todo landet in $TASK."""
+    script(stubs / "curl", """set -eu
+while [ "$#" -gt 1 ]; do
+    case "$1" in
+        -o) output="$2"; shift ;;
+        -X) method="$2"; shift ;;
+        --data-binary) body="$2"; shift ;;
+    esac
+    shift
+done
+case "$method $1" in
+    "GET http://127.0.0.1/tasks?"*) printf '[]' > "$output" ;;
+    "PUT http://127.0.0.1/projects/1/tasks")
+        printf '%s' "$body" > "$TASK"
+        printf '{}' > "$output" ;;
+    *) exit 42 ;;
+esac
+printf '200'
+""")
+    return dict(VIKUNJA_BASE_URL="http://127.0.0.1", VIKUNJA_API_TOKEN="fixture-token", TASK=str(stubs / "task"))
+
+
+def todo_text(stubs):
+    task = stubs / "task"
+    return unescape(json.loads(task.read_text())["description"]) if task.exists() else ""
+
+
 def cases(repo):
     tracked = seed(repo)
     untracked = f"src/{DIR}/Untracked.php"
@@ -167,9 +209,9 @@ def nested(repo):
     result = run(project, BIN / "code-guard", "--only", "test", "--base", "basis", "--quiet")
     yield expect("code-guard: Übersicht im Unterprojekt", result, 0)
     changed = json.loads((project / "docs/.guard/results.json").read_text())["git"]["changed_files"]
-    ok = set(changed) == {path, migration, "phpstan.neon", "CHANGELOG.md"}
-    print(f"{'OK' if ok else 'FEHLER'} code-guard: Übersicht ausschließlich mit Projektpfaden")
-    yield ok
+    yield check("code-guard: Übersicht nennt Projektpfade zuerst, fremde mit ../",
+                set(changed) == {path, migration, "phpstan.neon", "CHANGELOG.md", "../other/phpstan.neon"}
+                and changed[-1] == "../other/phpstan.neon", changed)
     mtime = time() + 60
     os.utime(project / path, (mtime, mtime))
     result = run(project, BIN / "guard-ergebnis", project)
@@ -292,33 +334,11 @@ fi
 printf 'Fremder Seiteneffekt\n' > "$OUTSIDE_PATH"
 exit 3
 """)
-    curl = stubs / "curl"
-    curl.write_text("""#!/bin/bash
-set -eu
-while [ "$#" -gt 1 ]; do
-    case "$1" in
-        -o) output="$2"; shift ;;
-        -X) method="$2"; shift ;;
-        --data-binary) body="$2"; shift ;;
-    esac
-    shift
-done
-case "$method $1" in
-    "GET http://127.0.0.1/tasks?"*) printf '[]' > "$output" ;;
-    "PUT http://127.0.0.1/projects/1/tasks")
-        printf '%s' "$body" > "$TASK"
-        printf '{}' > "$output" ;;
-    *) exit 42 ;;
-esac
-printf '200'
-""")
-    for stub in (guard, curl):
-        stub.chmod(0o755)
+    guard.chmod(0o755)
     task = stubs / "task"
     args = (BIN / "guard-weekly", "--no-push", "--vikunja-project", "1",
             "--ignore-dirty", local)
-    env = dict(PATH=f"{stubs}:{ENV['PATH']}", GUARD_WEEKLY_CODE_GUARD=str(guard),
-               VIKUNJA_BASE_URL="http://127.0.0.1", VIKUNJA_API_TOKEN="fixture-token", TASK=str(task),
+    env = dict(todo_stub(stubs), PATH=f"{stubs}:{ENV['PATH']}", GUARD_WEEKLY_CODE_GUARD=str(guard),
                LOCAL_PATH=local, AFFECTED_PATH=affected, OUTSIDE_PATH=f"../{outside}")
 
     git(project, "add", "--", local)
@@ -348,6 +368,178 @@ printf '200'
     yield (f"../{outside}" in description and "nicht zurückgesetzt" in description
            and affected not in description and (repo / outside).read_text() == "Fremder Seiteneffekt\n"
            and (project / local).read_text() == "lokal\n")
+
+
+def nested_outside(repo):
+    """Dateien außerhalb des Unterprojekts dürfen nicht aus dem Blick geraten."""
+    git(repo, "init", "-qb", "main")
+    project = repo / DIR
+    pipeline = "build:\n  script: make\nunit-test:\n  script: make test\n"
+    write(repo, ".gitlab-ci.yml", pipeline)
+    write(repo, ".env", "WERT=basis\n")
+    write(project, ".env", "WERT=basis\n")
+    write(project, "src/Code.php", "<?php\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "Basis")
+    git(repo, "branch", "basis")
+    git(repo, "branch", "develop")
+
+    history = runpy.run_path(str(BIN / "guard-security-audit"))["git_history"](project)
+    yield check("security-audit: Historie im Unterprojekt nennt auch Dateien außerhalb",
+                "../.env, ../.gitlab-ci.yml, .env, src/Code.php\n" in history, history)
+
+    gate = (BIN / "check-gate-integrity", project, "basis")
+    write(repo, ".gitlab-ci.yml", pipeline + "deploy:\n  script: make deploy\n")
+    yield expect("gate-integrity: unschädliche Änderung der Pipeline in der Repo-Wurzel", run(project, *gate), 0)
+    write(repo, ".gitlab-ci.yml", pipeline + "  allow_failure: true\n")
+    yield expect("gate-integrity: allow_failure in der Pipeline der Repo-Wurzel", run(project, *gate), 1,
+                 "G6] ../.gitlab-ci.yml:5: allow_failure")
+    write(repo, ".gitlab-ci.yml", "build:\n  script: make\n")
+    yield expect("gate-integrity: entfernter Prüf-Job in der Repo-Wurzel", run(project, *gate), 1,
+                 'G6] ../.gitlab-ci.yml: Prüf-Job "unit-test" entfernt')
+    git(repo, "commit", "-qam", "Prüf-Job entfernt", "-m", "Guard-Ausnahme: gewollter Testfall")
+    yield expect("gate-integrity: Commit-Ausnahme für die Repo-Wurzel", run(project, *gate), 0, "Guard-Ausnahme in Commit")
+
+    for folder in (repo, project):
+        write(folder, ".env", "WERT=lokal\n")
+    result = run(project, BIN / "guard-weekly", "--agent", "none", "--no-push")
+    yield expect("weekly: geduldetes Muster gilt nur innerhalb des Projekts", result, 10, "nicht sauber", "    ../.env\n")
+    yield check("weekly: geduldete Datei im Projekt sperrt nicht", "    .env\n" not in result.stderr, result.stderr)
+    git(repo, "restore", "--", ".env")
+    result = run(project, BIN / "guard-weekly", "--status")
+    yield expect("weekly: nur die Datei im Projekt weicht ab", result, 0, "Worktree:     sauber", "              .env\n")
+
+
+def weekly_reset_errors(repo):
+    """Ein Git-Fehler nach dem Seiteneffekt verhindert weder Todo noch übriges Rücksetzen."""
+    git(repo, "init", "-qb", "main")
+    first, second = f"{DIR}/a.txt", f"{DIR}/z.txt"
+    report = "docs/quality-report.md"
+    for path in (first, second, report):
+        write(repo, path, "basis\n")
+    write(repo, ".gitignore", "docs/.guard/\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "Basis")
+    git(repo, "branch", "develop")
+
+    stubs = repo.parent / "reset-bin"
+    # Scheitert erst nach der Messung, davor braucht der Turnus dieselben Befehle.
+    script(stubs / "git", """if [[ -e "$MEASURED" && "$1" == "$FAIL_GIT" && "${@: -1}" == *"$FAIL_PATH" ]]; then
+    exit 42
+fi
+exec "$REAL_GIT" "$@"
+""")
+    guard = script(stubs / "guard", """set -eu
+: > "$MEASURED"
+mkdir -p docs/.guard
+rm -f docs/.guard/results.json
+[ -n "${NO_RESULTS:-}" ] || printf '{"verdict":"UNSAFE","checks":[]}\\n' > docs/.guard/results.json
+printf 'Seiteneffekt\\n' | tee "$FIRST" > "$SECOND"
+[ -z "${STAGE:-}" ] || git add -- "$FIRST" "$SECOND"
+exit 3
+""")
+    measured = stubs / "measured"
+    env = dict(todo_stub(stubs), PATH=f"{stubs}:{ENV['PATH']}", REAL_GIT=shutil.which("git"), MEASURED=str(measured),
+               GUARD_WEEKLY_CODE_GUARD=str(guard), FIRST=first, SECOND=second)
+    gates = ("--agent", "none")
+    audit = ("--security-audit", "--agent", "true")
+
+    def turn(mode, command="", path="", **extra):
+        git(repo, "reset", "-q", "--hard")
+        for file in (measured, stubs / "task"):
+            file.unlink(missing_ok=True)
+        result = run(repo, BIN / "guard-weekly", "--no-push", "--vikunja-project", "1", *mode,
+                     **env, FAIL_GIT=command, FAIL_PATH=path, **extra)
+        return result, todo_text(stubs)
+
+    for name, mode in (("Gates", gates), ("Sicherheit", audit)):
+        for command in ("checkout", "ls-files"):
+            result, todo = turn(mode, command, "a.txt")
+            label = f"weekly {name}: {command} scheitert für den ersten Pfad"
+            yield expect(label, result, 15, "1 Tasks angelegt", f"Nicht zurückgesetzt (Git-Fehler): {first}",
+                         f"] Zurückgesetzt: {second}")
+            yield check(f"{label}, Todo unterscheidet die Pfade",
+                        f"Nicht zurückgesetzt (Git-Fehler): {first}." in todo
+                        and f"Zurückgesetzt: {second}." in todo and f"Zurückgesetzt: {first}" not in todo
+                        and f"] Zurückgesetzt: {first}" not in result.stdout, todo)
+            yield check(f"{label}, Dateien", (repo / first).read_text() == "Seiteneffekt\n"
+                        and (repo / second).read_text() == "basis\n" and git(repo, "branch", "--show-current") == "main")
+        result, todo = turn(mode, "status")
+        yield expect(f"weekly {name}: Git-Status nach dem Seiteneffekt nicht lesbar", result, 15, "1 Tasks angelegt")
+        yield check(f"weekly {name}: Todo ohne Pfade behauptet kein Rücksetzen",
+                    "nicht ermitteln" in todo and "Zurückgesetzt" not in todo, todo)
+        result, todo = turn(mode, STAGE="1")
+        yield check(f"weekly {name}: vorgemerkter Seiteneffekt zurückgesetzt",
+                    result.returncode == (15 if mode is audit else 0) and git(repo, "status", "--porcelain") == ""
+                    and f"Zurückgesetzt: {first}, {second}." in todo, result.stdout + result.stderr + todo)
+
+    result, todo = turn(gates, NO_RESULTS="1")
+    yield expect("weekly: Seiteneffekt ohne Ergebnisdatei", result, 13, "kein docs/.guard/results.json", "1 Tasks angelegt")
+    yield check("weekly: Seiteneffekt ohne Ergebnisdatei, Dateien und Todo",
+                git(repo, "status", "--porcelain") == "" and first in todo, todo)
+    result, todo = turn(gates, "checkout", report)
+    yield expect("weekly: Report lässt sich nicht zurücksetzen", result, 15, "1 Tasks angelegt",
+                 f"Konnte {report} nicht zurücksetzen")
+    result, todo = turn(("--agent", "fehlender-agent"))
+    yield expect("weekly: fehlender Agent bricht vor der Messung ab", result, 14, "nicht im PATH")
+    yield check("weekly: ohne Agent keine Messung", not measured.exists())
+    result, todo = turn(("--agent", "true"))
+    yield expect("weekly: unbekannter Agent bricht vor der Messung ab", result, 2, "Unbekannter Agent")
+    yield check("weekly: mit unbekanntem Agenten keine Messung", not measured.exists())
+
+
+def weekly_branch_error(repo):
+    """Scheitert der Rückwechsel, bleiben beiseitegelegte Dateien erhalten."""
+    git(repo, "init", "-qb", "main")
+    local, gone = f"{DIR}/local.txt", "nur auf main/local.txt"
+    for path in (local, gone, "block.txt"):
+        write(repo, path, "main\n")
+    write(repo, ".gitignore", "docs/.guard/\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "Basis")
+    git(repo, "switch", "-qc", "develop")
+    git(repo, "rm", "-q", "--", gone)
+    for path in (local, "block.txt"):
+        write(repo, path, "develop\n")
+    git(repo, "commit", "-qam", "Andere Version")
+
+    stubs = repo.parent / "branch-bin"
+    guard = script(stubs / "guard", """set -eu
+printf 'vom Lauf\\n' > block.txt
+if [ -n "${TOUCH_LOCAL:-}" ]; then
+    mkdir -p "$(dirname "$GONE")"
+    printf 'vom Lauf\\n' | tee "$LOCAL" > "$GONE"
+fi
+exit 5
+""")
+    saved = repo.parent / "branch-tmp"
+    saved.mkdir()
+
+    def turn(**extra):
+        (repo / gone).unlink(missing_ok=True)
+        git(repo, "reset", "-q", "--hard")
+        git(repo, "switch", "-q", "main")
+        write(repo, local, "lokal\n")
+        write(repo, gone, "auch lokal\n")
+        return run(repo, BIN / "guard-weekly", "--agent", "none", "--no-push", "--ignore-dirty", "*local.txt",
+                   GUARD_WEEKLY_CODE_GUARD=str(guard), TMPDIR=str(saved), LOCAL=local, GONE=gone, **extra)
+
+    result = turn()
+    yield expect("weekly: Rückwechsel scheitert, lokale Dateien kommen zurück", result, 13,
+                 "Konnte nicht auf main zurueckwechseln", "Zurueckgeschrieben")
+    yield check("weekly: lokale Inhalte nach gescheitertem Rückwechsel",
+                (repo / local).read_text() == "lokal\n" and (repo / gone).exists()
+                and (repo / gone).read_text() == "auch lokal\n" and (repo / "block.txt").read_text() == "vom Lauf\n"
+                and git(repo, "branch", "--show-current") == "develop" and not list(saved.iterdir()))
+
+    result = turn(TOUCH_LOCAL="1")
+    backups = list(saved.iterdir())
+    yield check("weekly: Rückwechsel scheitert, fremder Inhalt wird nicht überschrieben",
+                result.returncode == 13 and len(backups) == 1 and str(backups[0]) in result.stderr
+                and local in result.stderr and gone in result.stderr
+                and all((repo / path).read_text() == "vom Lauf\n" for path in (local, gone))
+                and (backups[0] / local).read_text() == "lokal\n"
+                and (backups[0] / gone).read_text() == "auch lokal\n", result.stdout + result.stderr)
 
 
 def errors(repo):
@@ -408,7 +600,8 @@ with tempfile.TemporaryDirectory() as work:
     home.mkdir()
     ENV["HOME"] = str(home)
     outcomes = []
-    for exercise in (cases, nested, nested_phpcs, weekly, weekly_side_effect, errors):
+    for exercise in (cases, nested, nested_phpcs, nested_outside, weekly, weekly_side_effect, weekly_reset_errors,
+                     weekly_branch_error, errors):
         repo = Path(work) / exercise.__name__
         repo.mkdir()
         outcomes.extend(exercise(repo))

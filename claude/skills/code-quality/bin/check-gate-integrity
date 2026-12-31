@@ -226,6 +226,21 @@ def git_renames(project, command, *args):
     return {os.fsdecode(new): os.fsdecode(old) for old, new in zip(fields[1::3], fields[2::3])}
 
 
+def outside_pipelines(project, base):
+    """Geänderte .gitlab-ci.yml außerhalb eines Unterprojekts, als Pfade mit ../.
+
+    Die Pipeline liegt in der Repo-Wurzel und führt auch die Prüfungen der
+    Unterprojekte aus.
+    """
+    prefix = os.fsdecode(git_checked(project, "rev-parse", "--show-prefix").removesuffix(b"\n"))
+    if not prefix:
+        return []
+    to_root = os.fsdecode(git_checked(project, "rev-parse", "--show-cdup").strip())
+    changed = git_paths(project, "diff", "--name-only", "-z", "--no-relative", base, "--",
+                        ":(top,glob)**/.gitlab-ci.yml")
+    return [to_root + path for path in changed if not path.startswith(prefix) and not is_excluded(path)]
+
+
 def collect_changed(project: str, base: str):
     """Relative Pfade der Änderungen: Diff gegen base + unversionierte Dateien.
 
@@ -241,6 +256,8 @@ def collect_changed(project: str, base: str):
     for path in unversioned:
         if not is_excluded(path):
             entries[path] = True
+    for path in outside_pipelines(project, base):
+        entries[path] = False
 
     config_renames = {}
     if any(os.path.basename(path) in PHPS_CONFIGS + PHPUNIT_CONFIGS for path in diff_names):
