@@ -270,6 +270,9 @@ NEON- oder PHP-Parser:
 - Lässt sich eine geänderte Baseline nicht lesen, meldet G2 sie als nicht auswertbar.
 - Grenze: Bei Einträgen mit `count` zählt nur die Summe. Ein Austausch bei gleicher
   Summe bleibt ohne Befund.
+- Grenze: Ein Pfad mit `*`, `?`, `[` oder `]` gilt nur bei gleichem Text oder einem
+  bisherigen Eintrag ohne Pfad als eingeschlossen. Bei Einträgen ohne `count` meldet
+  G2 deshalb jedes andere Muster, auch ein engeres, etwa `src/*.php` statt `src`.
 
 G5 leitet den Umfang einer Unterdrückung aus dem Text der Datei ab und ist kein
 vollständiger PHP-Parser. Unterstützt sind diese Formen:
@@ -283,10 +286,14 @@ vollständiger PHP-Parser. Unterstützt sind diese Formen:
   unwirksames oder nach unten verschobenes Ende oder einen vorgezogenen Beginn, auch
   wenn sich die überquerte Zeile zugleich ändert. Neue Zeilen im Bereich bei
   unverändertem Code daneben und eine vorgezogene Endmarke bleiben ohne Befund.
-  Entfällt oder ändert sich die angrenzende Zeile, während im Bereich Code
-  hinzukommt, entscheiden Zeilenzahl und Textähnlichkeit. Im Zweifel meldet G5 den
-  Bereich, etwa wenn die Folgezeile gelöscht und zugleich eine Zeile im Bereich
-  ergänzt wird.
+  Entfällt oder ändert sich die angrenzende Zeile, während im Bereich mehr
+  Codezeilen hinzukommen als entfallen, meldet G5 den Bereich immer. Grenze: Das
+  trifft auch eine wirklich neue Zeile im Bereich, wenn zugleich die Zeile direkt
+  davor oder dahinter geändert oder gelöscht wird.
+- Ersetzt eine Änderung im Bereich nur Zeilen oder verkürzt ihn, entscheidet die
+  Textähnlichkeit, ob die angrenzende Zeile hineingeraten ist. Grenze: Ersetzt sie
+  dabei eine bisherige Zeile des Bereichs und ähnelt die neue Nachbarzeile ihr
+  stärker, bleibt das ohne Befund. Im Text gleicht das zwei getrennten Änderungen.
 - `@codeCoverageIgnore` und `@psalm-suppress` im Docblock: die folgende
   Anweisung oder Deklaration samt Rumpf und allen Folgezweigen (`else`,
   `elseif`, `catch`, `finally`, `while` nach `do`), auch ohne geschweifte Klammern

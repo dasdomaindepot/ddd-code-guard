@@ -640,9 +640,16 @@ def php_ignore_errors(text):
 
 
 def path_covers(known, path):
-    """True, wenn known (Datei, Verzeichnis oder Muster, None für alle Pfade) path einschließt."""
-    return known is None or (path is not None and (
-        known == path or path.startswith(known.rstrip("/") + "/") or fnmatchcase(path, known)))
+    """True, wenn known (Datei, Verzeichnis oder Muster, None für alle Pfade) path einschließt.
+
+    Ist path selbst ein Muster, zählt nur gleicher Text: fnmatchcase liest dessen
+    Platzhalter als gewöhnliche Zeichen, "?" träfe also auch "*".
+    """
+    if known is None or known == path:
+        return True
+    if path is None or re.search(r"[*?\[\]]", path):
+        return False
+    return path.startswith(known.rstrip("/") + "/") or fnmatchcase(path, known)
 
 
 class Baseline:
@@ -1130,10 +1137,11 @@ def moved_in(lost, kept, gained, dropped):
     """True, wenn die nicht mehr geprüfte Zeile lost[0] an der Grenze in den Bereich gelangt sein kann.
 
     kept: neue geprüfte Zeilen an derselben Stelle, gained und dropped: im
-    Bereich hinzugekommene und entfallene Zeilen. Nur wenn die Änderungen auf
-    beiden Seiten für sich besser zusammenpassen, ist die Grenze unverändert.
+    Bereich hinzugekommene und entfallene Zeilen. Wächst der Bereich, kann die
+    zusätzliche Zeile immer lost[0] sein, wie ähnlich kept auch ist. Sonst ist die
+    Grenze unverändert, wenn die Änderungen beiderseits für sich besser zusammenpassen.
     """
-    if len(lost) > len(kept) and len(gained) > len(dropped):
+    if len(gained) > len(dropped):
         return True
 
     def best(row, others):

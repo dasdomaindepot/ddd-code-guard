@@ -1892,6 +1892,13 @@ while IFS='|' read -r opening closing; do
     range_change 1 'AN\na();\nAUS\nb();\nc();' 'AN\na(2);\nb(1);\nAUS\nc();'
     range_change 1 'AN\na();\nAUS\nb();\nb();' 'AN\na();\nb();\nAUS\nb();'
     range_change 1 'AN\na();\nAUS\nb();\nc();' 'AN\na();\nb(1);\nc(1);'
+    # Die neue Folgezeile ähnelt der bisherigen stärker als die in den Bereich gelangte Zeile.
+    range_change 1 'AN\na();\nAUS\n$this->save($user);' \
+        'AN\na();\n$this->save($user, flush: true);\nAUS\n$this->save($team);'
+    range_change 1 '$this->save($user);\nAN\na();\nAUS\nb();' \
+        '$this->save($team);\nAN\n$this->save($user, flush: true);\na();\nAUS\nb();'
+    # Eine neue Zeile im Bereich neben einer geänderten Folgezeile ist davon nicht unterscheidbar.
+    range_change 1 'AN\na();\nAUS\nb();\nc();' 'AN\na();\nneu();\nAUS\nb(2);\nc();'
     # Auch ein vorgezogener Bereichsbeginn erfasst bisher geprüften Code.
     range_change 1 'eins();\nzwei();\nAN\na();\nAUS\nb();' 'eins();\nAN\nzwei(1);\na();\nAUS\nb();'
     # Neue Zeilen im Bereich, auch gleichlautend mit dem Folgecode.
@@ -1934,6 +1941,11 @@ neon_change 0 "$open" "${open/"                - src/B.php\n"}"
 neon_change 1 "$open" 'parameters:\n    ignoreErrors:\n        -\n            identifier: a.b\n'
 neon_change 0 'parameters:\n    ignoreErrors:\n        -\n            identifier: a.b\n' "$open"
 neon_change 0 'parameters:\n    ignoreErrors:\n        - {identifier: a.b, path: src/*}\n' "$open"
+# Ein Muster gilt nur bei gleichem Text als schon enthalten, eine einzelne Datei auch über das Muster.
+masked='parameters:\n    ignoreErrors:\n        - {identifier: a.b, path: src/?.php}\n'
+neon_change 1 "$masked" "${masked/'?'/'*'}"
+neon_change 0 "$masked" "$masked    # Kommentar\n"
+neon_change 0 "$masked" "${masked/'?'/A}"
 # Nicht auswertbarer Inhalt gilt nicht als unverändert.
 neon_change 1 "$flat" "$flat    - message: '#Neu\n"
 
