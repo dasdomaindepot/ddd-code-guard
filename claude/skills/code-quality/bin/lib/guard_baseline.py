@@ -11,6 +11,7 @@ import sys
 
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 DIAGNOSTIC = re.compile(r"^(BEFUND|Hinweis|WARN|ERROR)\s+(.+)$")
+GUARD_EXCEPTION = re.compile(r" \(Guard-Ausnahme (?:im Commit|in Commit [0-9a-f]{12,64}) begründet\)$")
 RULE = re.compile(r"^\[([\w./-]+)]\s+(.*)$")
 FILE = re.compile(
     r"""^(?P<file>'[^']+'|"[^"]+"|[^:]+?):"""
@@ -35,7 +36,7 @@ def source_lines(root, file):
 
 
 def identify(check, rule, details, root, severity):
-    details = details.removesuffix(" (Bestand)").removesuffix(" (Guard-Ausnahme im Commit begründet)")
+    details = GUARD_EXCEPTION.sub("", details.removesuffix(" (Bestand)"))
     file, lines = "", [None]
     match = FILE.match(details)
     if match:

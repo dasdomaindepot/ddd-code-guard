@@ -219,10 +219,16 @@ Konfigurationen ohne Vorgänger zählen nicht, eine neue Baseline schon. Platzha
 neuen Code (`TODO`, `example.com`, `not implemented`) sind Hinweise. Eine Zeile
 `Guard-Ausnahme: <Grund>` in einer Commit-Nachricht stuft nur eindeutig diesem
 Commit zugeordnete Befunde zu Hinweisen herab. Der Grund muss nichtleer sein.
-Dazu muss der Commit den relevanten Dateistand von der Vergleichsbasis bis zum
-geprüften Stand allein erklären. Änderungen weiterer Commits an denselben
-relevanten Dateien oder lokale Abweichungen lassen den Befund bestehen.
-Bei G10 zählt ausschließlich der Commit-Stand.
+Spätere Änderungen derselben Datei lassen die Ausnahme bestehen, solange der
+Befund eindeutig dem begründenden Commit zugeordnet bleibt. Weitere
+Abschwächungen brauchen eine eigene Begründung. Sind Beiträge mehrerer
+Commits in einem Sammelbefund nicht eindeutig zu trennen, bleibt er
+blockierend. Für eine neue Zuordnung kann ein regulärer Commit den betroffenen
+Stand auf die Vergleichsbasis zurückführen. Ein Folgecommit kann die gewünschte
+Abschwächung samt Begründung erneut einführen.
+Lokale Abweichungen und Fehler bei der Zuordnung bleiben blockierend. Für die
+lokale Prüfung zählt die Checkout-Darstellung von Git, einschließlich
+Zeilenenden und Filtern. Bei G10 zählt ausschließlich der Commit-Stand.
 Einzeln fahrbar: `bin/check-gate-integrity . origin/main`.
 
 G3 liest PHPCS-Konfigurationen als XML und vergleicht Ausschlüsse samt

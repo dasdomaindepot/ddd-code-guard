@@ -145,3 +145,31 @@ for location in standard lane; do
         rm "$fixture/docs/.guard/results.json"
     fi
 done
+
+# Commit-Hashes ändern sich beim Rebase, der Fingerabdruck des Befunds bleibt.
+git switch -qc rebase-base develop
+printf 'Unabhängige Änderung\n' > rebase-base.txt
+git add rebase-base.txt
+git commit -qm 'Neue Basis vorbereiten'
+git switch -qc rebase-fixture feature
+git rebase -q rebase-base
+rebased="$(git rev-parse HEAD)"
+test "$head" != "$rebased"
+
+python3 -I - "$baseline_tool" "$head" "$rebased" <<'PY'
+import runpy
+import sys
+from pathlib import Path
+
+identify = runpy.run_path(sys.argv[1])["identify"]
+message = "phpstan.neon: PHPStan-Level von 8 auf 6 gesenkt"
+fingerprints = {
+    next(identify("gate-integrity", "gate-integrity/G1", message + suffix, Path.cwd(), "Hinweis"))["fingerprint"]
+    for suffix in (
+        "",
+        " (Guard-Ausnahme im Commit begründet)",
+        *(f" (Guard-Ausnahme in Commit {commit[:12]} begründet)" for commit in sys.argv[2:]),
+    )
+}
+assert len(fingerprints) == 1, "Commit-Hash verändert den Fingerabdruck"
+PY

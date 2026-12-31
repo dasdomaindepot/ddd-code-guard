@@ -51,6 +51,8 @@ import subprocess
 import sys
 from collections import Counter
 from dataclasses import dataclass, field
+from difflib import SequenceMatcher
+from functools import lru_cache
 from xml.etree import ElementTree
 
 try:
@@ -99,6 +101,8 @@ G8_PATTERNS = (
 results = []
 profile = Profile("", "gate-integrity")
 exception_targets = {}
+finding_projections = {}
+finding_lines = {}
 
 
 
@@ -121,8 +125,13 @@ def _rid() -> str:
             pass
     return f"[{rid}] "
 
-def finding(msg: str, *paths: str) -> None:
-    results.append(("finding", _rid() + msg, paths))
+def finding(msg: str, *paths: str, projection=None, lines=None) -> None:
+    message = _rid() + msg
+    results.append(("finding", message, paths))
+    if projection is not None:
+        finding_projections[message, paths] = projection
+    if lines is not None:
+        finding_lines[message, paths] = lines
 
 
 def note(msg: str) -> None:
@@ -239,14 +248,13 @@ def extract_level(text: str):
     return None
 
 
-def count_list_block(text: str, key: str) -> int:
-    """Anzahl `- `-Zeilen im Block eines Top-Schlüssels (bis zur nächsten
-    Zeile mit gleicher oder geringer Einrückung)."""
+def list_block(text: str, key: str):
+    """Nichtleere Einträge und Unterzeilen im Block des Schlüssels."""
     lines = text.splitlines()
     for i, line in enumerate(lines):
         if re.match(rf"^\s*{re.escape(key)}:\s*$", line):
             indent = len(line) - len(line.lstrip())
-            count = 0
+            block = []
             for nl in lines[i + 1:]:
                 if nl.strip() == "":
                     continue
@@ -255,28 +263,37 @@ def count_list_block(text: str, key: str) -> int:
                 nindent = len(nl) - len(nl.lstrip())
                 if nindent <= indent:
                     break
-                if nl.lstrip().startswith("- "):
-                    count += 1
-            return count
-    return 0
+                block.append(nl[indent:])
+            return tuple(block)
+    return ()
 
 
-def part_g1(project: str, base: str, rel: str, before: str, after: str) -> None:
+def count_list_block(text: str, key: str) -> int:
+    return sum(line.lstrip().startswith("- ") for line in list_block(text, key))
+
+
+def part_g1(rel: str, before: str, after: str) -> None:
     global RULE
     RULE = "G1"
     snap = len(results)
     bl = extract_level(before)
     al = extract_level(after)
     if bl is not None and al is not None and al < bl:
-        finding(f"{rel}: PHPStan-Level von {bl} auf {al} gesenkt", rel)
+        def level_projection(files):
+            level = extract_level(source(files[rel]))
+            return max(level, al) if level is not None else None
+
+        finding(f"{rel}: PHPStan-Level von {bl} auf {al} gesenkt", rel, projection=level_projection)
     bic = count_list_block(before, "ignoreErrors")
     aic = count_list_block(after, "ignoreErrors")
     if aic > bic:
-        finding(f"{rel}: {aic} ignoreErrors-Einträge (vorher {bic})", rel)
+        finding(f"{rel}: {aic} ignoreErrors-Einträge (vorher {bic})", rel,
+                projection=lambda files: list_block(source(files[rel]), "ignoreErrors"))
     bep = count_list_block(before, "excludePaths")
     aep = count_list_block(after, "excludePaths")
     if aep > bep:
-        finding(f"{rel}: {aep} excludePaths-Einträge (vorher {bep})", rel)
+        finding(f"{rel}: {aep} excludePaths-Einträge (vorher {bep})", rel,
+                projection=lambda files: list_block(source(files[rel]), "excludePaths"))
     if _none_since(snap):
         note(f"{rel}: PHPStan-Konfiguration nicht abgeschwächt")
 
@@ -290,6 +307,11 @@ def baseline_total(text: str) -> int:
     return len(re.findall(r"message:", text))
 
 
+def baseline_entries(text):
+    return baseline_total(text), tuple(line.rstrip() for line in text.splitlines()
+                                       if line.strip() and not line.lstrip().startswith("#"))
+
+
 def part_g2(rel: str, before: str, after: str) -> None:
     global RULE
     RULE = "G2"
@@ -299,7 +321,7 @@ def part_g2(rel: str, before: str, after: str) -> None:
     if at > bt:
         finding(
             f"{rel}: {at - bt} neue Fehler in die Baseline geschoben "
-            f"({bt} → {at})", rel,
+            f"({bt} → {at})", rel, projection=lambda files: baseline_entries(source(files[rel])),
         )
     if _none_since(snap):
         note(f"{rel}: Baseline nicht vergrößert ({at})")
@@ -497,6 +519,13 @@ def part_g3(project: str, base: str, rel: str, xml_errors, reported, before_rel=
 
     predecessor = f" (bisher wirksam: {before_rel})" if before_rel else ""
     paths = tuple(phpcs_candidates(os.path.dirname(rel))) if before_rel else (rel,)
+    def report(message, select):
+        def projection(files):
+            path = next((path for path in paths if files[path] is not None), None)
+            return path if before_rel else None, select(phpcs_entries(files[path] if path else None))
+
+        finding(message, *paths, projection=projection)
+
     weakened = False
 
     def unreported(kind, details):
@@ -533,22 +562,22 @@ def part_g3(project: str, base: str, rel: str, xml_errors, reported, before_rel=
             message = f"{rel}: {ae} exclude-Pattern/-sniffs (vorher {be}){predecessor}"
         else:
             message = f"{rel}: PHPCS-Ausschlüsse ausgetauscht{predecessor}"
-        finding(message, *paths)
+        report(message, lambda entries: (entries.excludes, entries.exclude_tools))
         targets = {pattern if tag == "exclude-pattern" and pattern else rel
                    for _, tag, _, pattern in added_excludes}
         exception_targets[_rid() + message] = sorted(targets)
     broadened = unreported("exclude", broadened)
     if broadened:
         message = f"{rel}: Geltungsbereich von PHPCS-Ausschlüssen erweitert{predecessor}"
-        finding(message, *paths)
+        report(message, lambda entries: (entries.excludes, entries.exclude_tools))
         targets = {pattern if tag == "exclude-pattern" and pattern else rel
                    for _, tag, _, pattern in broadened}
         exception_targets[_rid() + message] = sorted(targets)
     if unreported("ignore", {(tool, pattern) for tool, patterns in new.ignores.items()
                              for pattern in patterns - old.ignores.get(tool, set())}):
-        finding(f"{rel}: <arg name=\"ignore\"> neu oder erweitert{predecessor}", *paths)
+        report(f"{rel}: <arg name=\"ignore\"> neu oder erweitert{predecessor}", lambda entries: entries.ignores)
     if unreported("severity", new.disabled - old.disabled):
-        finding(f"{rel}: <severity>0</severity> neu gesetzt{predecessor}", *paths)
+        report(f"{rel}: <severity>0</severity> neu gesetzt{predecessor}", lambda entries: entries.disabled)
     old_include_scopes = {(tool, entry[0]) for tool, entry in old.includes}
     new_include_scopes = {(tool, entry[0]) for tool, entry in new.includes}
     known_refs = {scope[-1] for scope in old.rules}
@@ -559,22 +588,28 @@ def part_g3(project: str, base: str, rel: str, xml_errors, reported, before_rel=
     })
     # Ein verschobenes Muster ist beides zugleich und zählt einmal.
     if removed_includes:
-        finding(f"{rel}: <include-pattern> entfernt oder geändert{predecessor}", *paths)
+        report(f"{rel}: <include-pattern> entfernt oder geändert{predecessor}", lambda entries: entries.includes)
     elif first_includes:
-        finding(f"{rel}: <include-pattern> schränkt eine Regel neu ein, "
-                f"die bisher ohne Muster aktiv sein konnte{predecessor}", *paths)
+        report(f"{rel}: <include-pattern> schränkt eine Regel neu ein, "
+                f"die bisher ohne Muster aktiv sein konnte{predecessor}", lambda entries: entries.includes)
     removed_rules = Counter({("-", scope): count for scope, count in (old.rules - new.rules).items()})
     added_rules = Counter({("+", scope): count for scope, count in (new.rules - old.rules).items()})
     if br > ar and unreported("rule", removed_rules):
-        finding(f"{rel}: <rule ref>-Eintrag entfernt ({br} → {ar}){predecessor}", *paths)
+        report(f"{rel}: <rule ref>-Eintrag entfernt ({br} → {ar}){predecessor}", lambda entries: entries.rules)
     if removed_rules and added_rules and unreported("rule", removed_rules + added_rules):
-        finding(f"{rel}: <rule ref>-Eintrag ausgetauscht{predecessor}", *paths)
+        report(f"{rel}: <rule ref>-Eintrag ausgetauscht{predecessor}", lambda entries: entries.rules)
     if not weakened:
         note(f"{rel}: phpcs-Regelwerk nicht abgeschwächt{predecessor}")
     return 0
 
 
 # --- G4: PHPUnit --------------------------------------------------------
+
+def phpunit_excludes(text):
+    return len(re.findall(r"<exclude\b", text)), Counter(
+        re.findall(r"<exclude\b[^>]*(?:/>|>[^<]*(?:</exclude\s*>)?)", text)
+    )
+
 
 def part_g4(rel: str, before: str, after: str) -> None:
     global RULE
@@ -583,7 +618,8 @@ def part_g4(rel: str, before: str, after: str) -> None:
     be = len(re.findall(r"<exclude\b", before))
     ae = len(re.findall(r"<exclude\b", after))
     if ae > be:
-        finding(f"{rel}: {ae} <exclude>-Einträge (vorher {be})", rel)
+        finding(f"{rel}: {ae} <exclude>-Einträge (vorher {be})", rel,
+                projection=lambda files: phpunit_excludes(source(files[rel])))
     if _none_since(snap):
         note(f"{rel}: kein zusätzlicher <exclude>")
 
@@ -597,8 +633,7 @@ def part_g5(rel: str, after: str, added) -> None:
     if not after:
         return
     lines = after.splitlines()
-    linenos = []
-    kinds = set()
+    suppressions = []
     for ln in added:
         idx = ln - 1
         if idx >= len(lines):
@@ -606,18 +641,10 @@ def part_g5(rel: str, after: str, added) -> None:
         raw = lines[idx]
         for needle, label in G5_PATTERNS:
             if needle in raw:
-                kinds.add(label)
-                linenos.append(ln)
+                suppressions.append(LineEvidence(ln, (raw,), label))
                 break
-    if not linenos:
-        return
-    linenos = sorted(set(linenos))
-    shown = linenos[:20]
-    rest = len(linenos) - len(shown)
-    head = ",".join(str(x) for x in shown)
-    if rest:
-        head += f", … und {rest} weitere"
-    finding(f"{rel}:{head}: neue Unterdrückung ({', '.join(sorted(kinds))})", rel)
+    if suppressions:
+        line_finding(rel, suppressions, describe_suppressions)
     if _none_since(snap):
         note(f"{rel}: keine neue Unterdrückung")
 
@@ -649,7 +676,7 @@ def part_g6(rel: str, before: str, after: str, added) -> None:
         if idx >= len(lines):
             continue
         if "allow_failure: true" in lines[idx]:
-            finding(f"{rel}:{ln}: allow_failure: true", rel)
+            line_finding(rel, [LineEvidence(ln, (lines[idx],))], lambda group: "allow_failure: true")
     removed = parse_ci_jobs(before) - parse_ci_jobs(after)
     for name in sorted(removed):
         if any(k in name for k in CHECK_JOB_NAMES):
@@ -680,7 +707,8 @@ def part_g7(rel: str, after: str, added) -> None:
                 or "; true" in raw
                 or rest.startswith("-")
             ):
-                finding(f"{rel}:{ln}: Makefile-Rezept ignoriert Fehler ({raw.strip()})", rel)
+                line_finding(rel, [LineEvidence(ln, (raw,))],
+                             lambda group: f"Makefile-Rezept ignoriert Fehler ({group[0].text[0].strip()})")
     if _none_since(snap):
         note(f"{rel}: Makefile-Rezepte nicht fehlerignorierend")
 
@@ -735,15 +763,11 @@ def part_g8(rel: str, after: str, added) -> None:
     for m in G8_EMPTY_CATCH.finditer(after):
         lineno = after.count("\n", 0, m.start()) + 1
         if lineno in added_set:
-            catch.append(lineno)
-    catch = sorted(set(catch))
+            block = lines[lineno - 1:lineno + m.group().count("\n")]
+            catch.append(LineEvidence(lineno, tuple(block)))
     if catch:
-        shown = catch[:10]
-        rest = len(catch) - len(shown)
-        head = ",".join(str(x) for x in shown)
-        if rest:
-            head += f", … und {rest} weitere"
-        finding(f"{rel}:{head}: leerer catch-Block verschluckt den Fehler — behandeln, loggen oder weiterwerfen", rel)
+        line_finding(rel, catch, lambda group: "leerer catch-Block verschluckt den Fehler — "
+                     "behandeln, loggen oder weiterwerfen")
 
     if not hinweis and not catch:
         note(f"{rel}: keine Platzhalter, keine leeren catch-Blöcke")
@@ -772,7 +796,10 @@ def part_g9(rel: str, before: str, after: str) -> None:
             if check in advisory:
                 hint(message + " (beratender Check)")
             else:
-                finding(message, rel)
+                finding(message, rel, projection=lambda files, check=check: tuple(
+                    item for item in entries(source(files[rel]), "checks_aus")
+                    if isinstance(item, dict) and item.get("check") == check
+                ))
     old_files = {repr(e) for e in entries(before, "dateien_aus") if isinstance(e, dict)}
     for entry in entries(after, "dateien_aus"):
         if isinstance(entry, dict) and repr(entry) not in old_files:
@@ -799,85 +826,234 @@ def part_g10(project: str, base: str, head: str) -> None:
 
 # --- Zuordnung von Commit-Ausnahmen ------------------------------------
 
+@dataclass(frozen=True)
+class LineEvidence:
+    number: int
+    text: tuple
+    label: str = ""
+
+
+def describe_suppressions(group):
+    kinds = ", ".join(sorted({line.label for line in group}))
+    return f"neue Unterdrückung ({kinds})"
+
+
+def line_message(path, group, describe, rule):
+    limit = 10 if rule == "G8" else 20
+    head = ",".join(str(line.number) for line in group[:limit])
+    if len(group) > limit:
+        head += f", … und {len(group) - limit} weitere"
+    return f"{path}:{head}: {describe(group)}"
+
+
+def line_finding(path, group, describe):
+    group = sorted(set(group), key=lambda line: line.number)
+    finding(line_message(path, group, describe, RULE), path, lines=(group, describe, RULE))
+
+
+def source(blob):
+    return blob.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n") if blob is not None else ""
+
+
+class UnprovenException(Exception):
+    pass
+
+
 def git_checked(project, *args):
-    return subprocess.check_output(["git", *args], cwd=project, stderr=subprocess.DEVNULL)
-
-
-def worktree_matches(project, paths, tree):
-    entries = {}
-    for entry in tree.split(b"\0"):
-        if entry:
-            metadata, path = entry.split(b"\t", 1)
-            mode, _, oid = metadata.split()
-            entries[os.fsdecode(path)] = (mode, oid)
-    for path in paths:
-        local = os.path.join(project, path)
-        expected = entries.get(path)
-        try:
-            mode = os.lstat(local).st_mode
-        except FileNotFoundError:
-            if expected is not None:
-                return False
-            continue
-        if expected is None or expected[0] not in (b"100644", b"100755") or not stat.S_ISREG(mode):
-            return False
-        # Rohdaten vergleichen: Git-Filter und der Index können Änderungen im
-        # Arbeitsbaum vor einem normalen Git-Diff verbergen.
-        with open(local, "rb") as file:
-            if file.read() != git_checked(project, "cat-file", "blob", expected[1].decode("ascii")):
-                return False
-    return True
-
-
-def commit_exception(project, base, head, paths, candidates, committed_only):
-    if not candidates or not paths:
-        return None
-
-    pathspec = [f":(literal){path}" for path in paths]
-
-    def tree(rev):
-        return git_checked(project, "ls-tree", "-z", rev, "--", *pathspec)
-
     try:
-        cause = None
-        inherited = []
+        proc = subprocess.run(["git", *args], cwd=project, capture_output=True, check=True)
+    except OSError as error:
+        raise UnprovenException(f"Git-Fehler bei git {args[0]} (Aufruf fehlgeschlagen)") from error
+    except subprocess.CalledProcessError as error:
+        raise UnprovenException(f"Git-Fehler bei git {args[0]} (Exit {error.returncode})") from error
+    if proc.stderr and args[:2] == ("cat-file", "--filters"):
+        raise UnprovenException("Git-Fehler bei der Checkout-Konvertierung")
+    return proc.stdout
+
+
+class CommitAttribution:
+    def __init__(self, project, base, head, paths, committed_only, candidates):
+        self.project = project
+        self.base = base
+        self.head = head
+        self.paths = paths
+        self.candidates = candidates
         history = git_checked(project, "log", "--full-history", "--no-show-signature", "--format=%H %P",
-                              f"{base}..{head}", "--", *pathspec)
+                              f"{base}..{head}", "--", *(f":(literal){path}" for path in paths))
+        self.parents = {}
         for line in history.decode("ascii").splitlines():
             commit, *parents = line.split()
-            after = tree(commit)
-            before = [tree(parent) for parent in parents]
-            # Ein Merge, der alle relevanten Dateien von einem Elterncommit
-            # übernimmt, erzeugt dafür keinen eigenen Befund.
-            if after in before:
-                if len(parents) > 1:
-                    inherited.extend((state, parent) for state, parent in zip(before, parents)
-                                     if state == after)
+            self.parents[commit] = parents
+        self.local = None if committed_only else self.worktree()
+
+    @lru_cache(maxsize=256)
+    def tree(self, rev):
+        entries = {}
+        tree = git_checked(self.project, "ls-tree", "-z", rev, "--",
+                           *(f":(literal){path}" for path in self.paths))
+        for entry in tree.split(b"\0"):
+            if entry:
+                metadata, path = entry.split(b"\t", 1)
+                mode, _, oid = metadata.split()
+                entries[os.fsdecode(path)] = (mode, oid.decode("ascii"))
+        return entries
+
+    @lru_cache(maxsize=256)
+    def blobs(self, rev):
+        files = dict.fromkeys(self.paths)
+        for path, (mode, oid) in self.tree(rev).items():
+            if mode not in (b"100644", b"100755"):
+                raise UnprovenException("Dateityp im Commit nicht eindeutig auswertbar")
+            files[path] = git_checked(self.project, "cat-file", "blob", oid)
+        return files
+
+    def worktree(self):
+        tree = self.tree(self.head)
+        files = {}
+        for path in self.paths:
+            expected = tree.get(path)
+            local = os.path.join(self.project, path)
+            try:
+                mode = os.lstat(local).st_mode
+            except FileNotFoundError:
+                if expected is not None:
+                    raise UnprovenException("lokale Abweichung vom Commit")
+                files[path] = None
                 continue
-            if len(parents) != 1 or commit not in candidates or cause is not None:
-                return None
-            cause = (commit, before[0], after)
+            if (expected is None or expected[0] not in (b"100644", b"100755")
+                    or not stat.S_ISREG(mode)):
+                raise UnprovenException("lokale Abweichung vom Commit")
+            with open(local, "rb") as file:
+                files[path] = file.read()
+            # Die Checkout-Darstellung erhält auch Änderungen, die ein Clean-Filter
+            # beim Git-Diff verwerfen würde. Zeilenenden und Smudge-Filter sind zulässig.
+            if files[path] != git_checked(self.project, "cat-file", "--filters",
+                                          f"--path={path}", expected[1]):
+                raise UnprovenException("lokale Abweichung vom Commit")
+        return files
 
-        if cause is None:
-            return None
-        commit, before, after = cause
-        if before != tree(base) or after != tree(head):
-            return None
-        for state, parent in inherited:
-            if state == after:
-                git_checked(project, "merge-base", "--is-ancestor", commit, parent)
-        if not committed_only and not worktree_matches(project, paths, after):
-            return None
+    def parents_of(self, commit):
+        # Die pfadbezogene Historie kann unveränderte Zwischenstände auslassen.
+        if commit not in self.parents:
+            line = git_checked(self.project, "rev-list", "--parents", "-n", "1", commit)
+            self.parents[commit] = line.decode("ascii").split()[1:]
+        return self.parents[commit]
 
-        message = git_checked(project, "show", "-s", "--no-notes", "--no-show-signature", "--format=%B", commit)
+    def cause(self, projection=None, line=None):
+        if line is None:
+            value = (lambda rev: projection(self.blobs(rev))) if projection else self.tree
+            head_value = value(self.head)
+            base_value = value(self.base)
+            if head_value == base_value or (projection and projection(self.local) != head_value):
+                raise UnprovenException("Befund im Commit nicht belegbar")
+        elif lines_at(self.lines(self.head), line.number, line.text) != line.text:
+            raise UnprovenException("Befund im Commit nicht belegbar")
+
+        pending = [(self.head, line.number if line else None)]
+        visited = set()
+        origins = set()
+        while pending:
+            commit, number = pending.pop()
+            if (commit, number) in visited:
+                continue
+            visited.add((commit, number))
+            if commit == self.base:
+                raise UnprovenException("Befund reicht bis in die Git-Basis zurück")
+            parents = self.parents_of(commit)
+            if not parents:
+                raise UnprovenException("Elterncommit in der Git-Historie fehlt")
+            if line is None:
+                inherited = [(parent, None) for parent in parents if value(parent) == head_value]
+                if not inherited and any(value(parent) != base_value for parent in parents):
+                    raise UnprovenException("weiterer Commit hat denselben Befund verändert")
+            else:
+                inherited = []
+                for parent in parents:
+                    previous = self.previous_line(parent, commit, number, line.text)
+                    if previous is not None:
+                        inherited.append((parent, previous))
+            if inherited:
+                pending.extend(inherited)
+            else:
+                origins.add(commit)
+
+        if len(origins) != 1:
+            raise UnprovenException("Befund stammt aus mehreren Commits")
+        commit = origins.pop()
+        if commit not in self.candidates:
+            raise UnprovenException("weiterer Commit ohne passende Begründung")
+        message = git_checked(self.project, "show", "-s", "--no-notes", "--no-show-signature", "--format=%B", commit)
         marker = "Guard-Ausnahme:"
-        if any(line.startswith(marker) and line[len(marker):].strip()
-               for line in message.decode("utf-8", errors="replace").splitlines()):
-            return commit
-    except (OSError, subprocess.SubprocessError, ValueError):
-        # Ohne vollständigen Nachweis bleibt der bestehende Befund blockierend.
-        return None
-    return None
+        if not any(row.startswith(marker) and row[len(marker):].strip()
+                   for row in message.decode("utf-8", errors="replace").splitlines()):
+            raise UnprovenException("Begründung im verursachenden Commit fehlt")
+        return commit
+
+    @lru_cache(maxsize=256)
+    def lines(self, rev):
+        return source(self.blobs(rev)[self.paths[0]]).splitlines()
+
+    @lru_cache(maxsize=256)
+    def line_matches(self, parent, commit):
+        return SequenceMatcher(None, self.lines(parent), self.lines(commit), autojunk=False).get_matching_blocks()
+
+    def previous_line(self, parent, commit, number, text):
+        before, after = self.lines(parent), self.lines(commit)
+        if before == after:
+            return number
+        previous = None
+        for start_before, start_after, size in self.line_matches(parent, commit):
+            offset = number - 1 - start_after
+            if 0 <= offset and offset + len(text) <= size:
+                previous = start_before + offset + 1
+                break
+        if before.count(text[0]) > 1 or after.count(text[0]) > 1:
+            # Eindeutig erhaltene Nachbarzeilen trennen identische Befunde
+            # an verschiedenen Stellen. Ohne solche Anker bleibt der Befund rot.
+            before_counts, after_counts = Counter(before), Counter(after)
+            lower_before = lower_after = 0
+            upper_before, upper_after = len(before), len(after)
+            for start_before, start_after, size in self.line_matches(parent, commit):
+                for offset in range(size):
+                    old_index, new_index = start_before + offset, start_after + offset
+                    row = after[new_index]
+                    if before_counts[row] != 1 or after_counts[row] != 1:
+                        continue
+                    if new_index < number - 1:
+                        lower_before, lower_after = old_index + 1, new_index + 1
+                    elif new_index >= number - 1 + len(text):
+                        upper_before, upper_after = old_index, new_index
+                        break
+                else:
+                    continue
+                break
+            old_occurrences = count_occurrences(before, text, lower_before, upper_before)
+            new_occurrences = count_occurrences(after, text, lower_after, upper_after)
+            if old_occurrences and (previous is None or old_occurrences != 1 or new_occurrences != 1):
+                raise UnprovenException("Befundzeile in einem weiteren Commit nicht eindeutig zuordenbar")
+        elif previous is None and count_occurrences(before, text, 0, len(before)):
+            raise UnprovenException("Befundzeile in einem weiteren Commit nicht eindeutig zuordenbar")
+        return previous
+
+
+def lines_at(lines, number, text):
+    return tuple(lines[number - 1:number - 1 + len(text)])
+
+
+def count_occurrences(lines, text, start, end):
+    return sum(lines_at(lines, i + 1, text) == text
+               for i in range(start, end - len(text) + 1) if lines[i] == text[0])
+
+
+def exception_outcome(check):
+    try:
+        return check(), None
+    except UnprovenException as error:
+        return None, str(error)
+    except OSError as error:
+        return None, f"Dateifehler beim Prüfen des Arbeitsbaums (Fehlernummer {error.errno})"
+    except (ValueError, LookupError, ElementTree.ParseError):
+        return None, "Dateiinhalte oder Git-Ausgabe nicht eindeutig auswertbar"
 
 
 # --- Hauptprogramm ------------------------------------------------------
@@ -924,10 +1100,10 @@ def main() -> int:
         return 77
     base = base_out
 
-    candidates = set(git_run(project, [
-        "log", "--no-notes", "--no-show-signature", "--format=%H",
+    candidates, history_error = exception_outcome(lambda: set(git_checked(
+        project, "log", "--no-notes", "--no-show-signature", "--format=%H",
         "--grep=^Guard-Ausnahme:", f"{base}..{head}",
-    ]).splitlines())
+    ).decode("ascii").splitlines()))
 
     items = collect_changed(project, base)
     # Bei einer erkannten Umbenennung kann im normalen Diff nur das Ziel
@@ -955,7 +1131,7 @@ def main() -> int:
         # neue Baseline schiebt vorhandene Fehler unter den Teppich.
         existed = before != ""
         if name in PHPS_CONFIGS and existed:
-            part_g1(project, base, path, before, after)
+            part_g1(path, before, after)
         if "baseline" in name and (
             name.endswith(".neon") or name.endswith(".php")
         ):
@@ -981,37 +1157,62 @@ def main() -> int:
     )
     nfind = invalid
 
-    commit_exceptions = {}
+    attributions = {}
+
+    def outcomes(msg, paths):
+        if not candidates or not paths:
+            yield msg, None, history_error
+            return
+        scope = (paths, msg.startswith("[gate-integrity/G10]"))
+        if scope not in attributions:
+            attributions[scope] = exception_outcome(
+                lambda: CommitAttribution(project, base, head, *scope, candidates)
+            )
+        attribution, problem = attributions[scope]
+        if problem:
+            yield msg, None, problem
+            return
+        line_group = finding_lines.get((msg, paths))
+        if line_group is None:
+            commit, problem = exception_outcome(
+                lambda: attribution.cause(projection=finding_projections.get((msg, paths)))
+            )
+            yield msg, commit, problem
+            return
+        group, describe, rule = line_group
+        grouped = {}
+        for line in group:
+            outcome = exception_outcome(lambda: attribution.cause(line=line))
+            grouped.setdefault(outcome, []).append(line)
+        for (commit, problem), entries in grouped.items():
+            yield f"[gate-integrity/{rule}] {line_message(paths[0], entries, describe, rule)}", commit, problem
+
     for typ, msg, paths in results:
         if typ == "finding":
-            match = re.match(r"\[gate-integrity/(G\d+)\] ([^:]+):", msg)
-            key = match.group(1) if match else ""
-            committed_only = key == "G10"
-            scope = (paths, committed_only)
-            if scope not in commit_exceptions:
-                commit_exceptions[scope] = commit_exception(
-                    project, base, head, paths, candidates, committed_only,
-                )
-            commit = commit_exceptions[scope]
-            if commit:
-                print(f"Hinweis  {msg} (Guard-Ausnahme in Commit {commit[:12]} begründet)")
-                continue
-            targets = exception_targets.get(msg, [match.group(2) if match else ""])
-            reasons = []
-            expired = []
-            for target in targets:
-                exact_path = key == "G9" and target.startswith(CHECKS_OUT_TARGET_PREFIX)
-                reason, notes = profile.decide(key, target, exact_path=exact_path)
-                if reason:
-                    reasons.append(reason)
-                expired.extend(notes)
-            for note_text in set(expired):
-                print(f"Hinweis  {note_text}")
-            if reasons and len(reasons) == len(targets):
-                print(f"Hinweis  bewusst ausgenommen: {msg} — Grund: {reasons[0]}")
-                continue
-            nfind += 1
-            print(f"BEFUND   {msg}")
+            for message, commit, problem in outcomes(msg, paths):
+                if commit:
+                    print(f"Hinweis  {message} (Guard-Ausnahme in Commit {commit[:12]} begründet)")
+                    continue
+                match = re.match(r"\[gate-integrity/(G\d+)\] ([^:]+):", message)
+                key = match.group(1) if match else ""
+                targets = exception_targets.get(msg, [match.group(2) if match else ""])
+                reasons = []
+                expired = []
+                for target in targets:
+                    exact_path = key == "G9" and target.startswith(CHECKS_OUT_TARGET_PREFIX)
+                    reason, notes = profile.decide(key, target, exact_path=exact_path)
+                    if reason:
+                        reasons.append(reason)
+                    expired.extend(notes)
+                for note_text in set(expired):
+                    print(f"Hinweis  {note_text}")
+                if reasons and len(reasons) == len(targets):
+                    print(f"Hinweis  bewusst ausgenommen: {message} — Grund: {reasons[0]}")
+                    continue
+                nfind += 1
+                print(f"BEFUND   {message}")
+                if problem:
+                    print(f"Hinweis  Guard-Ausnahme greift nicht: {problem}")
         elif typ == "ok":
             print(f"ok       {msg}")
         else:

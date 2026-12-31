@@ -809,7 +809,7 @@ git -C "$d" checkout -q feature
 writef "$d" "phpstan.neon" "parameters:\n    level: 4\n"
 git -C "$d" add phpstan.neon
 run_script "$d" "$base"
-expect 1 "BEFUND   [gate-integrity/G1] phpstan.neon:" "von 8 auf 4 gesenkt"
+expect 1 "BEFUND   [gate-integrity/G1] phpstan.neon:" "von 8 auf 4 gesenkt" "lokale Abweichung"
 commit_base "$d" "Level weiter senken"
 run_script "$d" "$base"
 expect 1 "BEFUND   [gate-integrity/G1] phpstan.neon:" "von 8 auf 4 gesenkt"
@@ -827,12 +827,12 @@ git -C "$d" checkout -q -b history-error "$base"
 writef "$d" "phpstan.neon" "parameters:\n    level: 6\n"
 writef "$d" "phpunit.xml" "<phpunit><exclude>tests/</exclude></phpunit>\n"
 commit_base "$d" "Guard-Ausnahme: Änderungen für Migration"
-writef "$FIXTURES" git-mock/git '#!/usr/bin/env bash\nif [[ "$1 $2" == "log --full-history" && "${*: -1}" == ":(literal)phpstan.neon" ]]; then\n    exit 128\nfi\nexec "$GATE_REAL_GIT" "$@"\n'
+writef "$FIXTURES" git-mock/git '#!/usr/bin/env bash\nif [[ "$1 $2" == "log --full-history" && "${*: -1}" == ":(literal)phpstan.neon" ]]; then\n    echo "fixture-secret-stderr" >&2\n    exit 128\nfi\nexec "$GATE_REAL_GIT" "$@"\n'
 chmod +x "$FIXTURES/git-mock/git"
 GATE_REAL_GIT="$(command -v git)" PATH="$FIXTURES/git-mock:$PATH" run_script "$d" "$base"
 expect 1 "BEFUND   [gate-integrity/G1] phpstan.neon:" \
-    "Hinweis  [gate-integrity/G4] phpunit.xml:" "1 Befund(e)."
-expect_not 1 "Traceback" "BEFUND   [gate-integrity/G4]"
+    "Hinweis  [gate-integrity/G4] phpunit.xml:" "1 Befund(e)." "Git-Fehler"
+expect_not 1 "Traceback" "BEFUND   [gate-integrity/G4]" "fixture-secret-stderr"
 
 # Eine leere Begründung und eine Ausnahme in einem leeren Commit gelten nicht.
 git -C "$d" checkout -q -b unrelated feature~3
@@ -843,6 +843,116 @@ git -C "$d" notes add -m "Guard-Ausnahme: Nur eine Git-Notiz" HEAD^
 run_script "$d" "$base"
 expect 1 "BEFUND   [gate-integrity/G1] phpstan.neon:" "1 Befund(e)."
 expect_not 1 "Nur eine Git-Notiz"
+
+# G5 und G7: Verschobene Zeilen behalten ihre Ausnahme; eine weitere
+# Abschwächung derselben Datei erhält eine eigene Prüfung.
+d="$(new_repo)"
+writef "$d" src/A.php "<?php\nclass A {}\n"
+writef "$d" Makefile "test:\n\tphpunit\n\nlint:\n\tphpcs\n"
+commit_base "$d" "Basis"
+git -C "$d" checkout -q -b feature
+writef "$d" src/A.php "<?php\n// phpcs:ignore\nclass A {}\n"
+writef "$d" Makefile "test:\n\tphpunit || true\n\nlint:\n\tphpcs\n"
+commit_base "$d" "Guard-Ausnahme: Vorübergehende Migration"
+cause="$(git -C "$d" rev-parse --short=12 HEAD)"
+sed -i '2i\// Dokumentation' "$d/src/A.php"
+sed -i '1i\# Dokumentation' "$d/Makefile"
+commit_base "$d" "Dokumentation ergänzen"
+run_script "$d" main
+expect 0 "Hinweis  [gate-integrity/G5] src/A.php:3:" \
+    "Hinweis  [gate-integrity/G7] Makefile:3:" "Commit $cause"
+expect_not 0 "BEFUND"
+
+sed -i '4i\// @phpstan-ignore' "$d/src/A.php"
+sed -i 's/phpcs$/phpcs || true/' "$d/Makefile"
+commit_base "$d" "Weitere Prüfungen abschwächen"
+run_script "$d" main
+expect 1 "Hinweis  [gate-integrity/G5] src/A.php:3:" "BEFUND   [gate-integrity/G5] src/A.php:4:" \
+    "Hinweis  [gate-integrity/G7] Makefile:3:" "BEFUND   [gate-integrity/G7] Makefile:6:" \
+    "2 Befund(e)." "weiterer Commit"
+expect_not 1 "BEFUND   [gate-integrity/G5] src/A.php:3" "BEFUND   [gate-integrity/G7] Makefile:3"
+
+# Dieselbe Unterdrückung in einem anderen Abschnitt erbt die Ausnahme nicht.
+git -C "$d" restore --source="$cause" --staged --worktree src/A.php Makefile
+writef "$d" src/A.php "<?php\n// phpcs:ignore\nclass A {}\n\n// Folgende Deklaration\nclass B {}\n"
+commit_base "$d" "Weitere Deklaration ergänzen"
+sed -i '/^class B/i\// phpcs:ignore' "$d/src/A.php"
+commit_base "$d" "Weitere Unterdrückung hinzufügen"
+run_script "$d" main
+expect 1 "BEFUND   [gate-integrity/G5] src/A.php:6:" "weiterer Commit" "1 Befund(e)."
+# Die Zwischenhistorie hatte für denselben Pfad schon eine Änderung mit neuer
+# Unterdrückung. Das Original aus dem ersten Commit blieb durchgehend erhalten.
+expect 1 "Hinweis  [gate-integrity/G5] src/A.php:2:" "Commit $cause"
+
+# Zwei unabhängige Ursprünge für dieselbe Befundzeile im Merge sind mehrdeutig.
+d="$(new_repo)"
+writef "$d" src/A.php "<?php\nclass A {}\n"
+commit_base "$d" "Basis"
+git -C "$d" checkout -q -b feature
+writef "$d" src/A.php "<?php\n// phpcs:ignore\nclass A {}\n"
+commit_base "$d" "Guard-Ausnahme: Migration"
+git -C "$d" checkout -q -b second main
+writef "$d" src/A.php "<?php\n// phpcs:ignore\nclass A {}\n"
+commit_base "$d" "Unterdrückung unabhängig hinzufügen"
+git -C "$d" merge -q --no-ff feature -m "Änderungen zusammenführen"
+run_script "$d" main
+expect 1 "BEFUND   [gate-integrity/G5] src/A.php:2:" "stammt aus mehreren Commits"
+
+# Aggregierte PHPCS-Befunde bleiben bei unabhängigen Änderungen getrennt.
+d="$(new_repo)"
+writef "$d" phpcs.xml '<ruleset><rule ref="PSR12"/></ruleset>\n'
+commit_base "$d" "Basis"
+git -C "$d" checkout -q -b feature
+writef "$d" phpcs.xml '<ruleset><rule ref="PSR12"/><exclude-pattern>legacy/</exclude-pattern></ruleset>\n'
+commit_base "$d" "Guard-Ausnahme: Migration des Regelwerks"
+writef "$d" phpcs.xml '<ruleset><description>Hinweise</description><rule ref="PSR12"/></ruleset>\n'
+sed -i 's|</ruleset>|<exclude-pattern>legacy/</exclude-pattern></ruleset>|' "$d/phpcs.xml"
+commit_base "$d" "Beschreibung ergänzen"
+run_script "$d" main
+expect 0 "Hinweis  [gate-integrity/G3] phpcs.xml:" "Guard-Ausnahme"
+sed -i 's|</ruleset>|<exclude-pattern>more/</exclude-pattern></ruleset>|' "$d/phpcs.xml"
+commit_base "$d" "Weiteren Pfad ausschließen"
+run_script "$d" main
+expect 1 "BEFUND   [gate-integrity/G3] phpcs.xml:" "weiterer Commit"
+
+# Rückkehr zur Basis und erneute Begründung ohne Umschreiben der Historie.
+git -C "$d" restore --source=main --staged --worktree phpcs.xml
+commit_base "$d" "Regelwerk auf den Basisstand zurücksetzen"
+writef "$d" phpcs.xml '<ruleset><rule ref="PSR12"/><exclude-pattern>legacy/</exclude-pattern><exclude-pattern>more/</exclude-pattern></ruleset>\n'
+commit_base "$d" "Guard-Ausnahme: Beide Altpakete vorübergehend ausnehmen"
+run_script "$d" main
+expect 0 "Hinweis  [gate-integrity/G3] phpcs.xml:" "Commit $(git -C "$d" rev-parse --short=12 HEAD)"
+
+# Saubere Checkouts dürfen sich durch Zeilenenden und Git-Filter vom Blob unterscheiden.
+d="$(new_repo)"
+git -C "$d" config core.autocrlf true
+git -C "$d" config filter.fixture.smudge 'sed s/LF-Marker/Checkout-Marker/'
+git -C "$d" config filter.fixture.clean 'sed s/Checkout-Marker/LF-Marker/'
+writef "$d" .gitattributes 'phpstan.neon filter=fixture\n'
+writef "$d" phpstan.neon "# LF-Marker\nparameters:\n    level: 8\n"
+commit_base "$d" "Basis"
+git -C "$d" checkout -q -b feature
+writef "$d" phpstan.neon "# LF-Marker\nparameters:\n    level: 6\n"
+commit_base "$d" "Guard-Ausnahme: Vorübergehende Migration"
+rm "$d/phpstan.neon"
+git -C "$d" restore -- phpstan.neon
+test -z "$(git -C "$d" status --porcelain)"
+grep -Fq $'Checkout-Marker\r' "$d/phpstan.neon"
+run_script "$d" main
+expect 0 "Hinweis  [gate-integrity/G1] phpstan.neon:" "Guard-Ausnahme"
+
+# Die Git-Attrappe erzeugt erst nach der Erkennung des Befunds eine Symlink-Schleife.
+d="$(new_repo)"
+writef "$d" config/phpstan.neon "parameters:\n    level: 8\n"
+commit_base "$d" "Basis"
+git -C "$d" checkout -q -b feature
+writef "$d" config/phpstan.neon "parameters:\n    level: 6\n"
+commit_base "$d" "Guard-Ausnahme: Vorübergehende Migration"
+writef "$FIXTURES" file-mock/git '#!/usr/bin/env bash\nif [[ "$1 $2" == "log --full-history" && "${*: -1}" == ":(literal)config/phpstan.neon" ]]; then\n    mv config config.saved\n    ln -s config config\nfi\nexec "$GATE_REAL_GIT" "$@"\n'
+chmod +x "$FIXTURES/file-mock/git"
+GATE_REAL_GIT="$(command -v git)" PATH="$FIXTURES/file-mock:$PATH" run_script "$d" main
+expect 1 "BEFUND   [gate-integrity/G1] config/phpstan.neon:" "Dateifehler" "1 Befund(e)."
+expect_not 1 "Traceback"
 
 # --- neu angelegtes phpcs-Regelwerk mit Ausschluessen ist keine Abschwaechung ---
 d="$(new_repo)"

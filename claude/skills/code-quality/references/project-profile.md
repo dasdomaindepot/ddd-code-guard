@@ -272,6 +272,9 @@ seit …“. `nur_umgebung: dev` verlangt einen X-Debug-Token-Header oder die
 Symfony-Toolbar in der lokalen Antwort. Bei `gate-integrity` ist dieses Feld
 wirkungslos, da kein Webserver geprüft wird. Eine `Guard-Ausnahme: <Grund>`-Zeile
 gilt für Befunde, die sich eindeutig dem Commit mit dieser Zeile zuordnen lassen.
+Spätere Änderungen derselben Datei lassen die Ausnahme bestehen, solange der
+Befund diesem Commit zugeordnet bleibt. Weitere oder nicht eindeutig zuordenbare
+Abschwächungen bleiben blockierend.
 
 Für Hausregeln verwendet `regel:` die vollständige ID aus dem Report. Ein
 optionales `muster:` grenzt die Ausnahme per Glob auf projektrelative
