@@ -1,5 +1,6 @@
 """Regressionstests mit lokalen Git-Repos und ohne externe Dienste."""
 
+from html import unescape
 import json
 import shutil
 import os
@@ -178,6 +179,39 @@ def nested(repo):
                  "../other/phpstan.neon", migration)
 
 
+def nested_phpcs(repo):
+    git(repo, "init", "-qb", "main")
+    project = repo / DIR
+    strict = '<ruleset><rule ref="PSR12"/></ruleset>\n'
+    weak = "<ruleset></ruleset>\n"
+    write(project, "phpcs.xml", strict)
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "Regelwerk im Unterprojekt")
+
+    write(project, "phpcs.xml", weak)
+    result = run(project, BIN / "check-gate-integrity", project, "HEAD")
+    yield expect("gate-integrity: PHPCS-Abschwächung im Unterprojekt", result, 1,
+                 "G3] phpcs.xml: <rule ref>-Eintrag entfernt")
+
+    write(project, "phpcs.xml", '<ruleset><rule ref="PSR12"/><rule ref="Generic"/></ruleset>\n')
+    result = run(project, BIN / "check-gate-integrity", project, "HEAD")
+    yield expect("gate-integrity: PHPCS-Verschärfung im Unterprojekt", result, 0)
+    git(project, "restore", "--", "phpcs.xml")
+
+    write(repo, "phpcs.xml", weak)
+    write(project, "phpcs.xml.dist", weak)
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "Abweichende Regelwerke")
+    write(project, "phpcs.xml", weak)
+    result = run(project, BIN / "check-gate-integrity", project, "HEAD")
+    yield expect("gate-integrity: PHPCS-Regelwerk der Repo-Wurzel ohne Einfluss", result, 1,
+                 "G3] phpcs.xml: <rule ref>-Eintrag entfernt")
+    (project / "phpcs.xml").unlink()
+    result = run(project, BIN / "check-gate-integrity", project, "HEAD")
+    yield expect("gate-integrity: PHPCS-Wechsel der wirksamen Konfiguration im Unterprojekt", result, 1,
+                 "G3] phpcs.xml.dist:", "bisher wirksam: phpcs.xml")
+
+
 def weekly(repo):
     seed(repo)
     path = f"{DIR}/local.txt"
@@ -226,6 +260,94 @@ printf '{"verdict":"PASS","counts":{},"checks":[]}\n' > docs/.guard/results.json
     if not ok:
         print(result.stdout + result.stderr)
     yield ok
+
+
+def weekly_side_effect(repo):
+    git(repo, "init", "-qb", "main")
+    project = repo / "project"
+    affected = f"{DIR}/changed.txt"
+    local = f"{DIR}/local.txt"
+    outside = f"{DIR}/outside.txt"
+    for path in (affected, local):
+        write(project, path, "basis\n")
+    write(project, ".gitignore", "docs/.guard/\n")
+    write(repo, outside, "basis\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "Basis")
+    git(repo, "branch", "develop")
+    write(project, local, "lokal\n")
+
+    stubs = repo.parent / "side-effect-bin"
+    stubs.mkdir()
+    guard = stubs / "guard"
+    guard.write_text("""#!/bin/bash
+set -eu
+test "$(git branch --show-current)" = develop
+test "$(cat -- "$LOCAL_PATH")" = basis
+mkdir -p docs/.guard
+printf '{"verdict":"UNSAFE","checks":[]}\n' > docs/.guard/results.json
+if [ "${OUTSIDE_ONLY:-0}" = 0 ]; then
+    printf 'Seiteneffekt\n' > "$AFFECTED_PATH"
+fi
+printf 'Fremder Seiteneffekt\n' > "$OUTSIDE_PATH"
+exit 3
+""")
+    curl = stubs / "curl"
+    curl.write_text("""#!/bin/bash
+set -eu
+while [ "$#" -gt 1 ]; do
+    case "$1" in
+        -o) output="$2"; shift ;;
+        -X) method="$2"; shift ;;
+        --data-binary) body="$2"; shift ;;
+    esac
+    shift
+done
+case "$method $1" in
+    "GET http://127.0.0.1/tasks?"*) printf '[]' > "$output" ;;
+    "PUT http://127.0.0.1/projects/1/tasks")
+        printf '%s' "$body" > "$TASK"
+        printf '{}' > "$output" ;;
+    *) exit 42 ;;
+esac
+printf '200'
+""")
+    for stub in (guard, curl):
+        stub.chmod(0o755)
+    task = stubs / "task"
+    args = (BIN / "guard-weekly", "--no-push", "--vikunja-project", "1",
+            "--ignore-dirty", local)
+    env = dict(PATH=f"{stubs}:{ENV['PATH']}", GUARD_WEEKLY_CODE_GUARD=str(guard),
+               VIKUNJA_BASE_URL="http://127.0.0.1", VIKUNJA_API_TOKEN="fixture-token", TASK=str(task),
+               LOCAL_PATH=local, AFFECTED_PATH=affected, OUTSIDE_PATH=f"../{outside}")
+
+    git(project, "add", "--", local)
+    result = run(project, *args, "--agent", "none", **env)
+    yield expect("weekly: vorgemerkter geduldeter Pfad sperrt", result, 10, local, "nicht sauber")
+    yield git(project, "diff", "--cached", "--name-only", "-z", "--relative") == local + "\0"
+    git(project, "restore", "--staged", "--", local)
+
+    result = run(project, *args, "--agent", "none", **env)
+    yield expect("weekly: fremder Seiteneffekt wird sichtbar, Todo-Modus läuft weiter", result, 0,
+                 f"../{outside}", f"Zurückgesetzt: {affected}", "1 Tasks angelegt")
+    description = unescape(json.loads(task.read_text())["description"]) if task.exists() else ""
+    ok = ("Seiteneffekt" in description and affected in description and f"../{outside}" in description
+          and local not in description and (project / affected).read_text() == "basis\n"
+          and (repo / outside).read_text() == "Fremder Seiteneffekt\n"
+          and (project / local).read_text() == "lokal\n"
+          and git(repo, "branch", "--show-current") == "main")
+    print(f"{'OK' if ok else 'FEHLER'} weekly: Todo und Dateien nach Seiteneffekt")
+    yield ok
+
+    git(repo, "restore", "--", outside)
+    task.unlink(missing_ok=True)
+    result = run(project, *args, "--security-audit", "--agent", "true", **env, OUTSIDE_ONLY="1")
+    yield expect("weekly: Sicherheits-Todo bei rein fremdem Seiteneffekt", result, 15,
+                 f"../{outside}", "1 Tasks angelegt")
+    description = unescape(json.loads(task.read_text())["description"]) if task.exists() else ""
+    yield (f"../{outside}" in description and "nicht zurückgesetzt" in description
+           and affected not in description and (repo / outside).read_text() == "Fremder Seiteneffekt\n"
+           and (project / local).read_text() == "lokal\n")
 
 
 def errors(repo):
@@ -286,7 +408,7 @@ with tempfile.TemporaryDirectory() as work:
     home.mkdir()
     ENV["HOME"] = str(home)
     outcomes = []
-    for exercise in (cases, nested, weekly, errors):
+    for exercise in (cases, nested, nested_phpcs, weekly, weekly_side_effect, errors):
         repo = Path(work) / exercise.__name__
         repo.mkdir()
         outcomes.extend(exercise(repo))

@@ -560,8 +560,12 @@ Warnungen und Schließungen richten sich erst wieder nach dessen Report. Scheite
 
 Das Todo zum Seiteneffekt entsteht im Todo-Modus nach jedem Exit 3, im Sicherheits- wie im Gate-Turnus. Das
 gilt auch, wenn nur geduldete Dateien wie `.env` abweichen (siehe `--ignore-dirty`). Das Todo nennt dann ihre
-Namen, und der Lauf setzt sie nicht zurück. Ein schon offenes Todo bekommt einen Kommentar und bleibt offen,
+Namen, und der Lauf setzt sie nicht zurück. Betroffene Pfade außerhalb des Projekts bleiben unverändert
+und erscheinen im Log und im Todo. Ein schon offenes Todo bekommt einen Kommentar und bleibt offen,
 bis ein Lauf ohne Exit 3 endet.
+
+Vorgemerkte Änderungen sperren den Turnus auch bei einem passenden `--ignore-dirty`-Muster (Exit 10).
+So gelangen sie nicht in den Report-Commit.
 
 Das Verdikt in Log und Commit-Betreff übernimmt `guard-weekly` aus dem Report des Laufs. Fehlt es dort,
 ist es nicht lesbar oder hat der Lauf keinen neuen Report geschrieben, steht dort `UNBEKANNT`, nie GREEN,

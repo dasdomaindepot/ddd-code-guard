@@ -749,7 +749,7 @@ def phpcs_base_xml(project, base, rel):
     if not entry:
         return None
     return subprocess.check_output(
-        ["git", "cat-file", "blob", f"{base}:{rel}"],
+        ["git", "cat-file", "blob", f"{base}:./{rel}"],
         cwd=project, stderr=subprocess.DEVNULL,
     )
 

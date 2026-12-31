@@ -880,12 +880,15 @@ read_report_verdict() {
 
 reset_side_effects() {
     local path tracked
-    local -a affected=() tolerated=() to_reset=()
+    local -a affected=() outside=() tolerated=() to_reset=()
     read_dirty_paths || return $?
     for path in "${DIRTY_PATHS[@]}"; do
         [ "$path" != "$REPORT" ] || continue
         case "$path" in
-            ../*) fail "Seiteneffekt außerhalb des Projekts: $path"; return 15 ;;
+            ../*)
+                log "Seiteneffekt außerhalb des Projekts, bleibt liegen: $(print_paths "$path")"
+                outside+=("$path")
+                continue ;;
         esac
         affected+=("$path")
     done
@@ -893,6 +896,7 @@ reset_side_effects() {
         [ "$path" = "$REPORT" ] || tolerated+=("$path")
     done
     SIDE_EFFECT_FILES="$(print_paths "${affected[@]}")"
+    SIDE_EFFECT_OUTSIDE="$(print_paths "${outside[@]}")"
     SIDE_EFFECT_TOLERATED="$(print_paths "${tolerated[@]}")"
     for path in "${affected[@]}"; do
         if ! tracked="$(git ls-files -- ":(literal)$path" 2>/dev/null)"; then
@@ -915,6 +919,7 @@ reset_side_effects() {
 }
 
 SIDE_EFFECT_FILES=""
+SIDE_EFFECT_OUTSIDE=""
 SIDE_EFFECT_TOLERATED=""    # zusätzlich die geduldeten Dateien, die nach Exit 3 abweichen
 if [ "$SECURITY_AUDIT" -eq 1 ]; then
     # Der Tiefenscan ist statisch: kein Docker, kein --boot.
@@ -1290,16 +1295,22 @@ create_todos() {
     if [ "$GUARD_EXIT" -eq 3 ]; then
         # Als Pseudo-Check in dieselbe Schleife: gleiche Dubletten-Logik.
         local nl=$'\n'
-        findings+="${findings:+$nl}$(jq -cn --arg files "$SIDE_EFFECT_FILES" --arg tolerated "$SIDE_EFFECT_TOLERATED" '
+        findings+="${findings:+$nl}$(jq -cn --arg files "$SIDE_EFFECT_FILES" \
+            --arg outside "$SIDE_EFFECT_OUTSIDE" --arg tolerated "$SIDE_EFFECT_TOLERATED" '
             def names: split("\n") | join(", ");
             {id: "side-effect", label: "Seiteneffekt im Worktree", status: "UNSAFE", log: "",
-             note: (if $files != "" then
-                "Der Lauf hat getrackte Dateien veraendert (danach zurueckgesetzt): " + ($files | names) + ". Meist eine generierte Datei, die im Repo veraltet ist -- neu erzeugen und committen."
-             elif $tolerated != "" then
-                "Der Lauf meldet einen Seiteneffekt, es weichen aber nur geduldete Dateien ab (nicht zurückgesetzt): " + ($tolerated | names) + ". Bitte von Hand prüfen."
-             else
-                "Der Lauf meldet einen Seiteneffekt, danach weicht aber keine Datei mehr vom committeten Stand ab. Bitte von Hand prüfen."
-             end)}')"
+             note: ([
+                 if $files != "" then
+                     "Veränderte Pfade im Projekt: " + ($files | names) + ". Versionierte Dateien wurden zurückgesetzt. Generierte Dateien bei Bedarf neu erzeugen und committen."
+                 elif $tolerated != "" and $outside == "" then
+                     "Es weichen nur geduldete Dateien ab (nicht zurückgesetzt): " + ($tolerated | names) + ". Bitte von Hand prüfen."
+                 elif $outside == "" then
+                     "Der Lauf meldet einen Seiteneffekt, danach weicht aber keine Datei mehr vom committeten Stand ab. Bitte von Hand prüfen."
+                 else empty end,
+                 if $outside != "" then
+                     "Seiteneffekt außerhalb des Projekts (nicht zurückgesetzt): " + ($outside | names) + ". Bitte von Hand prüfen."
+                 else empty end
+             ] | join(" "))}')"
     fi
 
     local open_tasks
