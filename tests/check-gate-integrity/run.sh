@@ -1087,20 +1087,119 @@ unit='name="unit"'
 other='name="integration"'
 followup G4 phpunit.xml "$g4_base" "$g4_cause" "$g4_free" "${g4_free/"$unit"/"$other"}"
 
-# G5: Die unterdrückte Zeile darf sich ändern, die Unterdrückung aber nicht wandern.
-followup G5 src/A.php "<?php\nfoo();\nbar();\n" "<?php\n// @phpstan-ignore-next-line\nfoo();\nbar();\n" \
-    "<?php\nif (true) {\n    // @phpstan-ignore-next-line\n    foo(1);\n    bar();\n}\n" \
-    "<?php\nif (true) {\n    foo(1);\n    // @phpstan-ignore-next-line\n    bar();\n}\n"
+# G5: Die Unterdrückung darf weder wandern noch eine andere Anweisung treffen.
+for worse in "foo();\n    // @phpstan-ignore-next-line\n    bar();" "// @phpstan-ignore-next-line\n    foo(1);\n    bar();" \
+    "// @phpstan-ignore-next-line\n    remove();\n    bar();" "// @phpstan-ignore-next-line\n    bar();"; do
+    followup G5 src/A.php "<?php\nfoo();\nbar();\n" "<?php\n// @phpstan-ignore-next-line\nfoo();\nbar();\n" \
+        "<?php\nif (true) {\n    // @phpstan-ignore-next-line\n    foo();\n    bar(2);\n}\n" "<?php\nif (true) {\n    $worse\n}\n"
+done
 followup G5 src/A.php "<?php\nfoo();\nbar();\nbaz();\n" "<?php\nfoo();\n// phpcs:disable\nbar();\nbaz();\n" \
-    "<?php\nfoo();\n// phpcs:disable\nneu();\nbar();\nbaz();\n" "<?php\n// phpcs:disable\nfoo();\nneu();\nbar();\nbaz();\n"
-range='// @codeCoverageIgnore'
-followup G5 src/A.php "<?php\na();\nb();\nc();\n" "<?php\n${range}Start\na();\n${range}End\nb();\nc();\n" \
-    "<?php\n${range}Start\na(1);\n${range}End\nb();\nc();\n" "<?php\n${range}Start\na(1);\nb();\n${range}End\nc();\n"
+    "<?php\nneu();\nfoo();\n// phpcs:disable\nbaz();\n" "<?php\nneu();\n// phpcs:disable\nfoo();\nbaz();\n"
+
+# G5: Bereichsende entfernt, nach unten verschoben oder unwirksam gemacht, auch
+# bezogen auf einzelne Sniffs. Änderungen dahinter und ein kürzerer Bereich sind unabhängig.
+# g5_range <Beginn> <Ende> <verschärfter Rest ab dem Bereichsbeginn>...
+g5_range() {
+    local start="$1" end="$2" rest; shift 2
+    for rest in "$@"; do
+        followup G5 src/A.php "<?php\na();\nb();\nc();\nd();\n" "<?php\n$start\na();\nb();\n$end\nc();\nd();\n" \
+            "<?php\nneu();\n$start\na();\n$end\nc(2);\nd();\n" "<?php\nneu();\n$start\n$rest\n"
+    done
+}
+cover='// @codeCoverageIgnore'
+g5_range "${cover}Start" "${cover}End" "a();\nc(2);\nd();" "a();\nc(2);\n${cover}End\nd();" \
+    "a();\n// siehe @codeCoverageIgnoreEnd\nc(2);\nd();" "a();\nneu(1);\n${cover}End\nc(2);\nd();"
+g5_range '// phpcs:disable' '// phpcs:enable' "a();\nc(2);\nd();" "a();\nc(2);\n// phpcs:enable\nd();" \
+    "a();\n// siehe phpcs:enable\nc(2);\nd();" "a();\n\$x = '// phpcs:enable';\nc(2);\nd();" \
+    "a();\n// phpcs:enable Generic.Files\nc(2);\nd();"
+g5_range '// phpcs:disable Generic.Files.LineLength -- Grund' '// phpcs:enable Generic.Files.LineLength' \
+    "a();\nc(2);\nd();" "a();\nc(2);\n// phpcs:enable Generic.Files.LineLength\nd();" \
+    "a();\n// phpcs:enable Generic.Files.LineEndings\nc(2);\nd();"
+g5_range '# phpcs:disable Generic.Files, PSR12.Files' '/* phpcs:enable generic.files,PSR12 */' \
+    "a();\n/* phpcs:enable generic.files */\nc(2);\nd();"
+# Eine einzelne Freigabe innerhalb des Bereichs entfällt, das Bereichsende bleibt.
+sniff='// phpcs:enable Generic.Files.LineLength'
+followup G5 src/A.php "<?php\na();\nb();\nc();\n" "<?php\n// phpcs:disable Generic\na();\n$sniff\nb();\n// phpcs:enable\nc();\n" \
+    "<?php\n// phpcs:disable Generic\n$sniff\na();\nb();\n// phpcs:enable\nc(2);\n" \
+    "<?php\n// phpcs:disable Generic\na();\nb();\n// phpcs:enable\nc(2);\n"
+# Zwei gleichlautende Bereiche: Nur der erweiterte verliert seine Ausnahme.
+followup G5 src/A.php "<?php\na();\nb();\nc();\n" \
+    "<?php\n// phpcs:disable\na();\n// phpcs:enable\nb();\n// phpcs:disable\nc();\n" \
+    "<?php\n// phpcs:disable\na();\n// phpcs:enable\nb(2);\n// phpcs:disable\nc();\n" \
+    "<?php\n// phpcs:disable\na();\nb(2);\n// phpcs:disable\nc();\n"
+expect 1 "Hinweis  [gate-integrity/G5] src/A.php:5:" "BEFUND   [gate-integrity/G5] src/A.php:2:"
+# Ein Docblock mit @codeCoverageIgnore oder @psalm-suppress gilt für die ganze Deklaration.
+for mark in '@codeCoverageIgnore' '@psalm-suppress MixedAssignment'; do
+    followup G5 src/A.php "<?php\nclass A {\n    function a() {}\n}\nclass B {\n    function b() {}\n}\n" \
+        "<?php\n/** $mark */\nclass A {\n    function a() {}\n}\nclass B {\n    function b() {}\n}\n" \
+        "<?php\n/**\n * Text\n */\nclass C {}\n/** $mark */\nclass A {\n    function a() {}\n}\nclass B {\n    function b() { return '}'; }\n}\n" \
+        "<?php\n/**\n * Text\n */\nclass C {}\n/** $mark */\nclass A {\n    function a() {}\n    function b() { return '}'; }\n}\nclass B {\n}\n"
+done
+
+# G5: Ein übersprungener Test hängt vom Code seiner Funktion bis zum Überspringen ab.
 g5_tests() {  # g5_tests <Rumpf von testA> <Rumpf von testB>
     printf '<?php\\nclass T {\\n    function testA() {\\n        %s\\n    }\\n    function testB() {\\n        %s\\n    }\\n}\\n' "$1" "$2"
 }
 skip='$this->markTestSkipped();'
 followup G5 tests/T.php "$(g5_tests 'a();' 'b();')" "$(g5_tests "$skip" 'b();')" "$(g5_tests "$skip" 'b(2);')" "$(g5_tests 'a();' "$skip")"
+guarded="if (old()) {\n$skip\n}\na();"
+for worse in "if (true) {\n$skip\n}\na(2);" "if (old())\n{}\n{\n$skip\n}\na(2);" "$skip\na(2);"; do
+    followup G5 tests/T.php "$(g5_tests 'a();' 'b();')" "$(g5_tests "$guarded" 'b();')" \
+        "$(g5_tests "// Text\nif (old()) { // Text\n$skip\n}\na(2);" 'b(2);')" "$(g5_tests "$worse" 'b(2);')"
+done
+followup G5 tests/T.php "$(g5_tests 'a();' 'b();')" "$(g5_tests "if (neu()) { return; }\n$skip" 'b();')" \
+    "$(g5_tests "if (neu()) { return; }\n$skip" 'b(2);')" "$(g5_tests "$skip" 'b(2);')"
+
+# Eine begründete Erweiterung gilt, solange auch die ursprüngliche Unterdrückung begründet ist.
+for first in "Guard-Ausnahme: Erste Stelle" "Ohne Begründung"; do
+    d="$(new_repo)"
+    writef "$d" src/A.php "<?php\na();\nb();\n"
+    commit_base "$d" "Basis"
+    git -C "$d" checkout -q -b feature
+    writef "$d" src/A.php "<?php\n// phpcs:disable\na();\n// phpcs:enable\nb();\n"
+    commit_base "$d" "$first"
+    writef "$d" src/A.php "<?php\n// phpcs:disable\na();\nb();\n"
+    commit_base "$d" "Guard-Ausnahme: Bereich erweitert"
+    run_script "$d" main
+    if [ "$first" = "Ohne Begründung" ]; then
+        expect 1 "BEFUND   [gate-integrity/G5] src/A.php:2:" "greift nicht: weiterer Commit"
+    else
+        expect 0 "Hinweis  [gate-integrity/G5] src/A.php:2:" "Commit $(git -C "$d" rev-parse --short=12 HEAD) begründet"
+    fi
+done
+# Bringt erst ein Merge Code in den Bereich, ist das eine weitere Unterdrückung. Code dahinter ist unabhängig.
+for merged in "a();\nb();\nc();\nd();\ne();\nneu();\n" "a();\nb();\nneu();\nc();\nd();\ne();\n"; do
+    d="$(new_repo)"
+    writef "$d" src/A.php "<?php\na();\nb();\nc();\nd();\ne();\n"
+    commit_base "$d" "Basis"
+    base="$(git -C "$d" rev-parse HEAD)"
+    git -C "$d" checkout -q -b feature
+    writef "$d" src/A.php "<?php\n// phpcs:disable\na();\nb();\nc();\nd();\n// phpcs:enable\ne();\n"
+    commit_base "$d" "Guard-Ausnahme: Vorübergehende Migration"
+    git -C "$d" checkout -q main
+    writef "$d" src/A.php "<?php\n$merged"
+    commit_base "$d" "Aufruf ergänzen"
+    git -C "$d" checkout -q feature
+    # Nebeneinanderliegende Änderungen löst Git nicht selbst auf.
+    git -C "$d" merge -q --no-commit main >/dev/null 2>&1 || true
+    writef "$d" src/A.php "<?php\n// phpcs:disable\n${merged/"e();"/"// phpcs:enable\ne();"}"
+    commit_base "$d" "Änderungen zusammenführen"
+    run_script "$d" "$base^{commit}"
+    if [[ "$merged" == *"neu();\n" ]]; then
+        expect 0 "Hinweis  [gate-integrity/G5] src/A.php:2:" "Guard-Ausnahme in Commit"
+    else
+        expect 1 "BEFUND   [gate-integrity/G5] src/A.php:2:" "greift nicht: weiterer Commit"
+    fi
+done
+# Verschiebt ein begründeter Commit das Ende eines Bereichs aus der Basis, bleibt das ein Hinweis.
+d="$(new_repo)"
+writef "$d" src/A.php "<?php\n${cover}Start\na();\n${cover}End\nb();\nc();\nd();\n"
+commit_base "$d" "Basis"
+git -C "$d" checkout -q -b feature
+writef "$d" src/A.php "<?php\n${cover}Start\na();\nb();\nc();\n${cover}End\nd();\n"
+commit_base "$d" "Guard-Ausnahme: Bereich erweitert"
+run_script "$d" main
+expect 0 "Hinweis  [gate-integrity/G5] src/A.php:6:" "Guard-Ausnahme in Commit"
 
 # G6: allow_failure gehört zum Job und zur Bedingung, in der es steht.
 g6_jobs() {  # g6_jobs <erster Job> <zweiter Job> <Variable>
@@ -1130,10 +1229,16 @@ followup G7 Makefile "alt:\n\trun\n\nlint:\n\trun\n" "alt:\n\trun || true\n\nlin
 followup G7 Makefile "alt:\n\trun\n" "alt:\n\tphpcs \\\\\n\t  || true\n" \
     "# Text\nalt:\n\tphpcs \\\\\n\t  || true\n" "# Text\nalt:\n\tphpunit \\\\\n\t  || true\n"
 
-# G8: Ein weiterer Fehlertyp verschluckt mehr.
+# G8: Ein weiterer Fehlertyp oder zusätzlicher Code im try verschluckt mehr.
 g8_catch() { printf '<?php\\nfunction a() {\\n%stry {\\n%s    work(%s);\\n%s} catch (%s $e) {\\n%s}\\n}\\n' "$1" "$1" "$2" "$1" "$3" "$1"; }
-followup G8 src/A.php "<?php\nfunction a() {\nwork();\n}\n" "$(g8_catch '' 1 FooException)" \
-    "$(g8_catch '    ' 2 FooException)" "$(g8_catch '    ' 2 '\\Throwable')"
+for worse in "$(g8_catch '    ' 1 '\\Throwable')" "$(g8_catch '    ' 2 FooException)" "$(g8_catch '    ' '1);\n    more(' FooException)"; do
+    followup G8 src/A.php "<?php\nfunction a() {\nwork();\n}\n" "$(g8_catch '' 1 FooException)" \
+        "$(g8_catch '    ' 1 FooException)function b() {}\n" "${worse}function b() {}\n"
+done
+# Entfällt ein vorheriger catch-Block mit Behandlung, verschluckt der leere Block mehr.
+g8_chain() { printf '<?php\\ntry {\\n    work();\\n}%s catch (Exception $e) {\\n}\\n%s\\n' "$1" "$2"; }
+handled=' catch (FooException $e) {\n    report($e);\n}'
+followup G8 src/A.php "<?php\nwork();\n" "$(g8_chain "$handled" 'a();')" "$(g8_chain "$handled" 'a(2);')" "$(g8_chain '' 'a(2);')"
 
 # G9: Begründungstext und kürzere Frist sind unabhängig, eine längere Frist nicht.
 g9_profile() { printf 'version: 1\\nchecks_aus:\\n  - check: phpstan\\n    grund: %s\\n    ablaufdatum: %s\\n' "$1" "$2"; }

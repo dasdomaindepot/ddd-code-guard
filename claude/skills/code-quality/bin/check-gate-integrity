@@ -52,7 +52,7 @@ import subprocess
 import sys
 from collections import Counter
 from dataclasses import dataclass, field
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from xml.etree import ElementTree
 
 try:
@@ -973,32 +973,210 @@ def source(blob):
     return blob.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n") if blob is not None else ""
 
 
+ALL_RULES = ""
+
+
+def within(rule, parent):
+    """True, wenn parent die Regel einschließt, etwa Generic.Files für Generic.Files.LineLength."""
+    return parent in (ALL_RULES, rule) or rule.startswith(parent + ".")
+
+
+@dataclass(frozen=True)
+class Covered:
+    """Unterdrückter Code einer Zeile: rules ohne die wieder freigegebenen restored."""
+    code: str
+    rules: tuple = (ALL_RULES,)
+    restored: tuple = ()
+
+
+def suppressed(covered, rules):
+    """Zählt je Codezeile und Regel, was unterdrückt ist."""
+    return Counter(
+        (item.code, rule) for item in covered for rule in rules
+        if any(within(rule, parent) for parent in item.rules)
+        and not any(within(rule, parent) for parent in item.restored)
+    )
+
+
 @dataclass(frozen=True)
 class Context:
     """Worauf sich eine Befundzeile bezieht.
 
     fixed muss gleich bleiben. anchor darf sich an Ort und Stelle ändern, aber
-    nicht zu etwas wechseln, das in known schon vorher vorhanden war.
+    nicht zu etwas wechseln, das in known schon vorher vorhanden war. Zu covered
+    darf nichts hinzukommen.
     """
     fixed: tuple = ()
     anchor: object = None
     known: frozenset = frozenset()
+    covered: tuple = ()
+
+    @property
+    def key(self):
+        return self.fixed, self.anchor, self.covered
 
     def same(self, other):
-        return (self.fixed, self.anchor) == (other.fixed, other.anchor)
+        return self.key == other.key
 
     def fits(self, other):
-        return self.fixed == other.fixed and (self.anchor == other.anchor or (
-            None not in (self.anchor, other.anchor)
-            and self.anchor not in other.known and other.anchor not in self.known))
+        """True, wenn other gegenüber diesem früheren Stand nichts verschärft."""
+        if self.fixed != other.fixed:
+            return False
+        if self.anchor != other.anchor and None not in (self.anchor, other.anchor) and (
+                self.anchor in other.known or other.anchor in self.known):
+            return False
+        rules = {rule for item in self.covered + other.covered for rule in item.rules + item.restored}
+        return not suppressed(other.covered, rules) - suppressed(self.covered, rules)
 
 
-# Reine Kommentar-, Attribut- und Leerzeilen. Code hinter */ zählt als Code.
-PHP_NO_CODE = re.compile(r"//|#|/?\*(?!.*\*/\s*\S)|$")
-PHP_FUNCTION = re.compile(r"\bfunction\s+&?\s*\w+")
-# Diese Unterdrückungen gelten für einen Bereich statt für die nächste Codezeile.
-PHP_RANGE_START = ("phpcs:disable", "phpcs:ignoreFile", "@codeCoverageIgnoreStart")
-PHP_RANGE_END = "@codeCoverageIgnoreEnd"
+# HTML, Kommentare und Zeichenketten. Klammern und Marken darin zählen nicht als Code.
+PHP_TOKEN = re.compile(r"""
+    (?P<text>(?:\A|\?>).*?(?:<\?(?:php\b|=)|\Z)
+        |<<<[ \t]*(?P<quote>["']?)(?P<tag>\w+)(?P=quote)\n(?:.*?\n)?[ \t]*(?P=tag)\b
+        |'(?:\\.|[^'\\])*'?
+        |"(?:\\.|[^"\\])*"?
+        |`(?:\\.|[^`\\])*`?)
+    |(?P<comment>/\*.*?(?:\*/|\Z)|(?://|\#(?!\[))[^\n]*?(?=\?>|\n|\Z))
+""", re.DOTALL | re.VERBOSE)
+PHPCS_ENABLE = re.compile(r"@?phpcs:enable(?![\w.])(.*)", re.IGNORECASE)
+PHPCS_DISABLE = re.compile(r"phpcs:disable(.*?)(?:\*/|$)")
+# PHPUnit wertet nur diese genaue Schreibweise als Bereichsende.
+COVERAGE_END = re.compile(r"//\s?@codeCoverageIgnoreEnd\s*")
+RANGE_MARKS = ("phpcs:disable", "phpcs:ignoreFile", "@codeCoverageIgnoreStart", "@codeCoverageIgnoreEnd")
+DECLARATION_MARKS = ("@codeCoverageIgnore", "@psalm-suppress")
+SKIP_CALL = re.compile(r"markTest(?:Skipped|Incomplete)\(")
+
+
+def phpcs_rules(text):
+    """Regeln einer phpcs-Marke ohne den Grund hinter --."""
+    names = (name.strip().lower() for name in text.split("--")[0].split(","))
+    return tuple(name for name in names if name) or (ALL_RULES,)
+
+
+class PhpSource:
+    """PHP-Text mit gleich langen Fassungen ohne Kommentare und ohne Zeichenketten."""
+
+    def __init__(self, text):
+        self.text = text
+        self.comments = []
+
+        def blank(match):
+            return re.sub(r"[^\n]", " ", match[0])
+
+        def without_comments(match):
+            if match["comment"] is None:
+                return match[0]
+            self.comments.append((match.start(), match.end()))
+            return blank(match)
+
+        self.bare = PHP_TOKEN.sub(without_comments, text)
+        self.code = PHP_TOKEN.sub(blank, text)
+        self.opening = {}
+        self.functions = []
+        stack = []
+        for match in re.finditer(r"[{}]", self.code):
+            if match[0] == "{":
+                stack.append(match.start())
+            elif stack:
+                self.block(stack.pop(), match.start())
+        for start in stack:
+            self.block(start, len(text))
+        self.functions.sort()
+        self.headers = frozenset(header for _, _, header in self.functions)
+
+    def block(self, start, end):
+        self.opening[end] = start
+        head = self.head(start)
+        if re.search(r"\bfunction\b", self.code[head:start]):
+            self.functions.append((start, end, " ".join(self.rows(head, start))))
+
+    def head(self, brace):
+        """Beginn der Anweisung vor einer öffnenden Klammer."""
+        return max(self.code.rfind(mark, 0, brace) for mark in ";{}") + 1
+
+    def rows(self, start, end):
+        """Codezeilen ohne Kommentare und Einrückung."""
+        lines = (line.strip() for line in self.bare[start:end].splitlines())
+        return tuple(line for line in lines if line)
+
+    def function(self, position):
+        """Beginn und Kopf der äußersten umgebenden Funktion."""
+        return next(((start, header) for start, end, header in self.functions if start < position <= end), (0, None))
+
+    def statement_end(self, start):
+        """Ende der nächsten Anweisung oder Deklaration samt Rumpf."""
+        depth = 0
+        for match in re.finditer(r"[()\[\]{};]", self.code[start:]):
+            end = start + match.end()
+            if match[0] in "([{":
+                depth += 1
+            elif match[0] == ";":
+                if not depth:
+                    return end
+            else:
+                depth -= 1
+                if depth < 0:
+                    return end - 1
+                if match[0] == "}" and not depth and not re.match(r"\s*(?:[;,).?\[(]|->)", self.code[end:]):
+                    return end
+        return len(self.code)
+
+    def try_chain(self, catch):
+        """Codezeilen vom try bis zu diesem catch samt vorherigen catch-Blöcken."""
+        start = catch
+        while True:
+            end = len(self.code[:start].rstrip()) - 1
+            brace = self.opening.get(end)
+            if brace is None:
+                return ()
+            head = self.head(brace)
+            keyword = re.search(r"\b(try|catch)\b[^{}]*$", self.code[head:brace])
+            if not keyword:
+                return ()
+            start = head + keyword.start()
+            if keyword[1] == "try":
+                return self.rows(start, catch)
+
+    def phpcs_range(self, start, rules):
+        """Unterdrückter Code ab einer phpcs:disable-Marke bis zur vollständigen Freigabe."""
+        covered = []
+        restored = ()
+        for position, enabled in self.enables:
+            if position < start:
+                continue
+            covered += (Covered(row, rules, restored) for row in self.rows(start, position))
+            start = position
+            restored += enabled
+            if all(any(within(rule, parent) for parent in restored) for rule in rules):
+                return tuple(covered)
+        return (*covered, *(Covered(row, rules, restored) for row in self.rows(start, len(self.text))))
+
+    @cached_property
+    def enables(self):
+        """Wirksame phpcs:enable-Marken. Text davor oder in Zeichenketten macht sie unwirksam."""
+        marks = []
+        for start, end in self.comments:
+            for line in self.text[start:end].splitlines(keepends=True):
+                match = PHPCS_ENABLE.match(line.strip(" \t\r\n/*#"))
+                if match:
+                    marks.append((start, phpcs_rules(match[1])))
+                start += len(line)
+        return marks
+
+    def coverage_range(self, position):
+        """Unterdrückter Code des Bereichs, zu dem eine codeCoverageIgnore-Marke gehört."""
+        start = None
+        for begin, end in self.comments:
+            comment = self.text[begin:end]
+            if COVERAGE_END.fullmatch(comment):
+                if end > position:
+                    return tuple(map(Covered, self.rows(position if start is None else start, begin)))
+                start = None
+            elif "@codeCoverageIgnoreStart" in comment and begin <= position:
+                start = begin
+        return tuple(map(Covered, self.rows(position if start is None else start, len(self.text))))
+
+
 MAKE_TARGET = re.compile(r"([^\s#:=][^#:=]*?)\s*::?(?!:?=)")
 
 
@@ -1020,8 +1198,11 @@ class Lines:
         if rule == "G7":
             targets = (MAKE_TARGET.match(line) for line in self.raw)
             self.known = frozenset(" ".join(match[1].split()) for match in targets if match)
-        else:
-            self.known = frozenset(self.rows)
+        if rule in ("G5", "G8"):
+            self.php = PhpSource(text)
+            self.starts = [0]
+            for line in text.splitlines(keepends=True):
+                self.starts.append(self.starts[-1] + len(line))
 
     @lru_cache(maxsize=None)
     def context(self, index):
@@ -1029,23 +1210,49 @@ class Lines:
             return self.ci_context(index)
         if self.rule == "G7":
             return self.make_context(index)
-        row = self.raw[index].strip()
-        if self.is_range(index):
-            return Context()
-        if self.rule == "G5" and PHP_NO_CODE.match(row):
-            return Context(anchor=self.code_after(index), known=self.known)
-        function = next((line.strip() for line in reversed(self.raw[:index]) if PHP_FUNCTION.search(line)), None)
-        return Context(anchor=function, known=self.known)
+        if self.rule == "G8":
+            return self.catch_context(index)
+        return self.suppression_context(index)
 
     def is_range(self, index):
-        return self.rule == "G5" and any(mark in self.raw[index] for mark in (*PHP_RANGE_START, PHP_RANGE_END))
+        return self.rule == "G5" and any(mark in self.raw[index] for mark in RANGE_MARKS)
 
-    def code_after(self, index):
-        return next((line.strip() for line in self.raw[index + 1:] if not PHP_NO_CODE.match(line.strip())), None)
+    def catch_context(self, index):
+        # Wie viel der leere Block verschluckt, bestimmen auch das try und die vorherigen catch-Blöcke.
+        start, end = self.starts[index:index + 2]
+        catches = [match.start() for match in G8_EMPTY_CATCH.finditer(self.php.text) if start <= match.start() < end]
+        chains = tuple(self.php.try_chain(catch) for catch in catches)
+        return Context(chains, self.php.function(start)[1], self.php.headers)
 
-    def code_before(self, index):
-        return next((line.strip() for line in reversed(self.raw[:index])
-                     if not PHP_NO_CODE.match(line.strip())), None)
+    def suppression_context(self, index):
+        php, raw = self.php, self.raw[index]
+        start, end = self.starts[index:index + 2]
+        if self.is_range(index):
+            covered = ()
+            if "phpcs:ignoreFile" in raw:
+                covered += tuple(map(Covered, php.rows(0, len(php.text))))
+            disable = PHPCS_DISABLE.search(raw)
+            if disable:
+                covered += php.phpcs_range(start + disable.start(), phpcs_rules(disable[1]))
+            if "@codeCoverageIgnore" in raw:
+                covered += php.coverage_range(start + raw.index("@codeCoverageIgnore"))
+            return Context(covered=covered)
+
+        fixed = covered = ()
+        header = php.function(start)[1]
+        skip = SKIP_CALL.search(php.code, start, end)
+        if skip:
+            # Ob der Test übersprungen wird, hängt vom vorherigen Code der Funktion ab.
+            function, header = php.function(skip.start())
+            fixed = php.rows(function, skip.start())
+        docblock = next((stop for begin, stop in php.comments
+                         if begin < end and stop > start and php.text.startswith("/**", begin)), None)
+        if docblock and any(mark in raw for mark in DECLARATION_MARKS):
+            covered = php.rows(docblock, php.statement_end(docblock))
+        elif not php.rows(start, end):
+            following = (php.rows(*self.starts[number:number + 2]) for number in range(index + 1, len(self.raw)))
+            covered = next((rows for rows in following if rows and not rows[0].startswith("#[")), ())
+        return Context(fixed, header, php.headers, tuple(map(Covered, covered)))
 
     def make_context(self, index):
         # Fortgesetzte Zeilen bilden ein Kommando.
@@ -1087,17 +1294,6 @@ class Lines:
                 rows.append(self.rows[number])
         return Context((job, *rows))
 
-    def extended(self, index, other, position):
-        """True, wenn other den Bereich der Unterdrückung auf vorhandenen Code ausdehnt."""
-        if not self.is_range(index):
-            return False
-        above, below = self.rows[:index], self.rows[index + 1:]
-        if PHP_RANGE_END in self.raw[index]:
-            code = other.code_before(position)
-            return code in below and code not in above
-        code = other.code_after(position)
-        return code in above and code not in below
-
     def window(self, other, position):
         """Bereich zwischen den nächsten Zeilen, die in beiden Ständen genau einmal stehen."""
         def shared(row):
@@ -1112,31 +1308,36 @@ class Lines:
         )
 
     def predecessor(self, other, position):
-        """Index der Befundzeile in diesem Elternstand oder None, wenn other sie einführt."""
+        """Befundzeile in diesem Elternstand als (Index, verschärft) oder None, wenn other sie einführt."""
         if self.raw == other.raw:
-            return position
+            return position, False
         text, context = other.rows[position], other.context(position)
-        old = [i for i, row in enumerate(self.rows) if row == text]
-        new = [i for i, row in enumerate(other.rows) if row == text]
-        same = [i for i in old if self.context(i).same(context)]
-        if len(same) == 1 == sum(other.context(i).same(context) for i in new):
-            previous = same[0]
-        else:
-            possible = same or [i for i in old if self.context(i).fits(context)]
-            if not possible:
-                return None
-            # Mehrere gleiche Zeilen trennt nur ihre Lage zwischen eindeutigen Nachbarzeilen.
+        old = {i: self.context(i).key for i, row in enumerate(self.rows) if row == text}
+        new = {i: other.context(i).key for i, row in enumerate(other.rows) if row == text}
+        previous = [i for i, key in old.items() if key == context.key]
+        current = [i for i, key in new.items() if key == context.key]
+        if len(previous) == len(current) == 1:
+            return previous[0], False
+        if not previous:
+            # Unverändert wiedergefundene Zeilen scheiden als Vorgänger aus.
+            kept = set(old.values()) & set(new.values())
+            previous = [i for i, key in old.items() if key not in kept]
+            current = [i for i, key in new.items() if key not in kept]
+        if not previous:
+            return None
+        # Ein Bereich bleibt auch mit verschobener Marke derselbe. Sonst trennt
+        # gleiche Zeilen nur ihre Lage zwischen eindeutigen Nachbarzeilen.
+        if not (other.is_range(position) and len(previous) == len(current) == 1):
             before, after = self.window(other, position)
             if not before:
-                raise UnprovenException("Befundzeile in einem weiteren Commit nicht eindeutig zuordenbar")
-            nearby = [i for i in possible if i in before]
-            if not nearby:
+                raise UnprovenException("weiterer Commit, Befundzeile nicht eindeutig zuordenbar")
+            previous = [i for i in previous if i in before]
+            current = [i for i in current if i in after]
+            if not previous:
                 return None
-            rivals = [i for i in new if i in after and self.context(nearby[0]).fits(other.context(i))]
-            if len(nearby) != 1 or len(rivals) != 1:
-                raise UnprovenException("Befundzeile in einem weiteren Commit nicht eindeutig zuordenbar")
-            previous = nearby[0]
-        return None if self.extended(previous, other, position) else previous
+            if len(previous) != 1 or len(current) != 1:
+                raise UnprovenException("weiterer Commit, Befundzeile nicht eindeutig zuordenbar")
+        return previous[0], not self.context(previous[0]).fits(context)
 
 
 def rule_covers(rule, path):
@@ -1279,30 +1480,48 @@ class CommitAttribution:
         return files
 
     def origins(self, state, inherit, optional=False):
-        """Commits, die einen Zustand einführen. inherit liefert ihn je Elterncommit."""
-        pending = [(self.head, state)]
+        """Commits, die einen Zustand einführen.
+
+        inherit liefert ihn je Elterncommit und ob commit ihn verschärft. Ein
+        verschärfender Commit gilt als Ursprung. Frühere Beiträge zu demselben
+        Befund müssen dann ebenfalls begründet sein.
+        """
+        pending = [(self.head, state, False)]
         visited = set()
         origins = set()
+        earlier = set()
         while pending:
-            commit, state = pending.pop()
-            if (commit, state) in visited:
+            entry = pending.pop()
+            if entry in visited:
                 continue
-            visited.add((commit, state))
+            visited.add(entry)
+            commit, state, explained = entry
             if commit not in self.parents:
-                if optional:
+                if optional or explained:
                     continue
                 raise PresentInBase("Befund reicht bis in die Git-Basis zurück")
             parents = self.parents[commit]
             if not parents:
                 raise UnprovenException("Elterncommit in der Git-Historie fehlt")
-            inherited = inherit(parents, commit, state)
-            if inherited:
-                pending.extend(inherited)
-            else:
-                origins.add(commit)
+            inherited, worsened = inherit(parents, commit, state)
+            if worsened or not inherited:
+                (earlier if explained else origins).add(commit)
+            pending.extend((parent, value, explained or worsened) for parent, value in inherited)
         if len(origins) > 1:
             raise UnprovenException("Befund stammt aus mehreren Commits")
+        if not all(self.justified(commit) for commit in origins | earlier):
+            raise UnprovenException("weiterer Commit ohne passende Begründung" if earlier or origins - self.candidates
+                                    else "Begründung im verursachenden Commit fehlt")
         return origins
+
+    @lru_cache(maxsize=None)
+    def justified(self, commit):
+        if commit not in self.candidates:
+            return False
+        message = git_checked(self.project, "show", "-s", "--no-notes", "--no-show-signature", "--format=%B", commit)
+        marker = "Guard-Ausnahme:"
+        return any(row.startswith(marker) and row[len(marker):].strip()
+                   for row in message.decode("utf-8", errors="replace").splitlines())
 
     def weight_origins(self, weight, optional=False):
         """Verfolgt ein Merkmal bis zu dem Commit, der sein heutiges Gewicht einführt."""
@@ -1313,7 +1532,7 @@ class CommitAttribution:
             inherited = [(parent, state) for parent, value in weights if value >= head_weight]
             if not inherited and any(value > base_weight for _, value in weights):
                 raise UnprovenException("weiterer Commit hat denselben Befund verändert")
-            return inherited
+            return inherited, False
 
         return self.origins(None, inherit, optional)
 
@@ -1359,8 +1578,11 @@ class CommitAttribution:
             raise UnprovenException("lokale Abweichung vom Commit")
 
         def inherit(parents, commit, position):
-            previous = ((parent, lines(parent).predecessor(lines(commit), position)) for parent in parents)
-            return [(parent, position) for parent, position in previous if position is not None]
+            found = [(parent, lines(parent).predecessor(lines(commit), position)) for parent in parents]
+            found = [(parent, *previous) for parent, previous in found if previous]
+            # Bei einem Merge erklärt ein Elternstand ohne Verschärfung den Befund vollständig.
+            kept = [(parent, number) for parent, number, worsened in found if not worsened]
+            return kept or [(parent, number) for parent, number, _ in found], bool(found) and not kept
 
         return self.origins(index, inherit)
 
@@ -1395,16 +1617,9 @@ class CommitAttribution:
             # Der Vergleich meldet nach einer Umbenennung auch den Bestand der Basis.
             # Ihn begründet der Commit, der die Datei unter dem heutigen Namen anlegt.
             origins = find(None)
-        if origins - self.candidates:
-            raise UnprovenException("weiterer Commit ohne passende Begründung")
         if len(origins) > 1:
             raise UnprovenException("Befund stammt aus mehreren Commits")
         commit, = origins
-        message = git_checked(self.project, "show", "-s", "--no-notes", "--no-show-signature", "--format=%B", commit)
-        marker = "Guard-Ausnahme:"
-        if not any(row.startswith(marker) and row[len(marker):].strip()
-                   for row in message.decode("utf-8", errors="replace").splitlines()):
-            raise UnprovenException("Begründung im verursachenden Commit fehlt")
         return commit
 
 

@@ -237,12 +237,40 @@ Ausnahme nicht auf:
 | G2 | einzelne Baseline-Einträge mit ihrem `count` | neuer Eintrag, höherer `count` |
 | G3 | einzelne Ausschlüsse, Ignore-Muster, Severity-Angaben, Include-Muster und Regelreferenzen je Werkzeug | weiterer Ausschluss, weiteres Werkzeug, jedes entfernte oder ersetzte Include-Muster und jede entfernte Regel |
 | G4 | jedes Ziel in einem `<exclude>` mit Attributen und Testsuite | neues oder geändertes Ziel, andere oder umbenannte Testsuite |
-| G5 | Unterdrückungszeile und die Codezeile oder Funktion, für die sie gilt | geänderte Unterdrückungszeile, Verschieben auf anderen Code |
+| G5 | Unterdrückungszeile und der Code, für den sie gilt (siehe unten) | geänderte Unterdrückungszeile, jede neue oder geänderte Codezeile im unterdrückten Code, geänderter Code vor `markTestSkipped()`, Verschieben in eine vorhandene Funktion |
 | G6 | `allow_failure` mit Job und Bedingung, entfernte Prüf-Jobs einzeln | anderer oder umbenannter Job, geänderte Bedingung, weiterer entfernter Job |
 | G7 | vollständiges Kommando mit seinem Make-Ziel | geändertes Kommando, Verschieben zu einem vorhandenen Ziel |
-| G8 | Kopf des leeren `catch`-Blocks und seine Funktion | geänderter Fehlertyp, Verschieben in eine vorhandene Funktion |
+| G8 | Kopf des leeren `catch`-Blocks, sein `try` mit vorherigen `catch`-Blöcken und seine Funktion | geänderter Fehlertyp, jede Codeänderung im `try` oder in einem vorherigen `catch`, Verschieben in eine vorhandene Funktion |
 | G9 | Check mit `ablaufdatum`, ohne den Text in `grund` | spätere oder entfernte Frist |
 | G10 | gesamter Dateistand | jede weitere Änderung an der geschützten Datei |
+
+Welcher Code bei G5 zählt, hängt von der Unterdrückung ab:
+
+- `phpcs:disable`: bis zum passenden `phpcs:enable`, sonst bis zum Dateiende.
+  Freigaben einzelner Sniffs wie `phpcs:enable Generic.Files` zählen je Regel.
+- `@codeCoverageIgnoreStart`: bis `// @codeCoverageIgnoreEnd`, sonst bis zum
+  Dateiende. `phpcs:ignoreFile` gilt für die ganze Datei.
+- `@codeCoverageIgnore` und `@psalm-suppress` im Docblock: die folgende
+  Anweisung oder Deklaration samt Rumpf.
+- Andere Unterdrückungen in einer eigenen Kommentarzeile: die nächste Codezeile
+  ohne Attribute.
+- `markTestSkipped()` und `markTestIncomplete()`: der Code der umgebenden
+  Funktion bis zum Aufruf, also auch Bedingungen und vorzeitige Rücksprünge.
+
+Ein entferntes oder nach unten verschobenes Bereichsende braucht deshalb eine
+neue Begründung. Änderungen außerhalb dieses Codes, ein kleinerer Bereich,
+Kommentare und Einrückung lassen die Ausnahme bestehen. Weil der Vergleich nicht
+erkennt, ob geänderter Code harmlos ist, verliert die Ausnahme auch bei einer
+kleinen Korrektur im unterdrückten Code ihre Wirkung. Das gilt ebenso, wenn erst
+ein Merge den Code in den Bereich bringt. Bei G5 und G8 genügt dann eine eigene
+Zeile `Guard-Ausnahme:` im ändernden Commit, sofern auch der ursprüngliche
+Commit begründet ist.
+
+Grenzen bei G5 und G8: Der Vergleich liest nur die Datei selbst. Ändert sich eine
+aufgerufene Funktion, etwa die in der Bedingung vor `markTestSkipped()` oder im
+`try`, bleibt die Ausnahme bestehen. Bei `phpcs:disable` und
+`@codeCoverageIgnoreStart` zählt der Text der Codezeilen: Gleichlautende Zeilen
+an anderer Stelle gelten als derselbe Code.
 
 Eine von Git erkannte Umbenennung erhält die Ausnahme bei G2 und G5 bis G8.
 Bei G3 gilt das innerhalb desselben Verzeichnisses, solange die Datei weiterhin
