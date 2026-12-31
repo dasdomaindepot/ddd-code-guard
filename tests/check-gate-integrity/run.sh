@@ -1628,6 +1628,124 @@ expect 0 "Keine Befunde."
 expect_not 0 "BEFUND"
 expect_not 0 "Platzhalter"
 
+# G1: Ein alleinstehender Listenstrich kann einen ignoreErrors-Eintrag einleiten.
+d="$(new_repo)"
+neon='parameters:\n    level: 8\n    ignoreErrors:\n        - "#alter Fehler#"\n'
+writef "$d" phpstan.neon "$neon"
+commit_base "$d" "Basis"
+git -C "$d" checkout -q -b feature
+writef "$d" phpstan.neon "${neon}    # Listenkommentar\n"
+run_script "$d" main
+expect_not 0 "BEFUND"
+writef "$d" phpstan.neon "${neon}        -\n            message: '#neuer Fehler#'\n            path: src/A.php\n"
+run_script "$d" main
+expect 1 "BEFUND   [gate-integrity/G1] phpstan.neon: 2 ignoreErrors-Einträge (vorher 1)"
+commit_base "$d" "Guard-Ausnahme: Vorübergehende Migration"
+run_script "$d" main
+expect 0 "Hinweis  [gate-integrity/G1] phpstan.neon:" "Guard-Ausnahme in Commit"
+
+# G2: Eine von PHPStan erzeugte PHP-Baseline gewichtet den einzelnen Eintrag.
+php_baseline() {
+    local message='Fehler in count: 99'
+    if [ "$2" = message ]; then
+        message='#^Fehler in count: 99$#'
+    fi
+    cat <<EOF
+<?php declare(strict_types = 1);
+
+\$ignoreErrors = [];
+\$ignoreErrors[] = [
+    '$2' => '$message',
+    'identifier' => 'argument.type',
+    'count' => $1,
+    'path' => __DIR__ . '/src/A.php',
+];
+
+return ['parameters' => ['ignoreErrors' => \$ignoreErrors]];
+EOF
+}
+for message_key in message rawMessage; do
+    d="$(new_repo)"
+    writef "$d" phpstan-baseline.php "$(php_baseline 2 "$message_key")"
+    commit_base "$d" "Basis"
+    git -C "$d" checkout -q -b feature
+    writef "$d" phpstan-baseline.php "$(php_baseline 2 "$message_key")\n// 'count' => 999\n"
+    run_script "$d" main
+    expect 0 "Baseline nicht vergrößert (2)"
+    writef "$d" phpstan-baseline.php "$(php_baseline 3 "$message_key")"
+    run_script "$d" main
+    expect 1 "BEFUND   [gate-integrity/G2] phpstan-baseline.php: 1 neue Fehler" "(2 → 3)"
+    commit_base "$d" "Guard-Ausnahme: Vorübergehende Migration"
+    cause="$(git -C "$d" rev-parse --short=12 HEAD)"
+    writef "$d" phpstan-baseline.php "$(php_baseline 3 "$message_key")\n// Erläuterung\n"
+    commit_base "$d" "Kommentar zur Baseline ergänzen"
+    run_script "$d" main
+    expect 0 "Hinweis  [gate-integrity/G2] phpstan-baseline.php:" "Commit $cause begründet"
+    writef "$d" phpstan-baseline.php "$(php_baseline 4 "$message_key")"
+    commit_base "$d" "Baseline erhöhen"
+    run_script "$d" main
+    expect 1 "BEFUND   [gate-integrity/G2] phpstan-baseline.php:" "Guard-Ausnahme greift nicht"
+done
+
+# G1/G4: Ein Git-Rename wird mit dem Inhalt am vorherigen Pfad verglichen.
+while IFS='|' read -r rule old new before after match; do
+    d="$(new_repo)"
+    git -C "$d" config diff.renames false
+    writef "$d" "$old" "$before"
+    commit_base "$d" "Basis"
+    git -C "$d" checkout -q -b feature
+    git -C "$d" mv "$old" "$new"
+    if [ "$rule" = G1 ]; then
+        writef "$d" "$new" "$before\n# Kommentar zum Projekt\n"
+    else
+        writef "$d" "$new" "$before\n<!-- Kommentar zum Projekt -->\n"
+    fi
+    run_script "$d" main
+    expect_not 0 "BEFUND"
+    writef "$d" "$new" "$after"
+    run_script "$d" main
+    expect 1 "BEFUND   [gate-integrity/$rule] $new: $match"
+    commit_base "$d" "Guard-Ausnahme: Vorübergehende Migration"
+    run_script "$d" main
+    expect 0 "Hinweis  [gate-integrity/$rule] $new:" "Guard-Ausnahme in Commit"
+done <<'EOF'
+G1|phpstan.neon|phpstan.neon.dist|parameters:\n    level: 8\n    paths:\n        - src\n    tmpDir: var/cache\n|parameters:\n    level: 4\n    paths:\n        - src\n    tmpDir: var/cache\n|PHPStan-Level von 8 auf 4 gesenkt
+G4|phpunit.xml|phpunit.xml.dist|<phpunit>\n  <testsuites>\n    <testsuite name="unit">\n      <directory>tests</directory>\n    </testsuite>\n  </testsuites>\n</phpunit>\n|<phpunit>\n  <testsuites>\n    <testsuite name="unit">\n      <directory>tests</directory>\n      <exclude>tests/Slow</exclude>\n    </testsuite>\n  </testsuites>\n</phpunit>\n|1 <exclude>-Einträge (vorher 0)
+EOF
+
+# G5: Ein entfallenes Bereichsende unterdrückt zuvor freigegebenen Code.
+while IFS='|' read -r opening closing; do
+    d="$(new_repo)"
+    writef "$d" src/A.php "<?php\n$opening\na();\n$closing\nb();\n"
+    commit_base "$d" "Basis"
+    git -C "$d" checkout -q -b feature
+    writef "$d" src/A.php "<?php\n$opening\na();\n$closing\nb(2);\n"
+    run_script "$d" main
+    expect_not 0 "BEFUND"
+    writef "$d" src/A.php "<?php\n$opening\na();\nb();\n"
+    run_script "$d" main
+    expect 1 "BEFUND   [gate-integrity/G5] src/A.php:2: Unterdrückungsbereich erweitert"
+    expect_not 1 "Traceback"
+    commit_base "$d" "Guard-Ausnahme: Vorübergehende Migration"
+    run_script "$d" main
+    expect 0 "Hinweis  [gate-integrity/G5] src/A.php:2:" "Guard-Ausnahme in Commit"
+    writef "$d" src/A.php "<?php\n$opening\na();\n$closing\nb();\n"
+    commit_base "$d" "Bereichsende wiederherstellen"
+    run_script "$d" main
+    expect_not 0 "BEFUND" "Unterdrückungsbereich erweitert"
+done <<'EOF'
+// phpcs:disable|// phpcs:enable
+// @codeCoverageIgnoreStart|// @codeCoverageIgnoreEnd
+EOF
+
+# Eine geänderte Begründung der Freigabe und Code im bisherigen Bereich sind unabhängig.
+d="$(new_repo)"
+writef "$d" src/A.php "<?php\n// phpcs:disable\na();\n// phpcs:enable -- Ende\nb();\n"
+commit_base "$d" "Basis"
+writef "$d" src/A.php "<?php\n// phpcs:disable\na(2);\n// phpcs:enable -- Ende der Ausnahme\nb();\n"
+run_script "$d" HEAD
+expect_not 0 "BEFUND"
+
 if [ "$fail" -eq 0 ]; then
     echo "OK: alle Fälle bestanden"
     exit 0

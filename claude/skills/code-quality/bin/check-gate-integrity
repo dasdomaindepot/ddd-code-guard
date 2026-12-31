@@ -50,8 +50,10 @@ import re
 import stat
 import subprocess
 import sys
+from bisect import bisect_right
 from collections import Counter
 from dataclasses import dataclass, field
+from difflib import SequenceMatcher
 from functools import cached_property, lru_cache
 from xml.etree import ElementTree
 
@@ -217,10 +219,15 @@ def git_paths(project: str, *args):
     return [os.fsdecode(path) for path in git_checked(project, *args).split(b"\0") if path]
 
 
+def git_renames(project, command, *args):
+    fields = git_checked(project, command, "-z", "-M", "--diff-filter=R", "--name-status", *args).split(b"\0")
+    return {os.fsdecode(new): os.fsdecode(old) for old, new in zip(fields[1::3], fields[2::3])}
+
+
 def collect_changed(project: str, base: str):
     """Relative Pfade der Änderungen: Diff gegen base + unversionierte Dateien.
 
-    Tupel (pfad, unversioniert, vorher_text, nachher_text, zeilen_hinzugefgt).
+    Tupel (pfad, vorher_text, nachher_text, hinzugefügte_zeilen).
     """
     diff_names = git_paths(project, "diff", "--name-only", "-z", base, "--")
     unversioned = git_paths(project, "ls-files", "--others", "--exclude-standard", "-z")
@@ -233,22 +240,29 @@ def collect_changed(project: str, base: str):
         if not is_excluded(path):
             entries[path] = True
 
+    config_renames = {}
+    if any(os.path.basename(path) in PHPS_CONFIGS + PHPUNIT_CONFIGS for path in diff_names):
+        config_renames = git_renames(project, "diff", base, "--")
+
     items = []
     for path, unv in entries.items():
         if os.path.basename(path) in PHPCS_CONFIGS:
             # G3 liest XML als Bytes und unterscheidet fehlende von unlesbaren Dateien.
-            items.append((path, unv, "", "", []))
+            items.append((path, "", "", []))
             continue
         before = ""
         if not unv:
             before = git_run(project, ["show", f"{base}:{path}"])
+            old = config_renames.get(path)
+            if old and any(rule_covers(rule, old) and rule_covers(rule, path) for rule in ("G1", "G4")):
+                before = git_run(project, ["show", f"{base}:{old}"])
         after = read_file(os.path.join(project, path))
         after = after if after is not None else ""
         if unv:
             added = list(range(1, len(after.splitlines()) + 1))
         else:
             added = added_from_diff(project, base, path)
-        items.append((path, unv, before, after, added))
+        items.append((path, before, after, added))
     return items
 
 
@@ -284,7 +298,8 @@ def list_block(text: str, key: str):
 
 
 def count_list_block(text: str, key: str) -> int:
-    return sum(line.lstrip().startswith("- ") for line in list_block(text, key))
+    return sum(row.lstrip().startswith("- ") or (key == "ignoreErrors" and row.strip() == "-")
+               for row in list_block(text, key))
 
 
 # Ohne count unterdrückt ein Eintrag beliebig viele Treffer.
@@ -366,11 +381,49 @@ def part_g1(rel: str, before: str, after: str) -> None:
 
 # --- G2: PHPStan-Baseline ----------------------------------------------
 
+PHP_BASELINE_STRING = r"""'(?:\\.|[^'\\])*'""" + r'|"(?:\\.|[^"\\])*"'
+PHP_BASELINE_VALUE = rf"(?:__DIR__\s*\.\s*)?(?:{PHP_BASELINE_STRING}|[0-9]+)"
+PHP_BASELINE_KEY = r"""['"](?:message|rawMessage|identifier|count|path)['"]"""
+PHP_BASELINE_PAIR = rf"{PHP_BASELINE_KEY}\s*=>\s*{PHP_BASELINE_VALUE}"
+PHP_BASELINE_FIELD = re.compile(rf"({PHP_BASELINE_KEY})\s*=>\s*({PHP_BASELINE_VALUE})")
+PHP_BASELINE_ARRAY = re.compile(
+    rf"\[\s*(?P<fields>(?:{PHP_BASELINE_PAIR}\s*,\s*)*(?:{PHP_BASELINE_PAIR}\s*)?)\]"
+    rf"|{PHP_BASELINE_STRING}"
+)
+
+
+def php_baseline_entries(text):
+    """Literale Einträge einer PHP-Baseline lesen, ohne die Datei auszuführen."""
+    entries = Counter()
+    text = PHP_TOKEN.sub(lambda match: " " if match["comment"] is not None else match[0], text)
+    for array in PHP_BASELINE_ARRAY.finditer(text):
+        if array["fields"] is None:
+            continue
+        fields = {key[1:-1]: value for key, value in PHP_BASELINE_FIELD.findall(array["fields"])}
+        count = fields.get("count", "")
+        if ("message" in fields or "rawMessage" in fields) and count.isascii() and count.isdecimal():
+            path = re.sub(r"^__DIR__\s*\.\s*", "__DIR__.", fields.get("path", ""))
+            entries[fields.get("message"), fields.get("rawMessage"), fields.get("identifier"), path] += int(count)
+    return entries
+
+
 def baseline_total(text: str) -> int:
+    if is_php_baseline(text):
+        return sum(php_baseline_entries(text).values())
     counts = re.findall(r"count:\s*(\d+)", text)
     if counts:
         return sum(int(c) for c in counts)
     return len(re.findall(r"message:", text))
+
+
+def is_php_baseline(text):
+    return text.lstrip("\ufeff \t\r\n").startswith("<?php")
+
+
+def baseline_entries(text):
+    if is_php_baseline(text):
+        return php_baseline_entries(text)
+    return neon_entries(text.splitlines())
 
 
 def part_g2(rel: str, before: str, after: str) -> None:
@@ -382,7 +435,7 @@ def part_g2(rel: str, before: str, after: str) -> None:
     if at > bt:
         finding(
             f"{rel}: {at - bt} neue Fehler in die Baseline geschoben "
-            f"({bt} → {at})", rel, gained=lambda files: neon_entries(source(files[rel]).splitlines()),
+            f"({bt} → {at})", rel, gained=lambda files: baseline_entries(source(files[rel])),
         )
     if _none_since(snap):
         note(f"{rel}: Baseline nicht vergrößert ({at})")
@@ -732,7 +785,7 @@ def part_g4(rel: str, before: str, after: str) -> None:
 
 # --- G5: Unterdrückungen im Code ---------------------------------------
 
-def part_g5(rel: str, after: str, added) -> None:
+def part_g5(rel: str, before: str, after: str, added) -> None:
     global RULE
     RULE = "G5"
     snap = len(results)
@@ -751,8 +804,47 @@ def part_g5(rel: str, after: str, added) -> None:
                 break
     if suppressions:
         line_finding(rel, suppressions, describe_suppressions)
+    expanded = expanded_ranges(before, after, added)
+    if expanded:
+        line_finding(rel, expanded, describe_expanded_ranges)
     if _none_since(snap):
         note(f"{rel}: keine neue Unterdrückung")
+
+
+def expanded_ranges(before, after, added):
+    """Findet gewachsene Bereiche mit unveränderter Startmarke und geändertem Ende."""
+    if "phpcs:enable" not in before.lower() and "@codeCoverageIgnoreEnd" not in before:
+        return []
+    old, new = Lines(before, "G5"), Lines(after, "G5")
+    equal = SequenceMatcher(None, old.range_rows(), new.range_rows(), autojunk=False).get_matching_blocks()
+    previous = {b + offset: a + offset for a, b, size in equal for offset in range(size)}
+    added = set(added)
+    findings = []
+    for index, row in enumerate(new.raw):
+        if index + 1 in added or index not in previous:
+            continue
+        prior = previous[index]
+        for old_mark, mark in zip(RANGE_START.finditer(old.raw[prior]), RANGE_START.finditer(row)):
+            start = old.starts[prior] + old_mark.start()
+            current = new.starts[index] + mark.start()
+            if not (old.php.starts_range(start, mark[0]) and new.php.starts_range(current, mark[0])):
+                continue
+            if mark[0] == "phpcs:disable":
+                rules = phpcs_rules(PHPCS_DISABLE.match(old.raw[prior], old_mark.start())[1])
+                old_ends = (end for _, end, _ in old.php.phpcs_segments(start, rules))
+                new_ends = (end for _, end, _ in new.php.phpcs_segments(current, rules))
+            else:
+                old_ends = (old.php.coverage_bounds(start)[1],)
+                new_ends = (new.php.coverage_bounds(current)[1],)
+            previous_ends = old.end_lines(old_ends)
+            kept = {previous.get(end) for end in new.end_lines(new_ends)}
+            if not previous_ends - kept:
+                continue
+            old_scope = Context(covered=tuple(old.suppressed_code(prior, old_mark)))
+            new_scope = Context(covered=tuple(new.suppressed_code(index, mark)))
+            if not old_scope.fits(new_scope):
+                findings.append(LineEvidence(index + 1, (row,), mark[0]))
+    return findings
 
 
 # --- G6: CI (.gitlab-ci.yml) -------------------------------------------
@@ -959,6 +1051,11 @@ def describe_suppressions(group):
     return f"neue Unterdrückung ({kinds})"
 
 
+def describe_expanded_ranges(group):
+    kinds = ", ".join(sorted({line.label for line in group}))
+    return f"Unterdrückungsbereich erweitert ({kinds})"
+
+
 def line_message(path, group, describe, rule):
     limit = 10 if rule == "G8" else 20
     head = ",".join(str(line.number) for line in group[:limit])
@@ -1045,6 +1142,8 @@ PHPCS_ENABLE = re.compile(r"@?phpcs:enable(?![\w.])(.*)", re.IGNORECASE)
 PHPCS_DISABLE = re.compile(r"phpcs:disable(.*?)(?:\*/|$)")
 # PHPUnit wertet nur diese genaue Schreibweise als Bereichsende.
 COVERAGE_END = re.compile(r"//\s?@codeCoverageIgnoreEnd\s*")
+COVERAGE_START = re.compile(r"//\s?@codeCoverageIgnoreStart\s*")
+RANGE_START = re.compile(r"phpcs:disable(?![\w.])|@codeCoverageIgnoreStart")
 RANGE_MARKS = ("phpcs:disable", "phpcs:ignoreFile", "@codeCoverageIgnoreStart", "@codeCoverageIgnoreEnd")
 DECLARATION_MARKS = ("@codeCoverageIgnore", "@psalm-suppress")
 SKIP_CALL = re.compile(r"markTest(?:Skipped|Incomplete)\(")
@@ -1317,19 +1416,33 @@ class PhpSource:
             if keyword[1] == "try":
                 return self.rows(start, catch)
 
-    def phpcs_range(self, start, rules):
-        """Unterdrückter Code ab einer phpcs:disable-Marke bis zur vollständigen Freigabe."""
-        covered = []
+    def starts_range(self, position, kind):
+        for begin, end in self.comments:
+            if begin <= position < end:
+                if kind == "@codeCoverageIgnoreStart":
+                    return COVERAGE_START.fullmatch(self.text[begin:end]) is not None
+                line_start = max(begin, self.text.rfind("\n", begin, position) + 1)
+                return not self.text[line_start:position].strip(" \t\r/*#@")
+        return False
+
+    def phpcs_segments(self, start, rules):
+        """Teilbereiche bis zu den Freigaben der unterdrückten Sniffs."""
         restored = ()
         for position, enabled in self.enables:
             if position < start:
                 continue
-            covered += (Covered(row, rules, restored) for row in self.rows(start, position))
+            yield start, position, restored
             start = position
             restored += enabled
             if all(any(within(rule, parent) for parent in restored) for rule in rules):
-                return tuple(covered)
-        return (*covered, *(Covered(row, rules, restored) for row in self.rows(start, len(self.text))))
+                return
+        yield start, len(self.text), restored
+
+    def phpcs_range(self, start, rules):
+        """Unterdrückter Code ab einer phpcs:disable-Marke bis zur vollständigen Freigabe."""
+        return tuple(Covered(row, rules, restored)
+                     for begin, end, restored in self.phpcs_segments(start, rules)
+                     for row in self.rows(begin, end))
 
     @cached_property
     def enables(self):
@@ -1343,19 +1456,22 @@ class PhpSource:
                 start += len(line)
         return marks
 
-    def coverage_range(self, position):
-        """Unterdrückter Code des Bereichs, zu dem eine codeCoverageIgnore-Marke gehört."""
+    def coverage_bounds(self, position):
+        """Grenzen des Bereichs, zu dem eine codeCoverageIgnore-Marke gehört."""
         start = None
         for begin, end in self.comments:
             comment = self.text[begin:end]
             if COVERAGE_END.fullmatch(comment):
                 if end > position:
-                    return tuple(map(Covered, self.rows(position if start is None else start, begin)))
+                    return position if start is None else start, begin
                 start = None
             elif "@codeCoverageIgnoreStart" in comment and begin <= position and start is None:
                 # Der früheste Beginn zählt, denn ein weiterer könnte unwirksam sein.
                 start = begin
-        return tuple(map(Covered, self.rows(position if start is None else start, len(self.text))))
+        return position if start is None else start, len(self.text)
+
+    def coverage_range(self, position):
+        return tuple(map(Covered, self.rows(*self.coverage_bounds(position))))
 
 
 MAKE_TARGET = re.compile(r"([^\s#:=][^#:=]*?)\s*::?(?!:?=)")
@@ -1397,6 +1513,18 @@ class Lines:
 
     def is_range(self, index):
         return self.rule == "G5" and any(mark in self.raw[index] for mark in RANGE_MARKS)
+
+    def end_lines(self, positions):
+        return {bisect_right(self.starts, end) - 1 for end in positions if end < len(self.php.text)}
+
+    def range_rows(self):
+        """Freigaben auch nach geändertem Kommentartext wiedererkennen."""
+        rows = list(self.rows)
+        for position, rules in self.php.enables:
+            index = bisect_right(self.starts, position) - 1
+            code = self.php.rows(*self.starts[index:index + 2])
+            rows[index] = (code, tuple(sorted(set(rules))))
+        return rows
 
     def catch_context(self, index):
         # Wie viel der leere Block verschluckt, bestimmen auch das try und die vorherigen catch-Blöcke.
@@ -1533,12 +1661,14 @@ class Lines:
 
 
 def rule_covers(rule, path):
-    """Regeln, die Dateien auch ohne Vorgänger unter demselben Namen prüfen."""
+    """Geltungsbereich der Regeln, die Umbenennungen verfolgen."""
     name = os.path.basename(path)
     if is_excluded(path):
         return False
     return {
+        "G1": name in PHPS_CONFIGS,
         "G2": "baseline" in name and name.endswith((".neon", ".php")),
+        "G4": name in PHPUNIT_CONFIGS,
         "G5": name.endswith(".php"),
         "G6": name == ".gitlab-ci.yml",
         "G7": name.lower() == "makefile",
@@ -1621,13 +1751,8 @@ class CommitAttribution:
     def earlier_name(self, parent, commit, name, rule):
         if name is None or name in self.tree(parent, (name,)):
             return name
-        renames = os.fsdecode(git_checked(
-            self.project, "diff-tree", "-r", "-z", "-M", "--diff-filter=R", "--name-status", parent, commit,
-        )).split("\0")
-        for old, new in zip(renames[1::3], renames[2::3]):
-            if new == name:
-                return old if rule_covers(rule, old) else None
-        return None
+        old = git_renames(self.project, "diff-tree", "-r", parent, commit).get(name)
+        return old if old and rule_covers(rule, old) else None
 
     @lru_cache(maxsize=None)
     def names(self, rule):
@@ -1903,23 +2028,23 @@ def main() -> int:
         print(f"ok       keine Änderungen gegenüber {basis}")
         return 0
 
-    for path, _unv, before, after, added in items:
+    for path, before, after, added in items:
         name = os.path.basename(path)
         # Eine neu angelegte Konfiguration verschaerft; abgeschwaecht werden kann
         # nur, was es vorher schon gab. Die Baseline (G2) ist die Ausnahme: Eine
         # neue Baseline schiebt vorhandene Fehler unter den Teppich.
         existed = before != ""
-        if name in PHPS_CONFIGS and existed:
+        if rule_covers("G1", path) and existed:
             part_g1(path, before, after)
         if rule_covers("G2", path):
             part_g2(path, before, after)
         if name in PHPCS_CONFIGS:
             checked_phpcs.add(path)
             invalid += part_g3(project, base, path, xml_errors, reported_phpcs)
-        if name in PHPUNIT_CONFIGS and existed:
+        if rule_covers("G4", path) and existed:
             part_g4(path, before, after)
         if rule_covers("G5", path):
-            part_g5(path, after, added)
+            part_g5(path, before, after, added)
         if rule_covers("G8", path):
             part_g8(path, after, added)
         if rule_covers("G6", path):

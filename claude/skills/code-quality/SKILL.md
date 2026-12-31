@@ -209,14 +209,18 @@ Cache bzw. ein Hinweis, nie Rot. Läuft der php-Container, meldet `composer outd
 
 **Abgeschwächte Gates** (`gate-integrity`, seit 27.09.2026, **blockierend**): Vergleicht
 den Stand mit der Vergleichsbasis (`--base`, sonst automatisch). Befunde: gesenktes
-PHPStan-Level, mehr `ignoreErrors`/`excludePaths`, neue Einträge in einer Baseline, mehr
-Ausschlüsse, ausgetauschte Ausschlüsse oder weniger Regeln im phpcs-Regelwerk, mehr
+PHPStan-Level, mehr `ignoreErrors`/`excludePaths`, zusätzliche Fehler in einer
+NEON- oder PHP-Baseline, mehr Ausschlüsse, ausgetauschte Ausschlüsse oder weniger Regeln im phpcs-Regelwerk, mehr
 `<exclude>` in der PHPUnit-Konfiguration, neue `@phpstan-ignore`/`@psalm-suppress`/
 `phpcs:ignore`/`@codeCoverageIgnore`/
 `markTestSkipped`, `allow_failure: true` oder ein entfernter Prüf-Job in `.gitlab-ci.yml`,
 `|| true` in Make-Rezepten und neue leere `catch`-Blöcke in `src/`. Neu angelegte
-Konfigurationen ohne Vorgänger zählen nicht, eine neue Baseline schon. Platzhalter im
-neuen Code (`TODO`, `example.com`, `not implemented`) sind Hinweise. Eine Zeile
+Konfigurationen ohne Vorgänger zählen nicht, eine neue Baseline schon. Erkennt Git
+die Umbenennung einer PHPStan- oder PHPUnit-Konfiguration, wird sie mit dem
+Inhalt am vorherigen Pfad verglichen. Für `ignoreErrors` zählt auch ein
+Listeneintrag, dessen Strich allein auf der Zeile steht. In PHP-Baselines werden
+die literalen `count`-Werte der einzelnen Einträge ausgewertet, ohne PHP auszuführen.
+Platzhalter im neuen Code (`TODO`, `example.com`, `not implemented`) sind Hinweise. Eine Zeile
 `Guard-Ausnahme: <Grund>` in einer Commit-Nachricht stuft nur eindeutig diesem
 Commit zugeordnete Befunde zu Hinweisen herab. Der Grund muss nichtleer sein.
 Spätere Änderungen derselben Datei lassen die Ausnahme bestehen, solange der
@@ -237,7 +241,7 @@ Ausnahme nicht auf:
 | G2 | einzelne Baseline-Einträge mit ihrem `count` | neuer Eintrag, höherer `count` |
 | G3 | einzelne Ausschlüsse, Ignore-Muster, Severity-Angaben, Include-Muster und Regelreferenzen je Werkzeug | weiterer Ausschluss, weiteres Werkzeug, jedes entfernte oder ersetzte Include-Muster und jede entfernte Regel |
 | G4 | jedes Ziel in einem `<exclude>` mit Attributen und Testsuite | neues oder geändertes Ziel, andere oder umbenannte Testsuite |
-| G5 | Unterdrückungszeile und der Code, für den sie gilt (siehe unten) | geänderte Unterdrückungszeile, jede neue oder geänderte Codezeile im unterdrückten Code, geänderter Code vor `markTestSkipped()`, Verschieben in eine vorhandene Funktion |
+| G5 | Unterdrückungszeile und der Code, für den sie gilt (siehe unten) | geänderte Unterdrückungszeile, durch ein geändertes Bereichsende zusätzlich unterdrückter Code, jede neue oder geänderte Codezeile im unterdrückten Code, geänderter Code vor `markTestSkipped()`, Verschieben in eine vorhandene Funktion |
 | G6 | `allow_failure` mit Job und Bedingung, entfernte Prüf-Jobs einzeln | anderer oder umbenannter Job, geänderte Bedingung, weiterer entfernter Job |
 | G7 | vollständiges Kommando mit seinem Make-Ziel | geändertes Kommando, Verschieben zu einem vorhandenen Ziel |
 | G8 | Kopf des leeren `catch`-Blocks, sein `try` mit vorherigen `catch`-Blöcken und seine Funktion | geänderter Fehlertyp, jede Codeänderung im `try` oder in einem vorherigen `catch`, Verschieben in eine vorhandene Funktion |
@@ -251,6 +255,8 @@ vollständiger PHP-Parser. Unterstützt sind diese Formen:
   Freigaben einzelner Sniffs wie `phpcs:enable Generic.Files` zählen je Regel.
 - `@codeCoverageIgnoreStart`: bis `// @codeCoverageIgnoreEnd`, sonst bis zum
   Dateiende. `phpcs:ignoreFile` gilt für die ganze Datei.
+  Entfällt eine Endmarke oder wird sie unwirksam und ist dadurch mehr Code
+  unterdrückt, meldet G5 die Startzeile auch bei einer unveränderten Startmarke.
 - `@codeCoverageIgnore` und `@psalm-suppress` im Docblock: die folgende
   Anweisung oder Deklaration samt Rumpf und allen Folgezweigen (`else`,
   `elseif`, `catch`, `finally`, `while` nach `do`), auch ohne geschweifte Klammern
