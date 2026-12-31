@@ -33,8 +33,8 @@ Regeln:
     G9  Neue Abschaltungen in .ai/guard-profile.yml
     G10 Änderungen an CHANGELOG.md, docs/quality-report.md und unter docs/.guard/
 
-Ausnahme: Enthält ein Commit im Bereich <base>..HEAD eine Zeile
-`Guard-Ausnahme: …`, werden vergleichbare Befunde dieses Laufs zu Hinweisen.
+Ausnahme: Eine Zeile `Guard-Ausnahme: <Grund>` gilt für Befunde, die sich
+eindeutig dem Commit mit dieser Zeile zuordnen lassen.
 Fehler bei der Auswertung einer PHPCS-Konfiguration bleiben Befunde.
 
 Exit-Codes:
@@ -95,7 +95,7 @@ G8_PATTERNS = (
     (re.compile(r"not implemented", re.IGNORECASE), "not implemented"),
 )
 
-# (Typ, Meldung). „finding" wird als Befund ausgegeben, „ok"/"hint" als Hinweis.
+# (Typ, Meldung, für den Befund relevante Dateipfade).
 results = []
 profile = Profile("", "gate-integrity")
 exception_targets = {}
@@ -121,23 +121,22 @@ def _rid() -> str:
             pass
     return f"[{rid}] "
 
-def finding(msg: str) -> None:
-    msg = _rid() + msg
-    results.append(("finding", msg))
+def finding(msg: str, *paths: str) -> None:
+    results.append(("finding", _rid() + msg, paths))
 
 
 def note(msg: str) -> None:
-    results.append(("ok", msg))
+    results.append(("ok", msg, ()))
 
 
 def hint(msg: str) -> None:
     msg = _rid() + msg
-    results.append(("hint", msg))
+    results.append(("hint", msg, ()))
 
 
 def _none_since(snapshot: int) -> bool:
     """True, wenn seit snapshot kein Befund hinzugekommen ist."""
-    return all(t != "finding" for t, _ in results[snapshot:])
+    return all(t != "finding" for t, _, _ in results[snapshot:])
 
 
 # --- Git-/Datei-Hilfsfunktionen ----------------------------------------
@@ -269,15 +268,15 @@ def part_g1(project: str, base: str, rel: str, before: str, after: str) -> None:
     bl = extract_level(before)
     al = extract_level(after)
     if bl is not None and al is not None and al < bl:
-        finding(f"{rel}: PHPStan-Level von {bl} auf {al} gesenkt")
+        finding(f"{rel}: PHPStan-Level von {bl} auf {al} gesenkt", rel)
     bic = count_list_block(before, "ignoreErrors")
     aic = count_list_block(after, "ignoreErrors")
     if aic > bic:
-        finding(f"{rel}: {aic} ignoreErrors-Einträge (vorher {bic})")
+        finding(f"{rel}: {aic} ignoreErrors-Einträge (vorher {bic})", rel)
     bep = count_list_block(before, "excludePaths")
     aep = count_list_block(after, "excludePaths")
     if aep > bep:
-        finding(f"{rel}: {aep} excludePaths-Einträge (vorher {bep})")
+        finding(f"{rel}: {aep} excludePaths-Einträge (vorher {bep})", rel)
     if _none_since(snap):
         note(f"{rel}: PHPStan-Konfiguration nicht abgeschwächt")
 
@@ -300,7 +299,7 @@ def part_g2(rel: str, before: str, after: str) -> None:
     if at > bt:
         finding(
             f"{rel}: {at - bt} neue Fehler in die Baseline geschoben "
-            f"({bt} → {at})"
+            f"({bt} → {at})", rel,
         )
     if _none_since(snap):
         note(f"{rel}: Baseline nicht vergrößert ({at})")
@@ -497,6 +496,7 @@ def part_g3(project: str, base: str, rel: str, xml_errors, reported, before_rel=
         return 0
 
     predecessor = f" (bisher wirksam: {before_rel})" if before_rel else ""
+    paths = tuple(phpcs_candidates(os.path.dirname(rel))) if before_rel else (rel,)
     weakened = False
 
     def unreported(kind, details):
@@ -533,22 +533,22 @@ def part_g3(project: str, base: str, rel: str, xml_errors, reported, before_rel=
             message = f"{rel}: {ae} exclude-Pattern/-sniffs (vorher {be}){predecessor}"
         else:
             message = f"{rel}: PHPCS-Ausschlüsse ausgetauscht{predecessor}"
-        finding(message)
+        finding(message, *paths)
         targets = {pattern if tag == "exclude-pattern" and pattern else rel
                    for _, tag, _, pattern in added_excludes}
         exception_targets[_rid() + message] = sorted(targets)
     broadened = unreported("exclude", broadened)
     if broadened:
         message = f"{rel}: Geltungsbereich von PHPCS-Ausschlüssen erweitert{predecessor}"
-        finding(message)
+        finding(message, *paths)
         targets = {pattern if tag == "exclude-pattern" and pattern else rel
                    for _, tag, _, pattern in broadened}
         exception_targets[_rid() + message] = sorted(targets)
     if unreported("ignore", {(tool, pattern) for tool, patterns in new.ignores.items()
                              for pattern in patterns - old.ignores.get(tool, set())}):
-        finding(f"{rel}: <arg name=\"ignore\"> neu oder erweitert{predecessor}")
+        finding(f"{rel}: <arg name=\"ignore\"> neu oder erweitert{predecessor}", *paths)
     if unreported("severity", new.disabled - old.disabled):
-        finding(f"{rel}: <severity>0</severity> neu gesetzt{predecessor}")
+        finding(f"{rel}: <severity>0</severity> neu gesetzt{predecessor}", *paths)
     old_include_scopes = {(tool, entry[0]) for tool, entry in old.includes}
     new_include_scopes = {(tool, entry[0]) for tool, entry in new.includes}
     known_refs = {scope[-1] for scope in old.rules}
@@ -559,16 +559,16 @@ def part_g3(project: str, base: str, rel: str, xml_errors, reported, before_rel=
     })
     # Ein verschobenes Muster ist beides zugleich und zählt einmal.
     if removed_includes:
-        finding(f"{rel}: <include-pattern> entfernt oder geändert{predecessor}")
+        finding(f"{rel}: <include-pattern> entfernt oder geändert{predecessor}", *paths)
     elif first_includes:
         finding(f"{rel}: <include-pattern> schränkt eine Regel neu ein, "
-                f"die bisher ohne Muster aktiv sein konnte{predecessor}")
+                f"die bisher ohne Muster aktiv sein konnte{predecessor}", *paths)
     removed_rules = Counter({("-", scope): count for scope, count in (old.rules - new.rules).items()})
     added_rules = Counter({("+", scope): count for scope, count in (new.rules - old.rules).items()})
     if br > ar and unreported("rule", removed_rules):
-        finding(f"{rel}: <rule ref>-Eintrag entfernt ({br} → {ar}){predecessor}")
+        finding(f"{rel}: <rule ref>-Eintrag entfernt ({br} → {ar}){predecessor}", *paths)
     if removed_rules and added_rules and unreported("rule", removed_rules + added_rules):
-        finding(f"{rel}: <rule ref>-Eintrag ausgetauscht{predecessor}")
+        finding(f"{rel}: <rule ref>-Eintrag ausgetauscht{predecessor}", *paths)
     if not weakened:
         note(f"{rel}: phpcs-Regelwerk nicht abgeschwächt{predecessor}")
     return 0
@@ -583,7 +583,7 @@ def part_g4(rel: str, before: str, after: str) -> None:
     be = len(re.findall(r"<exclude\b", before))
     ae = len(re.findall(r"<exclude\b", after))
     if ae > be:
-        finding(f"{rel}: {ae} <exclude>-Einträge (vorher {be})")
+        finding(f"{rel}: {ae} <exclude>-Einträge (vorher {be})", rel)
     if _none_since(snap):
         note(f"{rel}: kein zusätzlicher <exclude>")
 
@@ -617,7 +617,7 @@ def part_g5(rel: str, after: str, added) -> None:
     head = ",".join(str(x) for x in shown)
     if rest:
         head += f", … und {rest} weitere"
-    finding(f"{rel}:{head}: neue Unterdrückung ({', '.join(sorted(kinds))})")
+    finding(f"{rel}:{head}: neue Unterdrückung ({', '.join(sorted(kinds))})", rel)
     if _none_since(snap):
         note(f"{rel}: keine neue Unterdrückung")
 
@@ -649,11 +649,11 @@ def part_g6(rel: str, before: str, after: str, added) -> None:
         if idx >= len(lines):
             continue
         if "allow_failure: true" in lines[idx]:
-            finding(f"{rel}:{ln}: allow_failure: true")
+            finding(f"{rel}:{ln}: allow_failure: true", rel)
     removed = parse_ci_jobs(before) - parse_ci_jobs(after)
     for name in sorted(removed):
         if any(k in name for k in CHECK_JOB_NAMES):
-            finding(f"{rel}: Prüf-Job \"{name}\" entfernt")
+            finding(f"{rel}: Prüf-Job \"{name}\" entfernt", rel)
     if _none_since(snap):
         note(f"{rel}: CI-Prüf-Jobs unverändert")
 
@@ -680,7 +680,7 @@ def part_g7(rel: str, after: str, added) -> None:
                 or "; true" in raw
                 or rest.startswith("-")
             ):
-                finding(f"{rel}:{ln}: Makefile-Rezept ignoriert Fehler ({raw.strip()})")
+                finding(f"{rel}:{ln}: Makefile-Rezept ignoriert Fehler ({raw.strip()})", rel)
     if _none_since(snap):
         note(f"{rel}: Makefile-Rezepte nicht fehlerignorierend")
 
@@ -743,7 +743,7 @@ def part_g8(rel: str, after: str, added) -> None:
         head = ",".join(str(x) for x in shown)
         if rest:
             head += f", … und {rest} weitere"
-        finding(f"{rel}:{head}: leerer catch-Block verschluckt den Fehler — behandeln, loggen oder weiterwerfen")
+        finding(f"{rel}:{head}: leerer catch-Block verschluckt den Fehler — behandeln, loggen oder weiterwerfen", rel)
 
     if not hinweis and not catch:
         note(f"{rel}: keine Platzhalter, keine leeren catch-Blöcke")
@@ -772,7 +772,7 @@ def part_g9(rel: str, before: str, after: str) -> None:
             if check in advisory:
                 hint(message + " (beratender Check)")
             else:
-                finding(message)
+                finding(message, rel)
     old_files = {repr(e) for e in entries(before, "dateien_aus") if isinstance(e, dict)}
     for entry in entries(after, "dateien_aus"):
         if isinstance(entry, dict) and repr(entry) not in old_files:
@@ -781,20 +781,103 @@ def part_g9(rel: str, before: str, after: str) -> None:
 
 # --- G10: Verbotene Pfade im Commit-Diff ---------------------------------
 
-def part_g10(project: str, base: str) -> None:
+def part_g10(project: str, base: str, head: str) -> None:
     global RULE
     RULE = "G10"
     # Ohne Rename-Erkennung bleiben alter und neuer Pfad für die Prüfung sichtbar.
     paths = git_run(project, [
-        "diff", "--name-only", "-z", "--no-renames", base, "HEAD", "--",
+        "diff", "--name-only", "-z", "--no-renames", base, head, "--",
         ":(glob)CHANGELOG.md", ":(glob)docs/quality-report.md", ":(glob)docs/.guard/**",
     ])
     for path in paths.rstrip("\0").split("\0"):
         if path:
             shown = path if path.isprintable() else repr(path)
             message = f"{shown}: verbotener Dateipfad im Commit-Diff"
-            finding(message)
+            finding(message, path)
             exception_targets[_rid() + message] = [path]
+
+
+# --- Zuordnung von Commit-Ausnahmen ------------------------------------
+
+def git_checked(project, *args):
+    return subprocess.check_output(["git", *args], cwd=project, stderr=subprocess.DEVNULL)
+
+
+def worktree_matches(project, paths, tree):
+    entries = {}
+    for entry in tree.split(b"\0"):
+        if entry:
+            metadata, path = entry.split(b"\t", 1)
+            mode, _, oid = metadata.split()
+            entries[os.fsdecode(path)] = (mode, oid)
+    for path in paths:
+        local = os.path.join(project, path)
+        expected = entries.get(path)
+        try:
+            mode = os.lstat(local).st_mode
+        except FileNotFoundError:
+            if expected is not None:
+                return False
+            continue
+        if expected is None or expected[0] not in (b"100644", b"100755") or not stat.S_ISREG(mode):
+            return False
+        # Rohdaten vergleichen: Git-Filter und der Index können Änderungen im
+        # Arbeitsbaum vor einem normalen Git-Diff verbergen.
+        with open(local, "rb") as file:
+            if file.read() != git_checked(project, "cat-file", "blob", expected[1].decode("ascii")):
+                return False
+    return True
+
+
+def commit_exception(project, base, head, paths, candidates, committed_only):
+    if not candidates or not paths:
+        return None
+
+    pathspec = [f":(literal){path}" for path in paths]
+
+    def tree(rev):
+        return git_checked(project, "ls-tree", "-z", rev, "--", *pathspec)
+
+    try:
+        cause = None
+        inherited = []
+        history = git_checked(project, "log", "--full-history", "--no-show-signature", "--format=%H %P",
+                              f"{base}..{head}", "--", *pathspec)
+        for line in history.decode("ascii").splitlines():
+            commit, *parents = line.split()
+            after = tree(commit)
+            before = [tree(parent) for parent in parents]
+            # Ein Merge, der alle relevanten Dateien von einem Elterncommit
+            # übernimmt, erzeugt dafür keinen eigenen Befund.
+            if after in before:
+                if len(parents) > 1:
+                    inherited.extend((state, parent) for state, parent in zip(before, parents)
+                                     if state == after)
+                continue
+            if len(parents) != 1 or commit not in candidates or cause is not None:
+                return None
+            cause = (commit, before[0], after)
+
+        if cause is None:
+            return None
+        commit, before, after = cause
+        if before != tree(base) or after != tree(head):
+            return None
+        for state, parent in inherited:
+            if state == after:
+                git_checked(project, "merge-base", "--is-ancestor", commit, parent)
+        if not committed_only and not worktree_matches(project, paths, after):
+            return None
+
+        message = git_checked(project, "show", "-s", "--no-notes", "--no-show-signature", "--format=%B", commit)
+        marker = "Guard-Ausnahme:"
+        if any(line.startswith(marker) and line[len(marker):].strip()
+               for line in message.decode("utf-8", errors="replace").splitlines()):
+            return commit
+    except (OSError, subprocess.SubprocessError, ValueError):
+        # Ohne vollständigen Nachweis bleibt der bestehende Befund blockierend.
+        return None
+    return None
 
 
 # --- Hauptprogramm ------------------------------------------------------
@@ -834,19 +917,17 @@ def main() -> int:
         )
         return 77
 
-    base_out = git_run(project, ["merge-base", basis, "HEAD"]).strip()
+    head = git_run(project, ["rev-parse", "--verify", "HEAD"]).strip()
+    base_out = git_run(project, ["merge-base", basis, head]).strip()
     if not base_out:
         print("merge-base nicht bestimmbar — nicht messbar.", file=sys.stderr)
         return 77
     base = base_out
 
-    # Guard-Ausnahme im Commitverlauf?
-    log = git_run(project, ["log", "--format=%B", f"{base}..HEAD"])
-    exception_line = None
-    for line in log.splitlines():
-        if line.startswith("Guard-Ausnahme:"):
-            exception_line = line
-            break
+    candidates = set(git_run(project, [
+        "log", "--no-notes", "--no-show-signature", "--format=%H",
+        "--grep=^Guard-Ausnahme:", f"{base}..{head}",
+    ]).splitlines())
 
     items = collect_changed(project, base)
     # Bei einer erkannten Umbenennung kann im normalen Diff nur das Ziel
@@ -860,7 +941,7 @@ def main() -> int:
     xml_errors = set()
     reported_phpcs = {}
     invalid = profile.initial()
-    part_g10(project, base)
+    part_g10(project, base, head)
     if not items and not results and not phpcs_paths:
         if invalid:
             return 1
@@ -900,21 +981,21 @@ def main() -> int:
     )
     nfind = invalid
 
-    if exception_line is not None:
-        print(f"Hinweis  Guard-Ausnahme gefunden: {exception_line}")
-        for typ, msg in results:
-            if typ == "finding":
-                print(f"Hinweis  {msg} (Guard-Ausnahme im Commit begründet)")
-            elif typ == "ok":
-                print(f"ok       {msg}")
-            else:
-                print(f"Hinweis  {msg}")
-        return 1 if invalid else 0
-
-    for typ, msg in results:
+    commit_exceptions = {}
+    for typ, msg, paths in results:
         if typ == "finding":
             match = re.match(r"\[gate-integrity/(G\d+)\] ([^:]+):", msg)
             key = match.group(1) if match else ""
+            committed_only = key == "G10"
+            scope = (paths, committed_only)
+            if scope not in commit_exceptions:
+                commit_exceptions[scope] = commit_exception(
+                    project, base, head, paths, candidates, committed_only,
+                )
+            commit = commit_exceptions[scope]
+            if commit:
+                print(f"Hinweis  {msg} (Guard-Ausnahme in Commit {commit[:12]} begründet)")
+                continue
             targets = exception_targets.get(msg, [match.group(2) if match else ""])
             reasons = []
             expired = []

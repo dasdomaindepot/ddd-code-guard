@@ -217,7 +217,12 @@ Ausschlüsse, ausgetauschte Ausschlüsse oder weniger Regeln im phpcs-Regelwerk,
 `|| true` in Make-Rezepten und neue leere `catch`-Blöcke in `src/`. Neu angelegte
 Konfigurationen ohne Vorgänger zählen nicht, eine neue Baseline schon. Platzhalter im
 neuen Code (`TODO`, `example.com`, `not implemented`) sind Hinweise. Eine Zeile
-`Guard-Ausnahme: <Grund>` in einer Commit-Nachricht macht Vergleichsbefunde zu Hinweisen.
+`Guard-Ausnahme: <Grund>` in einer Commit-Nachricht stuft nur eindeutig diesem
+Commit zugeordnete Befunde zu Hinweisen herab. Der Grund muss nichtleer sein.
+Dazu muss der Commit den relevanten Dateistand von der Vergleichsbasis bis zum
+geprüften Stand allein erklären. Änderungen weiterer Commits an denselben
+relevanten Dateien oder lokale Abweichungen lassen den Befund bestehen.
+Bei G10 zählt ausschließlich der Commit-Stand.
 Einzeln fahrbar: `bin/check-gate-integrity . origin/main`.
 
 G3 liest PHPCS-Konfigurationen als XML und vergleicht Ausschlüsse samt

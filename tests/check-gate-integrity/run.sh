@@ -179,6 +179,13 @@ git -C "$d" commit -qm "Guard-Ausgabe aufnehmen"
 run_script "$d" HEAD^
 expect 1 "BEFUND   [gate-integrity/G10] docs/.guard/results.json:" "1 Befund(e)."
 
+writef "$d" "CHANGELOG.md" "Bewusst geändert\n"
+commit_base "$d" "Guard-Ausnahme: Änderungsprotokoll übernehmen"
+writef "$d" "CHANGELOG.md" "Weiterer lokaler Inhalt\n"
+run_script "$d" HEAD~2
+expect 1 "Hinweis  [gate-integrity/G10] CHANGELOG.md:" \
+    "BEFUND   [gate-integrity/G10] docs/.guard/results.json:" "1 Befund(e)."
+
 # --- G1: level 8 → 6 gesenkt ---
 d="$(new_repo)"
 writef "$d" "phpstan.neon" "parameters:\n    level: 8\n"
@@ -769,6 +776,7 @@ expect 1 "|| true"
 # --- Ausnahme: G1-Senkung, aber Commit mit Guard-Ausnahme ---
 d="$(new_repo)"
 writef "$d" "phpstan.neon" "parameters:\n    level: 8\n"
+writef "$d" "phpunit.xml" "<phpunit><testsuites><testsuite/></testsuites></phpunit>\n"
 commit_base "$d" "Basis"
 git -C "$d" checkout -q -b feature
 writef "$d" "phpstan.neon" "parameters:\n    level: 6\n"
@@ -777,6 +785,64 @@ git -C "$d" commit -q -m "Guard-Ausnahme: Level vorübergehend für Migration"
 run_script "$d" main
 expect 0 "Guard-Ausnahme"
 expect_not 0 "BEFUND"
+
+# --- Ausnahme: ein weiterer Commit im Vergleich bleibt separat prüfbar ---
+writef "$d" "phpunit.xml" "<phpunit><testsuites><testsuite><exclude>tests/</exclude></testsuite></testsuites></phpunit>\n"
+commit_base "$d" "Testverzeichnis ausschließen"
+run_script "$d" main
+expect 1 "Hinweis  [gate-integrity/G1] phpstan.neon:" \
+    "BEFUND   [gate-integrity/G4] phpunit.xml:" "1 Befund(e)."
+expect_not 1 "BEFUND   [gate-integrity/G1]"
+
+# Eine zusammengeführte Ausnahme gilt weiterhin nur für ihre eigene Änderung.
+base="$(git -C "$d" rev-parse main)"
+git -C "$d" checkout -q main
+writef "$d" "README.md" "Unabhängige Änderung\n"
+commit_base "$d" "Dokumentation ergänzen"
+git -C "$d" merge -q --no-ff feature -m "Änderungen zusammenführen"
+run_script "$d" HEAD^
+expect 1 "Hinweis  [gate-integrity/G1] phpstan.neon:" \
+    "BEFUND   [gate-integrity/G4] phpunit.xml:" "1 Befund(e)."
+
+# Mehrere Änderungen am selben Aggregat lassen sich keinem Commit zuordnen.
+git -C "$d" checkout -q feature
+writef "$d" "phpstan.neon" "parameters:\n    level: 4\n"
+git -C "$d" add phpstan.neon
+run_script "$d" "$base"
+expect 1 "BEFUND   [gate-integrity/G1] phpstan.neon:" "von 8 auf 4 gesenkt"
+commit_base "$d" "Level weiter senken"
+run_script "$d" "$base"
+expect 1 "BEFUND   [gate-integrity/G1] phpstan.neon:" "von 8 auf 4 gesenkt"
+
+# Auch dieselbe Änderung kann nach einem Rücksetzen nicht die alte Zeile erben.
+git -C "$d" checkout -q -b reapplied feature~2
+git -C "$d" revert --no-edit HEAD >/dev/null
+writef "$d" "phpstan.neon" "parameters:\n    level: 6\n"
+commit_base "$d" "Level erneut senken"
+run_script "$d" "$base"
+expect 1 "BEFUND   [gate-integrity/G1] phpstan.neon:" "1 Befund(e)."
+
+# Schlägt die Zuordnung für eine Datei fehl, laufen die übrigen Befunde weiter.
+git -C "$d" checkout -q -b history-error "$base"
+writef "$d" "phpstan.neon" "parameters:\n    level: 6\n"
+writef "$d" "phpunit.xml" "<phpunit><exclude>tests/</exclude></phpunit>\n"
+commit_base "$d" "Guard-Ausnahme: Änderungen für Migration"
+writef "$FIXTURES" git-mock/git '#!/usr/bin/env bash\nif [[ "$1 $2" == "log --full-history" && "${*: -1}" == ":(literal)phpstan.neon" ]]; then\n    exit 128\nfi\nexec "$GATE_REAL_GIT" "$@"\n'
+chmod +x "$FIXTURES/git-mock/git"
+GATE_REAL_GIT="$(command -v git)" PATH="$FIXTURES/git-mock:$PATH" run_script "$d" "$base"
+expect 1 "BEFUND   [gate-integrity/G1] phpstan.neon:" \
+    "Hinweis  [gate-integrity/G4] phpunit.xml:" "1 Befund(e)."
+expect_not 1 "Traceback" "BEFUND   [gate-integrity/G4]"
+
+# Eine leere Begründung und eine Ausnahme in einem leeren Commit gelten nicht.
+git -C "$d" checkout -q -b unrelated feature~3
+writef "$d" "phpstan.neon" "parameters:\n    level: 6\n"
+commit_base "$d" "Guard-Ausnahme:"
+git -C "$d" commit -q --allow-empty -m "Guard-Ausnahme: Unabhängige Begründung"
+git -C "$d" notes add -m "Guard-Ausnahme: Nur eine Git-Notiz" HEAD^
+run_script "$d" "$base"
+expect 1 "BEFUND   [gate-integrity/G1] phpstan.neon:" "1 Befund(e)."
+expect_not 1 "Nur eine Git-Notiz"
 
 # --- neu angelegtes phpcs-Regelwerk mit Ausschluessen ist keine Abschwaechung ---
 d="$(new_repo)"

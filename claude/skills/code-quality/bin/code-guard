@@ -743,7 +743,8 @@ CHECK_DEFS=(
 # Pruefungen abschwaechen statt Fehler zu beheben -- gesenktes PHPStan-Level,
 # neue ignoreErrors/Baseline-Eintraege, neue Unterdrueckungen im Code, entfernte
 # Pruef-Jobs, "|| true" im Makefile, leere catch-Bloecke. Eine Zeile
-# "Guard-Ausnahme: <Grund>" in einer Commit-Nachricht macht daraus Hinweise.
+# "Guard-Ausnahme: <Grund>" stuft nur eindeutig vom selben Commit verursachte
+# Befunde zu Hinweisen herab.
 #
 # error-visibility (seit 1.19.0) blockiert fuer neuen Code: catch-Bloecke, die
 # Fehler an Sentry/Bugsink vorbei verschlucken (echo/die/var_dump, Stacktrace an
