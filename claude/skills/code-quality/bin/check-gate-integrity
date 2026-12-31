@@ -194,7 +194,7 @@ def is_excluded(path: str) -> bool:
 
 def added_from_diff(project: str, base: str, path: str):
     """Zeilennummern (1-gezählt, nachher) der+hinzugefügten Zeilen eines Diffs."""
-    out = git_run(project, ["diff", "-U0", base, "--", path])
+    out = git_run(project, ["diff", "-U0", base, "--", f":(literal){path}"])
     added = []
     cur = None
     for line in out.splitlines():
@@ -212,23 +212,26 @@ def added_from_diff(project: str, base: str, path: str):
     return added
 
 
+def git_paths(project: str, *args):
+    # Textmodus würde unter anderem CR und CRLF im Pfad umwandeln.
+    return [os.fsdecode(path) for path in git_checked(project, *args).split(b"\0") if path]
+
+
 def collect_changed(project: str, base: str):
     """Relative Pfade der Änderungen: Diff gegen base + unversionierte Dateien.
 
     Tupel (pfad, unversioniert, vorher_text, nachher_text, zeilen_hinzugefgt).
     """
-    diff_names = git_run(project, ["diff", "--name-only", base])
-    unversioned = git_run(project, ["ls-files", "--others", "--exclude-standard"])
+    diff_names = git_paths(project, "diff", "--name-only", "-z", base, "--")
+    unversioned = git_paths(project, "ls-files", "--others", "--exclude-standard", "-z")
 
     entries = {}
-    for line in diff_names.splitlines():
-        p = line.strip()
-        if p and not is_excluded(p):
-            entries[p] = False
-    for line in unversioned.splitlines():
-        p = line.strip()
-        if p and not is_excluded(p):
-            entries[p] = True
+    for path in diff_names:
+        if not is_excluded(path):
+            entries[path] = False
+    for path in unversioned:
+        if not is_excluded(path):
+            entries[path] = True
 
     items = []
     for path, unv in entries.items():
@@ -1877,14 +1880,18 @@ def main() -> int:
         "--grep=^Guard-Ausnahme:", f"{base}..{head}",
     ).decode("ascii").splitlines()))
 
-    items = collect_changed(project, base)
-    # Bei einer erkannten Umbenennung kann im normalen Diff nur das Ziel
-    # stehen. G3 braucht auch den Quellpfad für die Suche nach dem Vorgänger.
-    removed_phpcs = git_run(project, [
-        "diff", "--no-renames", "--diff-filter=D", "--name-only", "-z", base, "--",
-        *(f":(glob)**/{name}" for name in PHPCS_CONFIGS),
-    ])
-    phpcs_paths = {path for path in removed_phpcs.split("\0") if path and not is_excluded(path)}
+    try:
+        items = collect_changed(project, base)
+        # Bei einer erkannten Umbenennung kann im normalen Diff nur das Ziel
+        # stehen. G3 braucht auch den Quellpfad für die Suche nach dem Vorgänger.
+        removed_phpcs = git_paths(
+            project, "diff", "--no-renames", "--diff-filter=D", "--name-only", "-z", base, "--",
+            *(f":(glob)**/{name}" for name in PHPCS_CONFIGS),
+        )
+    except UnprovenException as error:
+        print(f"Geänderte Pfade nicht ermittelbar: {error}", file=sys.stderr)
+        return 2
+    phpcs_paths = {path for path in removed_phpcs if not is_excluded(path)}
     checked_phpcs = set()
     xml_errors = set()
     reported_phpcs = {}

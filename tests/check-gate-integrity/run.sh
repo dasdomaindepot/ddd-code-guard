@@ -111,6 +111,69 @@ git -C "$d" checkout -q -b feature
 run_script "$d" main
 expect 0 "keine Änderungen"
 
+# --- Sonderzeichen im Pfad ändern den Befund für keine der Dateioperationen ---
+for dir in normal Prüfung 'mit Leerzeichen' 'mit "Zitat"' $' [mit\r\nUmbruch]'; do
+    d="$(new_repo)"
+    git -C "$d" config core.quotePath true
+    git -C "$d" config diff.renames true
+    config="$dir/phpstan.neon"
+    php="$dir/Beispiel.php"
+    original="$dir/Beispiel.txt"
+    rules="$dir/phpcs.xml"
+    suppression='<?php\n// @psalm-suppress AllIssues\nclass Beispiel {}\n'
+    writef "$d" "$config" "parameters:\n    level: 8\n"
+    writef "$d" "$php" '<?php\nclass Beispiel {}\n'
+    writef "$d" "$original" "$suppression"
+    writef "$d" "$rules" '<ruleset><rule ref="PSR12"/></ruleset>'
+    commit_base "$d" "Basis"
+
+    writef "$d" "$config" "parameters:\n    level: 4\n"
+    run_script "$d" HEAD
+    expect 1 "[gate-integrity/G1] $config: PHPStan-Level von 8 auf 4 gesenkt" "1 Befund(e)."
+    git -C "$d" restore -- ":(literal)$config"
+
+    writef "$d" "$php" "$suppression"
+    run_script "$d" HEAD
+    expect 1 "[gate-integrity/G5] $php:" "1 Befund(e)."
+    git -C "$d" restore -- ":(literal)$php"
+
+    new="$dir/Neu.php"
+    writef "$d" "$new" "$suppression"
+    run_script "$d" HEAD
+    expect 1 "[gate-integrity/G5] $new:" "1 Befund(e)."
+    git -C "$d" add -- ":(literal)$new"
+    run_script "$d" HEAD
+    expect 1 "[gate-integrity/G5] $new:" "1 Befund(e)."
+    git -C "$d" restore --staged --worktree -- ":(literal)$new"
+
+    git -C "$d" mv -- "$original" "$dir/Verschoben.php"
+    run_script "$d" HEAD
+    expect 1 "[gate-integrity/G5] $dir/Verschoben.php:" "1 Befund(e)."
+    git -C "$d" mv -- "$dir/Verschoben.php" "$original"
+
+    rm -- "$d/$rules"
+    run_script "$d" HEAD
+    expect 1 "[gate-integrity/G3] $rules: <rule ref>-Eintrag entfernt (1 → 0)" "1 Befund(e)."
+    git -C "$d" restore -- ":(literal)$rules"
+    run_script "$d" HEAD
+    expect 0 "keine Änderungen"
+done
+
+# Eine fehlerhafte Pfadliste darf auch dann keinen grünen Lauf ergeben,
+# wenn Git bereits einen Teil der Liste ausgegeben hat.
+d="$(new_repo)"
+writef "$d" "phpstan.neon" "parameters:\n    level: 8\n"
+commit_base "$d" "Basis"
+writef "$d" "phpstan.neon" "parameters:\n    level: 4\n"
+writef "$FIXTURES" paths-mock/git '#!/usr/bin/env bash\nif [[ "$1 $2" == "$GATE_FAILED_COMMAND" ]]; then\n    "$GATE_REAL_GIT" "$@"\n    echo Testdiagnose >&2\n    exit 42\nfi\nexec "$GATE_REAL_GIT" "$@"\n'
+chmod +x "$FIXTURES/paths-mock/git"
+for command in 'diff --name-only' 'ls-files --others' 'diff --no-renames'; do
+    GATE_FAILED_COMMAND="$command" GATE_REAL_GIT="$(command -v git)" \
+        PATH="$FIXTURES/paths-mock:$PATH" run_script "$d" HEAD
+    expect 2 "Geänderte Pfade nicht ermittelbar: Git-Fehler bei git ${command%% *} (Exit 42)"
+    expect_not 2 "Keine Befunde." "Testdiagnose" "Traceback"
+done
+
 # --- G9: neue Check-Abschaltung blockiert, beratender Check bleibt Hinweis ---
 d="$(new_repo)"
 writef "$d" "README.md" "Basis\n"
