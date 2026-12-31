@@ -50,11 +50,13 @@ import re
 import stat
 import subprocess
 import sys
-from bisect import bisect_left, bisect_right
+from bisect import bisect_right
 from collections import Counter
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
+from fnmatch import fnmatchcase
 from functools import cached_property, lru_cache
+from itertools import combinations, product
 from xml.etree import ElementTree
 
 try:
@@ -281,7 +283,7 @@ def list_block(text: str, key: str):
     """Nichtleere Einträge und Unterzeilen im Block des Schlüssels."""
     lines = text.splitlines()
     for i, line in enumerate(lines):
-        if re.match(rf"^\s*{re.escape(key)}:\s*$", line):
+        if re.match(rf"^\s*{re.escape(key)}:\s*(?:#.*)?$", line):
             indent = len(line) - len(line.lstrip())
             block = []
             for nl in lines[i + 1:]:
@@ -290,7 +292,8 @@ def list_block(text: str, key: str):
                 if nl.lstrip().startswith("#"):
                     continue
                 nindent = len(nl) - len(nl.lstrip())
-                if nindent <= indent:
+                # Die Striche einer Liste dürfen auf der Einrückung ihres Schlüssels stehen.
+                if nindent < indent or (nindent == indent and not re.match(r"\s*-(?:\s|$)", nl)):
                     break
                 block.append(nl[indent:])
             return tuple(block)
@@ -306,7 +309,7 @@ def count_list_block(text: str, key: str) -> int:
 UNLIMITED = 10 ** 9
 
 
-def neon_entries(rows, uncounted=False):
+def neon_entries(rows):
     """Listeneinträge mit Gewicht, unabhängig von Reihenfolge und Einrückungstiefe.
 
     Verschachtelte Listen (etwa paths) zählen je Element, damit ein entferntes
@@ -329,13 +332,9 @@ def neon_entries(rows, uncounted=False):
                 core.append(row)
                 label = row
         key = (section, tuple(sorted(core)))
-        if uncounted:
-            if count_value is None:
-                entries[key] += 1
-        else:
-            entries[key] += UNLIMITED if count_value is None else count_value
-            for element in nested:
-                entries[key, element] += 1
+        entries[key] += UNLIMITED if count_value is None else count_value
+        for element in nested:
+            entries[key, element] += 1
         item.clear()
 
     for line in rows:
@@ -385,10 +384,156 @@ def part_g1(rel: str, before: str, after: str) -> None:
 
 # --- G2: PHPStan-Baseline ----------------------------------------------
 
-PHP_BASELINE_FIELD = re.compile(r"""\s*(['"])(message|rawMessage|identifier|count|path)\1\s*=>""")
+# Listenfelder eines Eintrags und das Feld, dem jedes ihrer Elemente entspricht.
+LIST_FIELDS = {"messages": "message", "rawMessages": "rawMessage", "identifiers": "identifier", "paths": "path"}
+SELECTOR_FIELDS = {"message", "rawMessage", "identifier", "messages", "rawMessages", "identifiers"}
+UNREADABLE = "nicht auswertbar"
+
 PHP_ARRAY_OPENING = re.compile(r"\[|\barray\s*\(", re.IGNORECASE)
 PHP_FIELD_SEPARATOR = re.compile(r"[,([{]")
-PHP_IGNORE_ERRORS = re.compile(r"""(?:(['"])ignoreErrors\1|\$ignoreErrors(?P<append>\s*\[\s*\])?)\s*(?P<op>=>|=(?!=))\s*""")
+PHP_VALUE_END = re.compile(r"[,;()\[\]{}]")
+PHP_STRING = re.compile(r"""'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*\"""", re.DOTALL)
+PHP_KEY = re.compile(rf"""\s*(?:(?P<text>{PHP_STRING.pattern})|[^\s'"=>,()\[\]{{}}]+)\s*=>""", re.DOTALL)
+PHP_SPACE = re.compile(rf"(?P<text>{PHP_STRING.pattern})|\s+", re.DOTALL)
+
+# Token wie im Lexer von nette/neon.
+NEON_TOKEN = re.compile(r"""
+    (?P<text>'''\n(?:.*?\n)?[\t ]*'''|\"\"\"\n(?:.*?\n)?[\t ]*\"\"\"|'(?:''|[^'\n])*'|"(?:\\.|[^"\\\n])*")
+    |(?P<literal>(?:[^#"',:=\[\]{}()\n\t `-]|(?<!["'])[:-][^"',=\[\]{}()\n\t ])
+        (?:[^,:=\]})(\n\t ]+|:(?![\n\t ,\]})]|\Z)|[\t ]+[^#,:=\]})(\n\t ])*)
+    |(?P<mark>[,:=\[\]{}()-])
+    |(?P<space>\#[^\n]*|[\t ]+)
+    |(?P<newline>\n)
+""", re.DOTALL | re.VERBOSE)
+
+
+def unquote(text, php):
+    """Inhalt einer Zeichenkette aus PHP oder NEON."""
+    quote, body = text[0], text[1:-1]
+    if not php and text.startswith(quote * 3 + "\n"):
+        return "\n".join(line.strip() for line in text[3:-3].strip().splitlines())
+    if quote == "'":
+        return re.sub(r"\\([\\'])", r"\1", body) if php else body.replace("''", "'")
+    known = {"n": "\n", "t": "\t", "r": "\r", '"': '"', "\\": "\\", "$": "$", "/": "/"}
+    return re.sub(r"\\(.)", lambda match: known.get(match[1], match[0]), body, flags=re.DOTALL)
+
+
+class NeonReader:
+    """Liest Listen, Zuordnungen und Werte aus NEON. Listen haben fortlaufende Zahlen als Schlüssel."""
+
+    def __init__(self, text):
+        self.tokens = []
+        position = line = 0
+        fresh = True
+        while position < len(text):
+            match = NEON_TOKEN.match(text, position)
+            if not match:
+                raise UnclearScope
+            kind = match.lastgroup
+            if kind == "newline":
+                fresh, line = True, match.end()
+            elif kind != "space":
+                self.tokens.append((kind, match[0], fresh, position - line))
+                fresh = False
+            position = match.end()
+        self.tokens.append(("end", "", True, -1))
+        self.next = 0
+
+    @property
+    def token(self):
+        return self.tokens[self.next]
+
+    def is_mark(self, marks):
+        kind, text, _, _ = self.token
+        return kind == "mark" and text in marks
+
+    def take(self):
+        token = self.token
+        self.next += 1
+        return token
+
+    def read(self):
+        value = self.block(0) if self.token[0] != "end" else None
+        if self.token[0] != "end":
+            raise UnclearScope
+        return value
+
+    def block(self, floor, dashes=False):
+        """Block ab Spalte floor. Mit dashes endet er an der ersten Zeile ohne Listenstrich."""
+        items = {}
+        while True:
+            _, _, _, column = self.token
+            if self.is_mark("-"):
+                self.take()
+                items[len(items)] = self.nested(column, False)
+            else:
+                value = self.value()
+                if not self.is_mark(":="):
+                    if items:
+                        raise UnclearScope
+                    return value
+                self.take()
+                items[str(value)] = self.nested(column, True)
+            _, _, fresh, column = self.token
+            if not fresh:
+                raise UnclearScope
+            if column < floor or (dashes and not self.is_mark("-")):
+                return items
+
+    def nested(self, column, key):
+        """Wert hinter einem Listenstrich oder Schlüssel in der Spalte column."""
+        _, _, fresh, start = self.token
+        if not fresh or start > column:
+            return self.block(column + 1)
+        if key and start == column and self.is_mark("-"):
+            return self.block(column, dashes=True)
+        return None
+
+    def value(self):
+        kind, text, _, _ = self.take()
+        if kind == "text":
+            return unquote(text, False)
+        if kind == "mark" and text in "[{(":
+            return self.group({"[": "]", "{": "}", "(": ")"}[text])
+        if kind != "literal":
+            raise UnclearScope
+        while self.is_mark("(") and not self.token[2]:
+            self.take()
+            text += repr(self.group(")"))
+        return text
+
+    def group(self, closing):
+        items = {}
+        while not self.is_mark(closing):
+            if self.is_mark(","):
+                self.take()
+                continue
+            value, key = self.value(), len(items)
+            if self.is_mark(":="):
+                self.take()
+                key = str(value)
+                value = None if self.is_mark("," + closing) else self.value()
+            items[key] = value
+        self.take()
+        return items
+
+
+def neon_ignore_errors(text):
+    """Einträge unter ignoreErrors oder aus einer Liste als Wurzel."""
+    root = NeonReader(text.lstrip("\ufeff")).read()
+    if isinstance(root, dict) and 0 in root:
+        yield from root.values()
+        return
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        for key, value in node.items() if isinstance(node, dict) else ():
+            if str(key).rstrip("!") != "ignoreErrors":
+                pending.append(value)
+            elif isinstance(value, dict):
+                yield from value.values()
+            elif value is not None:
+                yield value
 
 
 def php_array_elements(php, begin, end):
@@ -403,99 +548,179 @@ def php_array_elements(php, begin, end):
     yield begin, end
 
 
-def php_baseline_entries(text):
-    """Liest Einträge und ihre literale Trefferzahl, ohne PHP auszuführen."""
+def php_span(php, begin, end):
+    """Grenzen ohne umgebenden Leerraum und Kommentare."""
+    value = php.bare[begin:end]
+    begin += len(value) - len(value.lstrip())
+    return begin, begin + len(value.strip())
+
+
+def php_array_span(php, begin, end):
+    """Inhalt, wenn der Ausschnitt genau ein Array-Literal ist, sonst None."""
+    array = PHP_ARRAY_OPENING.match(php.code, begin, end)
+    if array and php.pairs[array.end() - 1] == end - 1:
+        return array.end(), end - 1
+    return None
+
+
+def php_items(php, begin, end):
+    """Schlüssel und Wertgrenzen je Array-Element."""
+    for start, stop in php_array_elements(php, begin, end):
+        key = PHP_KEY.match(php.bare, start, stop)
+        start, stop = php_span(php, key.end() if key else start, stop)
+        if start < stop:
+            yield unquote(key["text"], True) if key and key["text"] else None, start, stop
+
+
+def php_value(php, begin, end):
+    """Literale als Wert, alles andere als Text ohne Leerraum. PHP wird nicht ausgeführt."""
+    array = php_array_span(php, begin, end)
+    if array:
+        items = {}
+        for key, start, stop in php_items(php, *array):
+            items[len(items) if key is None else key] = php_value(php, start, stop)
+        return items
+    text = php.bare[begin:end]
+    if PHP_STRING.fullmatch(text) and (text[0] == "'" or not re.search(r"(?<!\\)\$", text)):
+        return unquote(text, True)
+    text = PHP_SPACE.sub(lambda match: match["text"] or "", text)
+    directory, _, path = text.partition(".")
+    if directory == "__DIR__" and PHP_STRING.fullmatch(path):
+        return directory + unquote(path, True)
+    return text
+
+
+def php_value_end(php, position):
+    while mark := PHP_VALUE_END.search(php.code, position):
+        if mark[0] not in "([{":
+            return mark.start()
+        position = php.pairs[mark.start()] + 1
+    return len(php.code)
+
+
+def php_ignore_errors(text):
+    """Einträge aus ignoreErrors und aus Arrays mit deren Feldern, ohne PHP auszuführen."""
     php = PhpSource(text)
-    try:
-        pairs = php.pairs
-    except UnclearScope:
-        yield (php.bare.strip(),), None
+    if "ignoreErrors" not in php.bare:
         return
-    parsed = set()
+    entries = {}
     for array in PHP_ARRAY_OPENING.finditer(php.code):
-        begin = array.end()
-        end = pairs[begin - 1]
-        fields = {}
-        for begin, stop in php_array_elements(php, begin, end):
-            field = PHP_BASELINE_FIELD.match(php.bare, begin, stop)
-            if field:
-                fields[field[2]] = php.bare[field.end():stop].strip()
-        if {"message", "rawMessage", "identifier"} & fields.keys():
-            parsed.add(array.start())
-            path = re.sub(r"^__DIR__\s*\.\s*", "__DIR__.", fields.get("path", ""))
-            key = fields.get("message"), fields.get("rawMessage"), fields.get("identifier"), path
-            value = fields.get("count", "")
-            try:
-                count = int(value) if re.fullmatch(r"[0-9]+", value) else None
-            except ValueError:
-                count = None
-            yield key, count
-    for assignment in PHP_IGNORE_ERRORS.finditer(php.bare):
-        if php.code[assignment.start("op")] != "=":
+        begin, end = array.end(), php.pairs[array.end() - 1]
+        if SELECTOR_FIELDS & {key for key, _, _ in php_items(php, begin, end)}:
+            entries[array.start()] = end + 1
+    # Die Liste kann auch in einer Variablen entstehen, die ignoreErrors zugewiesen wird.
+    pending, names = ["ignoreErrors"], set()
+    while pending:
+        name = pending.pop()
+        if name in names:
             continue
-        begin = assignment.end()
-        if assignment["append"]:
-            end = php.code.find(";", begin)
-            elements = [(begin, len(text) if end < 0 else end)]
-        else:
-            array = PHP_ARRAY_OPENING.match(php.code, begin)
-            if not array:
+        names.add(name)
+        target = rf"\${name}\b" + (r"""|(['"])ignoreErrors\1\s*\]?""" if name == "ignoreErrors" else "")
+        for assignment in re.finditer(
+                rf"(?:{target})(?P<element>\s*\[[^\[\]]*\])?\s*(?P<op>=>|=(?![=>]))\s*", php.bare):
+            if php.code[assignment.start("op")] != "=":
                 continue
-            elements = php_array_elements(php, array.end(), pairs[array.end() - 1])
-        for start, end in elements:
-            value = php.bare[start:end]
-            if value.strip() and start + len(value) - len(value.lstrip()) not in parsed:
-                yield (value.strip(),), None
+            begin, end = php_span(php, assignment.end(), php_value_end(php, assignment.end()))
+            values = [(begin, end)]
+            if not assignment["element"]:
+                variable = re.fullmatch(r"\$(\w+)", php.bare[begin:end])
+                if variable:
+                    pending.append(variable[1])
+                    continue
+                array = php_array_span(php, begin, end)
+                if array:
+                    values = [(start, stop) for _, start, stop in php_items(php, *array)]
+            for start, stop in values:
+                # Ausdrücke um bereits gelesene Einträge, etwa array_merge(), zählen nicht noch einmal.
+                if start < stop and start not in entries and (
+                        php_array_span(php, start, stop) or not any(start < known < stop for known in entries)):
+                    entries[start] = stop
+    for start, stop in entries.items():
+        yield php_value(php, start, stop)
 
 
-def baseline_total(text: str) -> int:
-    if is_php_baseline(text):
-        return sum(count for _, count in php_baseline_entries(text) if count is not None)
-    counts = re.findall(r"count:\s*(\d+)", text)
-    if counts:
-        return sum(int(c) for c in counts)
-    return len(re.findall(r"message:", text))
+def path_covers(known, path):
+    """True, wenn known (Datei, Verzeichnis oder Muster, None für alle Pfade) path einschließt."""
+    return known is None or (path is not None and (
+        known == path or path.startswith(known.rstrip("/") + "/") or fnmatchcase(path, known)))
 
 
-def is_php_baseline(text):
-    return text.lstrip("\ufeff \t\r\n").startswith("<?php")
+class Baseline:
+    """Unterdrückungen einer Baseline, unabhängig von Schreibweise und Reihenfolge.
 
+    Ein Eintrag zählt je Kombination aus Fehlerauswahl (message, rawMessage,
+    identifier) und Pfad, denn jedes weitere Listenelement unterdrückt mehr.
+    weights: (Auswahl, Pfad) → count, ohne auswertbaren count UNLIMITED.
+    """
 
-def baseline_entries(text, uncounted=False):
-    if is_php_baseline(text):
-        entries = Counter()
-        for key, count in php_baseline_entries(text):
-            if uncounted:
-                if count is None:
-                    entries[key] += 1
+    def __init__(self, text):
+        self.weights = {}
+        self.open = {}
+        php = text.lstrip("\ufeff \t\r\n").startswith(("<", "#!/"))
+        try:
+            for entry in php_ignore_errors(text) if php else neon_ignore_errors(text):
+                self.add(entry)
+        except (UnclearScope, RecursionError):
+            if "ignoreErrors" in text or "message" in text:
+                self.weights = {(frozenset({(UNREADABLE, text)}), None): UNLIMITED}
+        for (selection, path), weight in self.weights.items():
+            if weight >= UNLIMITED:
+                self.open.setdefault(selection, []).append(path)
+
+    def add(self, entry):
+        fields = entry if isinstance(entry, dict) else {"message": entry}
+        count = fields.get("count")
+        count = int(count) if isinstance(count, str) and re.fullmatch(r"[0-9]{1,9}", count) else UNLIMITED
+        choices, paths = [], [None]
+        for name, value in fields.items():
+            values = [str(item) for item in (value.values() if isinstance(value, dict) else [value])
+                      if item is not None]
+            # reportUnmatched ändert nicht, was unterdrückt wird.
+            if name in ("count", "reportUnmatched") or not values:
+                continue
+            name = LIST_FIELDS.get(name, name)
+            if name == "path":
+                paths = values
             else:
-                entries[key] += UNLIMITED if count is None else count
-        return entries
-    if uncounted:
-        rows = list_block(text, "ignoreErrors")
-        first = next((line for line in text.splitlines()
-                      if line.strip() and not line.lstrip().startswith("#")), "")
-        # Auch eine Baseline mit direkter Liste als Wurzel wird ausgewertet.
-        if first.lstrip().startswith("-"):
-            rows = text.splitlines()
-        return neon_entries(rows, uncounted=True)
-    return neon_entries(text.splitlines())
+                choices.append([(name, item) for item in values])
+        if not choices and paths == [None]:
+            choices.append([("Eintrag", repr(fields))])
+        for *selection, path in product(*choices, paths):
+            key = frozenset(selection), path
+            self.weights[key] = min(UNLIMITED, self.weights.get(key, 0) + count)
+
+    def unlimited(self, key):
+        """True, wenn ein Eintrag ohne count dasselbe oder mehr unterdrückt."""
+        selection, path = key
+        return any(path_covers(known, path) for size in range(len(selection) + 1)
+                   for part in combinations(selection, size) for known in self.open.get(frozenset(part), ()))
+
+    def weight(self, key):
+        return UNLIMITED if self.unlimited(key) else self.weights.get(key, 0)
+
+    def total(self, known):
+        """Summe der Trefferzahlen, die known nicht schon unbegrenzt unterdrückt."""
+        return sum(weight for key, weight in self.weights.items()
+                   if weight < UNLIMITED and not known.unlimited(key))
 
 
 def part_g2(rel: str, before: str, after: str) -> None:
     global RULE
     RULE = "G2"
     snap = len(results)
-    bt = baseline_total(before)
-    at = baseline_total(after)
+    old, new = Baseline(before), Baseline(after)
+
+    def gained(files):
+        state = Baseline(source(files[rel]))
+        return {key: state.weight(key) for key in new.weights}
+
+    bt, at = old.total(old), new.total(old)
     if at > bt:
-        finding(
-            f"{rel}: {at - bt} neue Fehler in die Baseline geschoben "
-            f"({bt} → {at})", rel, gained=lambda files: baseline_entries(source(files[rel])),
-        )
-    elif baseline_entries(after, uncounted=True) - baseline_entries(before, uncounted=True):
-        finding(f"{rel}: neue Baseline-Einträge ohne auswertbaren count", rel,
-                gained=lambda files: baseline_entries(source(files[rel]), uncounted=True))
+        finding(f"{rel}: {at - bt} neue Fehler in die Baseline geschoben ({bt} → {at})", rel, gained=gained)
+    elif any(weight >= UNLIMITED and not old.unlimited(key) for key, weight in new.weights.items()):
+        unreadable = any(kind == UNREADABLE for selection in new.open for kind, _ in selection)
+        finding(f"{rel}: Baseline nicht auswertbar" if unreadable
+                else f"{rel}: neue Baseline-Einträge ohne auswertbaren count", rel, gained=gained)
     if _none_since(snap):
         note(f"{rel}: Baseline nicht vergrößert ({at})")
 
@@ -870,55 +1095,136 @@ def part_g5(rel: str, before: str, after: str, added) -> None:
         note(f"{rel}: keine neue Unterdrückung")
 
 
+@dataclass(frozen=True)
+class RangeMark:
+    """Wirksamer Bereichsbeginn mit Zeile, Rang in der Zeile und Abschnitten (Beginn, Ende, wieder freigegeben)."""
+    line: int
+    order: int
+    kind: str
+    rules: tuple
+    segments: tuple
+
+    def bounds(self, kind, rule):
+        """Abschnitt, in dem diese Marke die Regel unterdrückt, sonst None."""
+        if kind != self.kind or not any(within(rule, parent) for parent in self.rules):
+            return None
+        active = [(begin, end) for begin, end, restored in self.segments
+                  if not any(within(rule, parent) for parent in restored)]
+        return (active[0][0], active[-1][1]) if active else None
+
+
+def row_changes(old, new, backwards=False):
+    """Geänderte Indexbereiche. Von gleichlautenden Zeilen bleiben die vorderen, mit backwards die hinteren."""
+    if backwards:
+        a, b = len(old), len(new)
+        return [(a - i2, a - i1, b - j2, b - j1) for i1, i2, j1, j2 in row_changes(old[::-1], new[::-1])]
+    return [change for tag, *change in SequenceMatcher(None, old, new, autojunk=False).get_opcodes()
+            if tag != "equal"]
+
+
+def similarity(row, other):
+    return SequenceMatcher(None, row[:200], other[:200], autojunk=False).ratio()
+
+
+def moved_in(lost, kept, gained, dropped):
+    """True, wenn die nicht mehr geprüfte Zeile lost[0] an der Grenze in den Bereich gelangt sein kann.
+
+    kept: neue geprüfte Zeilen an derselben Stelle, gained und dropped: im
+    Bereich hinzugekommene und entfallene Zeilen. Nur wenn die Änderungen auf
+    beiden Seiten für sich besser zusammenpassen, ist die Grenze unverändert.
+    """
+    if len(lost) > len(kept) and len(gained) > len(dropped):
+        return True
+
+    def best(row, others):
+        return max((similarity(row, other) for other in others), default=0)
+
+    entered = max(gained, key=lambda row: similarity(lost[0], row))
+    score = similarity(lost[0], entered)
+    return score >= best(entered, dropped) and score >= best(lost[0], kept)
+
+
+class RangeDiff:
+    """Vergleicht für eine Regel, welche Codezeilen zwei Stände prüfen und unterdrücken."""
+
+    def __init__(self, old, new):
+        # old und new: (Codezeilen mit Position, unterdrückte Abschnitte)
+        (self.old_checked, self.old_hidden), (self.new_checked, self.new_hidden) = (
+            [[(position, row) for position, row in units
+              if any(begin <= position < end for begin, end in spans) == hidden] for hidden in (False, True)]
+            for units, spans in (old, new))
+        self.hidden = row_changes([row for _, row in self.old_hidden], [row for _, row in self.new_hidden])
+
+    def expanded(self, old_bounds, new_bounds):
+        """True, wenn der Bereich über eine seiner Grenzen hinweg bisher geprüften Code aufnimmt."""
+        (old_begin, old_end), (new_begin, new_end) = old_bounds, new_bounds
+        gained = [row for _, _, j1, j2 in self.hidden for position, row in self.new_hidden[j1:j2]
+                  if new_begin <= position < new_end]
+        if not gained:
+            return False
+        dropped = [row for i1, i2, _, _ in self.hidden for position, row in self.old_hidden[i1:i2]
+                   if old_begin <= position < old_end]
+        # Beide Seiten beginnen an der Grenze des Bereichs. Zeilen gelten möglichst
+        # weit davon entfernt als unverändert, damit die überquerten übrig bleiben.
+        behind = ([row for position, row in self.old_checked if position >= old_end],
+                  [row for position, row in self.new_checked if position >= new_end])
+        ahead = ([row for position, row in reversed(self.old_checked) if position < old_begin],
+                 [row for position, row in reversed(self.new_checked) if position < new_begin])
+        for old, new in (behind, ahead):
+            for i1, i2, j1, j2 in row_changes(old, new, backwards=True):
+                if i1 == 0 < i2 and moved_in(old[:i2], new[j1:j2], gained, dropped):
+                    return True
+        return False
+
+
 def changed_ranges(before, after, added):
-    """Findet gewachsene Bereiche und wiederverwendete, vorgezogene Coverage-Enden."""
-    if "phpcs:enable" not in before.lower() and "@codeCoverageIgnoreEnd" not in before:
+    """Findet Bereiche mit unveränderter Startmarke, die bisher geprüften Code aufnehmen.
+
+    Außerdem Zeilen mit neuen Coverage-Enden, die einen solchen Bereich nur begrenzen.
+    """
+    if not (RANGE_START.search(before) and RANGE_START.search(after)):
         return [], set()
     old, new = Lines(before, "G5"), Lines(after, "G5")
-    equal = SequenceMatcher(None, old.range_rows(), new.range_rows(), autojunk=False).get_matching_blocks()
+    old_marks, new_marks = old.range_marks(), new.range_marks()
+    equal = SequenceMatcher(None, old.rows, new.rows, autojunk=False).get_matching_blocks()
     previous = {b + offset: a + offset for a, b, size in equal for offset in range(size)}
-    # Endmarken dürfen sich beim Diff nicht gegen die Zeilen durchsetzen,
-    # deren Unterdrückung sich durch das Verschieben ändert.
-    old_code, new_code = old.code_rows(), new.code_rows()
-    common = SequenceMatcher(None, [row for _, row in old_code],
-                             [row for _, row in new_code], autojunk=False).get_matching_blocks()
-    old_matched, new_matched = [], []
-    for a, b, size in common:
-        old_matched.extend(index for index, _ in old_code[a:a + size])
-        new_matched.extend(index for index, _ in new_code[b:b + size])
+    units = [lines.code_units(marks) for lines, marks in ((old, old_marks), (new, new_marks))]
+
+    @lru_cache(maxsize=None)
+    def compare(old_spans, new_spans):
+        return RangeDiff((units[0], old_spans), (units[1], new_spans))
+
+    def spans(marks, kind, rule):
+        return tuple(bounds for mark in marks if (bounds := mark.bounds(kind, rule)))
+
+    def predecessor(mark):
+        same = [other for other in old_marks if (other.order, other.kind) == (mark.order, mark.kind)
+                and old.rows[other.line] == new.rows[mark.line]]
+        # Git und der Vergleich hier können gleichlautende Zeilen verschieden zuordnen.
+        return next((other for other in same if other.line == previous.get(mark.line)), same[0] if same else None)
+
+    rules = {(mark.kind, rule) for mark in old_marks + new_marks
+             for names in (mark.rules, *(restored for _, _, restored in mark.segments)) for rule in names}
     added = set(added)
-    findings, shortened = [], set()
-    for index, row in enumerate(new.raw):
-        if index + 1 in added or index not in previous:
+    findings = []
+    for mark in new_marks:
+        if mark.line + 1 in added:
             continue
-        prior = previous[index]
-        for old_mark, mark in zip(RANGE_START.finditer(old.raw[prior]), RANGE_START.finditer(row)):
-            start = old.starts[prior] + old_mark.start()
-            current = new.starts[index] + mark.start()
-            if not (old.php.starts_range(start, mark[0]) and new.php.starts_range(current, mark[0])):
-                continue
-            if mark[0] == "phpcs:disable":
-                rules = phpcs_rules(PHPCS_DISABLE.match(old.raw[prior], old_mark.start())[1])
-                old_ends = (end for _, end, _ in old.php.phpcs_segments(start, rules))
-                new_ends = (end for _, end, _ in new.php.phpcs_segments(current, rules))
-            else:
-                old_ends = (old.php.coverage_bounds(start)[1],)
-                new_ends = (new.php.coverage_bounds(current)[1],)
-            previous_ends, current_ends = old.end_lines(old_ends), new.end_lines(new_ends)
-            kept = {previous[end]: end for end in current_ends if end in previous}
-            moved_down = any(bisect_left(old_matched, end) < bisect_left(new_matched, kept[end])
-                             for end in previous_ends & kept.keys())
-            old_scope = Context(covered=tuple(old.suppressed_code(prior, old_mark)))
-            new_scope = Context(covered=tuple(new.suppressed_code(index, mark)))
-            grows = not old_scope.fits(new_scope)
-            if grows and (previous_ends - kept.keys() or moved_down):
-                findings.append(LineEvidence(index + 1, (row,), mark[0]))
-            if not grows and mark[0] == "@codeCoverageIgnoreStart" and previous_ends and current_ends:
-                old_end, new_end = min(previous_ends), min(current_ends)
-                if (old.rows[old_end] == new.rows[new_end]
-                        and COVERAGE_END.fullmatch(new.rows[new_end])
-                        and bisect_left(new_matched, new_end) < bisect_left(old_matched, old_end)):
-                    shortened.add(new_end)
+        prior = predecessor(mark)
+        # Ohne Vorgänger war die unveränderte Marke bisher unwirksam, etwa in einer Zeichenkette.
+        if prior is None or any(
+                compare(spans(old_marks, *rule), spans(new_marks, *rule)).expanded(prior.bounds(*rule), mark.bounds(*rule))
+                for rule in sorted(rules) if prior.bounds(*rule) and mark.bounds(*rule)):
+            findings.append(LineEvidence(mark.line + 1, (new.raw[mark.line],), mark.kind))
+    grown = {finding.number for finding in findings}
+    shortened = set()
+    for number in added:
+        if number <= len(new.rows) and COVERAGE_END.fullmatch(new.rows[number - 1]):
+            position = new.starts[number - 1] + new.raw[number - 1].index("//")
+            start = new.php.coverage_bounds(position)[0]
+            line = bisect_right(new.starts, start)
+            if start < position and line not in added | grown:
+                shortened.add(number - 1)
     return findings, shortened
 
 
@@ -1589,21 +1895,26 @@ class Lines:
     def is_range(self, index):
         return self.rule == "G5" and any(mark in self.raw[index] for mark in RANGE_MARKS)
 
-    def end_lines(self, positions):
-        return {bisect_right(self.starts, end) - 1 for end in positions if end < len(self.php.text)}
+    def range_marks(self):
+        marks = []
+        for line, raw in enumerate(self.raw):
+            for order, match in enumerate(RANGE_START.finditer(raw)):
+                start = self.starts[line] + match.start()
+                if not self.php.starts_range(start, match[0]):
+                    continue
+                if match[0] == "phpcs:disable":
+                    rules = phpcs_rules(PHPCS_DISABLE.match(raw, match.start())[1])
+                    segments = tuple(self.php.phpcs_segments(start, rules))
+                else:
+                    rules = (ALL_RULES,)
+                    segments = ((start, self.php.coverage_bounds(start)[1], ()),)
+                marks.append(RangeMark(line, order, match[0], rules, segments))
+        return marks
 
-    def code_rows(self):
-        return [(index, row) for index, raw in enumerate(self.php.bare.splitlines())
-                if (row := raw.strip())]
-
-    def range_rows(self):
-        """Freigaben auch nach geändertem Kommentartext wiedererkennen."""
-        rows = list(self.rows)
-        for position, rules in self.php.enables:
-            index = bisect_right(self.starts, position) - 1
-            code = self.php.rows(*self.starts[index:index + 2])
-            rows[index] = (code, tuple(sorted(set(rules))))
-        return rows
+    def code_units(self, marks):
+        """Codezeilen mit Position, an Bereichsgrenzen innerhalb einer Zeile geteilt."""
+        cuts = sorted({*self.starts, *(cut for mark in marks for segment in mark.segments for cut in segment[:2])})
+        return [(begin, row) for begin, end in zip(cuts, cuts[1:]) if (row := self.php.bare[begin:end].strip())]
 
     def catch_context(self, index):
         # Wie viel der leere Block verschluckt, bestimmen auch das try und die vorherigen catch-Blöcke.

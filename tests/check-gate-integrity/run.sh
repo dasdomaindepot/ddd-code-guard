@@ -1843,6 +1843,142 @@ writef "$d" phpstan-baseline.php "${php_entry}    '#Ungezählter Fehler#',\n]]];
 run_script "$d" HEAD
 expect 1 "BEFUND   [gate-integrity/G2] phpstan-baseline.php: neue Baseline-Einträge ohne auswertbaren count"
 
+# compare <Regel> <erwarteter Exit> <Datei> <vorher> <nachher> [<Stichwort>]
+# Ein erwarteter Befund muss sich zusätzlich wie jeder andere begründen lassen.
+# Jeder Fall hat ein eigenes Repository, daher laufen höchstens vier zugleich.
+compared=0
+compare() {
+    local log
+    while [ "$(jobs -rp | wc -l)" -ge 4 ]; do
+        wait -n || true
+    done
+    compared=$((compared + 1))
+    log="$(printf '%s/vergleich.%04d' "$FIXTURES" "$compared")"
+    (
+        fail=0
+        compare_case "$@"
+        [ "$fail" -eq 0 ] && touch "$log.ok"
+    ) >"$log" 2>&1 &
+}
+compare_case() {
+    local rule="$1" code="$2" file="$3" d
+    echo "Vergleich $rule (Exit $code): $4 → $5"
+    d="$(new_repo)"
+    writef "$d" "$file" "$4"
+    commit_base "$d" "Basis"
+    writef "$d" "$file" "$5"
+    run_script "$d" HEAD
+    if [ "$code" -eq 0 ]; then
+        expect_not 0 "BEFUND"
+        return
+    fi
+    expect 1 "BEFUND   [gate-integrity/$rule] $file:"
+    expect_not 1 "Traceback"
+    commit_base "$d" "Guard-Ausnahme: Vorübergehende Migration"
+    run_script "$d" HEAD^
+    expect 0 "Hinweis  [gate-integrity/$rule] $file:" "Guard-Ausnahme in Commit" "${6:-}"
+}
+
+# G5: Entscheidend ist, ob bisher geprüfter Code in den Bereich gelangt, auch wenn er sich zugleich ändert.
+range_change() {  # range_change <erwarteter Exit> <vorher> <nachher>, mit AN und AUS für die Marken
+    local old="${2//AN/"$opening"}" new="${3//AN/"$opening"}"
+    compare G5 "$1" src/A.php "<?php\n${old//AUS/"$closing"}\n" "<?php\n${new//AUS/"$closing"}\n" \
+        "Unterdrückungsbereich erweitert"
+}
+while IFS='|' read -r opening closing; do
+    range_change 1 'AN\na();\nAUS\nb();' 'AN\na();\nb(1);\nAUS'
+    range_change 1 'AN\na();\nAUS\nb();\nc();' 'AN\na();\nb(1);\nAUS\nc();'
+    range_change 1 'AN\na();\nAUS\nb();\nd();' 'AN\na();\nb(1);\nAUS\nc();\nd();'
+    range_change 1 'AN\na();\nAUS\nb();\nc();' 'AN\na(2);\nb(1);\nAUS\nc();'
+    range_change 1 'AN\na();\nAUS\nb();\nb();' 'AN\na();\nb();\nAUS\nb();'
+    range_change 1 'AN\na();\nAUS\nb();\nc();' 'AN\na();\nb(1);\nc(1);'
+    # Auch ein vorgezogener Bereichsbeginn erfasst bisher geprüften Code.
+    range_change 1 'eins();\nzwei();\nAN\na();\nAUS\nb();' 'eins();\nAN\nzwei(1);\na();\nAUS\nb();'
+    # Neue Zeilen im Bereich, auch gleichlautend mit dem Folgecode.
+    range_change 0 'AN\na();\nAUS\nb();\nc();' 'AN\na();\nneu();\nAUS\nb();\nc();'
+    range_change 0 'AN\na();\nAUS\nb();\nb();' 'AN\na();\nb();\nAUS\nb();\nb();'
+    range_change 0 'AN\na();\nAUS\nb();\nc();' 'AN\na(2);\nneu();\nAUS\nb();\nc(2);'
+    # Änderungen an Ort und Stelle beiderseits der Endmarke, vorgezogene Endmarke.
+    range_change 0 'AN\na();\nAUS\nb();' 'AN\na(2);\nAUS\nb(2);'
+    range_change 0 'AN\na();\nb();\nAUS\nc();' 'AN\na();\nAUS\nb();\nc();'
+    range_change 0 'AN\na();\nb();\nAUS\nc();' 'AN\na();\nAUS\nb(1);\nc();'
+    # Zwei direkt aufeinanderfolgende Bereiche unterdrücken zusammengefasst denselben Code.
+    range_change 0 'AN\na();\nAUS\nAN\nb();\nAUS\nc();' 'AN\na();\nb();\nAUS\nc();'
+    # Ein bisher bis zum Dateiende offener Bereich erhält ein Ende.
+    range_change 0 'AN\na();\nb();' 'AN\na();\nAUS\nb();'
+done <<'EOF'
+// phpcs:disable|// phpcs:enable
+// @codeCoverageIgnoreStart|// @codeCoverageIgnoreEnd
+// phpcs:disable Generic.Files|// phpcs:enable Generic.Files
+EOF
+
+# G2/NEON: unterstützte Schreibweisen mit Listenstrichen, Kommentaren und Klammern.
+neon_change() { compare G2 "$1" phpstan-baseline.neon "$2" "$3"; }
+flat='parameters:\n    ignoreErrors:\n    - message: "#Gezählt#"\n      count: 2\n      path: src/A.php\n'
+neon_change 1 "$flat" "$flat    - message: '#Neu#'\n"
+neon_change 1 "$flat" "$flat    -\n        message: '#Neu#'\n"
+neon_change 0 "$flat" "$flat    # Kommentar\n"
+neon_change 0 "$flat    - message: '#Bestand#'\n" "$flat    - message: '#Bestand#'\n    reportUnmatchedIgnoredErrors: true\n"
+noted="${flat/ignoreErrors:/"ignoreErrors: # Bestand"}"
+neon_change 1 "$noted" "$noted    - '#Neu#'\n"
+neon_change 0 "$flat" "$noted"
+neon_change 0 "$flat" 'parameters:\n\tignoreErrors:\n\t\t-\n\t\t\tpath: src/A.php\n\t\t\tcount: 1\n\t\t\tmessage: '"'#Gezählt#'"'\n'
+inline='parameters:\n    ignoreErrors:\n        - {message: "#a#", count: 3, path: src/A.php}\n'
+neon_change 0 "$inline" "${inline/count: 3/count: 2}"
+neon_change 1 "$inline" "${inline/count: 3/count: 4}"
+neon_change 1 "$inline" "${inline/count: 3, /}"
+neon_change 0 "${inline/count: 3, /}" "$inline"
+open='parameters:\n    ignoreErrors:\n        -\n            identifier: a.b\n            paths:\n                - src/A.php\n                - src/B.php\n'
+neon_change 1 "$open" "$open                - src/C.php\n"
+neon_change 0 "$open" "${open/"                - src/B.php\n"}"
+neon_change 1 "$open" 'parameters:\n    ignoreErrors:\n        -\n            identifier: a.b\n'
+neon_change 0 'parameters:\n    ignoreErrors:\n        -\n            identifier: a.b\n' "$open"
+neon_change 0 'parameters:\n    ignoreErrors:\n        - {identifier: a.b, path: src/*}\n' "$open"
+# Nicht auswertbarer Inhalt gilt nicht als unverändert.
+neon_change 1 "$flat" "$flat    - message: '#Neu\n"
+
+# G2/PHP: Verschärfungen und reine Umformatierungen bleiben ohne Befund.
+php_change() { compare G2 "$1" phpstan-baseline.php "$php_entry$2]]];\n" "$php_entry$3]]];\n"; }
+other="['message' => '#b#', 'count' => 1, 'path' => 'src/B.php'],\n"
+php_change 0 "$other['message' => '#a#', 'path' => 'src/A.php'],\n" "$other['message' => '#a#', 'count' => 5, 'path' => 'src/A.php'],\n"
+php_change 1 "$other['message' => '#a#', 'count' => 5, 'path' => 'src/A.php'],\n" "$other['message' => '#a#', 'path' => 'src/A.php'],\n"
+php_change 0 "'#a#',\n" "['message' => '#a#', 'count' => 5],\n"
+for fields in "'identifiers' => ['a.b', 'c.d']" "'messages' => ['#a#', '#b#']" "'paths' => ['src/A.php', 'src/B.php']"; do
+    php_change 0 "[$fields, 'count' => 3],\n" "[$fields, 'count' => 2],\n"
+    php_change 1 "[$fields, 'count' => 3],\n" "[$fields, 'count' => 4],\n"
+    php_change 0 "[$fields],\n" "[$fields, 'count' => 2],\n"
+    php_change 0 "[$fields],\n" "array(\n    ${fields/ => /=>},\n),\n"
+done
+php_change 0 "['message' => '#a#', 'path' => __DIR__ . '/src/A.php'],\n" \
+    "0 => array (\n    \"path\" => __DIR__.'/src/A.php', // Text\n    'message' => \"#a#\",\n),\n"
+php_change 1 "['identifier' => 'a.b', 'paths' => ['src/A.php']],\n" "['identifier' => 'a.b', 'paths' => ['src/A.php', 'src/B.php']],\n"
+php_change 0 "['identifier' => 'a.b', 'paths' => ['src/A.php', 'src/B.php']],\n" "['identifier' => 'a.b', 'path' => 'src/A.php'],\n"
+# Die Einträge können über eine eigene Variable oder einen Schlüsselpfad zugewiesen sein.
+assigned='<?php\n$fehler = [];\nreturn ["parameters" => ["ignoreErrors" => $fehler]];\n'
+compare G2 1 phpstan-baseline.php "$assigned" "${assigned/return/"\$fehler[] = '#a#';\nreturn"}"
+assigned='<?php\n$c = [];\nreturn $c;\n'
+compare G2 1 phpstan-baseline.php "$assigned" "${assigned/return/"\$c['parameters']['ignoreErrors'][] = '#a#';\nreturn"}"
+# Ohne ignoreErrors ist die Datei keine PHPStan-Baseline.
+compare G2 0 src/baseline.php '<?php\nreturn [];\n' "<?php\n// ignoreErrors\nreturn [['message' => 'Text', 'count' => 3], ['identifier' => 'x']];\n"
+compare G2 0 templates/baseline.php '<p>Text</p>\n' '<ul>\n- Text\n</ul>\n<?php if (x()) {\n'
+
+# G1: Listenstriche auf der Einrückung des Schlüssels und ein Kommentar dahinter.
+for key in ignoreErrors excludePaths; do
+    for head in "$key:" "$key: # Bestand"; do
+        neon="parameters:\n    $head\n    - alt\n"
+        compare G1 1 phpstan.neon "$neon" "$neon    - neu\n"
+        compare G1 0 phpstan.neon "$neon" "$neon    level: 8\n"
+    done
+done
+
+wait
+for number in $(seq -f '%04.0f' "$compared"); do
+    if [ ! -e "$FIXTURES/vergleich.$number.ok" ]; then
+        cat "$FIXTURES/vergleich.$number" >&2
+        fail=1
+    fi
+done
+
 if [ "$fail" -eq 0 ]; then
     echo "OK: alle Fälle bestanden"
     exit 0
