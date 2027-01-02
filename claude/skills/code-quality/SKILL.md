@@ -551,7 +551,8 @@ Einzeln fahrbar: `bin/check-web-resources https://test.de`.
 und prüft das gerenderte DOM mit axe-core gegen WCAG 2.2 Stufe A/AA — also auch
 Farbkontrast, ARIA und Inhalte, die erst per JavaScript entstehen (Vue-SPAs, die
 `web-content` nicht messen kann). Verstöße „critical" und „serious" sind Befunde,
-„moderate" und „minor" Hinweise; die Symfony-Toolbar wird ausgenommen. Dazu Lighthouse
+„moderate" und „minor" Hinweise; die Symfony-Toolbar wird ausgenommen. axe läuft auch
+bei Nonce-CSP. Chrome setzt die Richtlinie für Seitenskripte weiterhin durch. Dazu Lighthouse
 auf der Startseite (LCP, CLS, TBT, Seitengewicht) — **nur Hinweise**, weil lokale
 Messwerte im Dev-Modus nichts über die Produktion sagen. Braucht Node ≥ 22.19 und
 Chrome (`GUARD_CHROME`); die Node-Pakete (~180 MB) landen beim ersten Lauf in

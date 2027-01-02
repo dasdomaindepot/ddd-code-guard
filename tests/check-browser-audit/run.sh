@@ -55,6 +55,14 @@ start_http_fixture "$HERE/fixtures/spa"
 run_script "http://127.0.0.1:$port"
 expect 1 "image-alt (critical)"
 
+# Das Nonce-Skript erzeugt das Bild. Ohne Nonce darf das zweite Skript dessen
+# Alternativtext nicht ergänzen. Der Befund belegt damit auch, dass CSP greift.
+port="$(free_port)"
+fixture_server_start python3 "$HERE/server.py" "$port" "$HERE/fixtures/nonce-csp" >/dev/null 2>&1
+wait_port "$port"
+run_script "http://127.0.0.1:$port"
+expect 1 "BEFUND   axe image-alt (critical)" "#csp-image"
+
 # Port ohne Server → nicht messbar; ohne Argument → Nutzungsfehler.
 run_script "http://127.0.0.1:$(free_port)"
 expect 77

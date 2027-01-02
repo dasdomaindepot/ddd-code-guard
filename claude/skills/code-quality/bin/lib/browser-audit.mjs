@@ -60,7 +60,8 @@ async function axeAudit(context, paths) {
     try {
       const res = await page.goto(base + p, { waitUntil: 'networkidle', timeout: 30000 });
       if (!res || res.status() !== 200) { await page.close(); continue; }
-      await page.addScriptTag({ content: axeSource });
+      // axe über Playwright ausführen. Die CSP der Seite bleibt durchgesetzt.
+      await page.evaluate(axeSource);
       const result = await page.evaluate(async () => {
         // eslint-disable-next-line no-undef
         return axe.run(

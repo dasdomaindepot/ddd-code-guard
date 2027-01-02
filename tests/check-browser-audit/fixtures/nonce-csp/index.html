@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="de">
+<head><meta charset="utf-8"><title>Nonce-CSP</title></head>
+<body>
+  <main>
+    <h1>Nonce-CSP</h1>
+  </main>
+  <script nonce="Zml4dHVyZQ==">
+    const image = document.createElement('img');
+    image.id = 'csp-image';
+    image.src = 'data:image/gif;base64,R0lGODlhAQABAAAAACw=';
+    image.width = image.height = 1;
+    document.querySelector('main').append(image);
+  </script>
+  <script>
+    document.getElementById('csp-image').alt = 'Beispielbild';
+  </script>
+</body>
+</html>
