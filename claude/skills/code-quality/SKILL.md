@@ -506,8 +506,10 @@ mit `PasswordCredentials`) braucht eine temporäre Sperre nach Fehlversuchen —
 die kleinste Passwort-`Length(min: …)` die Mindestlänge aus `guard-policy.yml`
 erreichen (Hausstandard **12**). Direkt übergebene Zufallswerte aus `random_bytes`
 ab **16 Bytes** zählen dabei auch mit `bin2hex` oder `base64_encode` nicht als
-Passwortvergabe. Kürzere Zufallswerte sind ein Befund. Unklare Argumente zählen
-weiterhin als Passwortvergabe. Aktive Sulu-Regeln in
+Passwortvergabe. Davor darf nur ein Benutzerobjekt stehen, dessen Name auf `user`
+endet (`$user`, `$this->adminUser`, `$this->getUser()`). Kürzere Zufallswerte sind ein
+Befund. Unklare Argumente zählen weiterhin als Passwortvergabe, ebenso Aufrufe in
+Kommentaren und Texten. Aktive Sulu-Regeln in
 `config/packages/sulu_security.yaml` werden unabhängig davon geprüft.
 Der Sulu-Standard ist **8**. Die Prüfung erkennt einfache Muster wie `^.{12,}$`
 und meldet komplexere Muster als nicht nachweisbar. `password_hashers` darf nur

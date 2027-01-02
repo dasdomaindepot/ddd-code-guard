@@ -15,6 +15,9 @@ als kein lokaler Passwort-Login erkannt und durch einen Hinweis ersetzt.
 Teil 2: Passwortregeln. Alle *.php unter src/ (außer src/DataFixtures/):
     - Direkt gehashte Zufallswerte aus random_bytes mit mindestens 16 Bytes
       benötigen keine Eingaberegel; kürzere Zufallswerte sind ein Befund.
+      Vor dem Zufallswert darf nur ein Benutzerobjekt stehen ($user, $adminUser,
+      $this->getUser()). Alles andere zählt als Passwortvergabe, auch Aufrufe in
+      Kommentaren und Texten.
     - Aktivierte Sulu-Passwortregeln werden unabhängig davon geprüft.
     - Mindestlänge aus Symfony Length()-Constraints (kleinste gewinnt), aufgelöst
       aus Zahl, self::NAME, static::NAME oder Klasse::NAME.
@@ -423,14 +426,26 @@ def _belongs_to_other_field(lines: list[str], idx: int) -> bool:
     return False
 
 
-PHP_TOKEN_RE = re.compile(
-    r"""(?P<comment>/\*[\s\S]*?\*/|//[^\n]*|\#(?!\[)[^\n]*)"""
-    r"""|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\x60(?:\\[\s\S]|[^\x60\\])*\x60"""
-    r"""|\\?[\w]+(?:\\[\w]+)*|\.\.\.|::|->|[^\s]"""
+# Aufrufe werden im Rohtext gesucht, auch in Kommentaren und Texten. Ein Tokenizer
+# ab Dateianfang könnte an Heredoc, Inline-HTML oder Anführungszeichen aus dem Tritt
+# kommen und echte Aufrufe verschlucken; ein Befund zu viel ist hier der kleinere Fehler.
+PHP_GAP = r"(?:\s|/\*(?:[^*]|\*(?!/))*\*/|(?://|\#)[^\n]*\n)*"
+HASH_CALL_RE = re.compile(
+    rf"(?P<definition>\bfunction[ \t]+&?[ \t]*)?(?<!\w)hashPassword{PHP_GAP}\(", re.I
 )
-PHP_DELIMITERS = {"(": ")", "[": "]", "{": "}"}
-RANDOM_BYTES_RE = re.compile(r"(\\?random_bytes) \( (0|[1-9][0-9]{0,17}) (?:, )?\)", re.I)
-RANDOM_ENCODING_RE = re.compile(r"(\\?(?:bin2hex|base64_encode)) \( (.+?) (?:, )?\)", re.I)
+# Nur ein erkennbares Benutzerobjekt ($user, $this->adminUser, $this->getUser()) belegt,
+# dass das zweite Argument das Passwort ist und nicht etwa das Salt eines eigenen Wrappers.
+USER_ARGUMENT = r"\$(?:this->)?(?!\w*(?:pass|pw|plain|secret))(?:\w*user|(?<=->)getUser\(\))"
+# Argumentliste hinter "hashPassword(", deren Passwort direkt aus random_bytes stammt
+RANDOM_ARGUMENTS_RE = re.compile(
+    rf"{PHP_GAP}(?:{USER_ARGUMENT}{PHP_GAP},{PHP_GAP})?"
+    rf"(?:(?P<encoding>\\?(?:bin2hex|base64_encode)){PHP_GAP}\({PHP_GAP})?"
+    rf"(?P<source>\\?random_bytes){PHP_GAP}\({PHP_GAP}(?P<size>0|[1-9][0-9]{{0,17}}){PHP_GAP}"
+    rf"(?:,{PHP_GAP})?\)"
+    rf"(?(encoding){PHP_GAP}(?:,{PHP_GAP})?\))"
+    rf"{PHP_GAP}(?:,{PHP_GAP})?\)",
+    re.I,
+)
 RANDOM_FUNCTION_RE = re.compile(
     r"\bfunction\s+&?\s*(?:random_bytes|bin2hex|base64_encode)\s*\(",
     re.I,
@@ -442,42 +457,15 @@ RANDOM_IMPORT_RE = re.compile(
 SULU_LENGTH_RE = re.compile(r"\^?\.\{(0|[1-9][0-9]{0,4}),\}\$?")
 
 
-def _call_arguments(tokens: list[str], start: int):
-    """Positionsargumente trennen, auch wenn sie verschachtelte Aufrufe enthalten."""
-    arguments = []
-    expected = [")"]
-    for i in range(start, len(tokens)):
-        token = tokens[i]
-        if token in PHP_DELIMITERS:
-            expected.append(PHP_DELIMITERS[token])
-        elif token in PHP_DELIMITERS.values():
-            if token != expected.pop():
-                return None
-            if not expected:
-                if i != start:
-                    arguments.append(tokens[start:i])
-                return arguments
-        elif token == "," and len(expected) == 1:
-            arguments.append(tokens[start:i])
-            start = i + 1
-    return None
-
-
-def _random_password_size(arguments, shadowed: bool):
-    if not arguments or len(arguments) > 2:
+def _random_password_size(text: str, start: int, shadowed: bool):
+    """Bytezahl, wenn das Passwort-Argument ab start belegt zufällig ist, sonst None."""
+    match = RANDOM_ARGUMENTS_RE.match(text, start)
+    if not match:
         return None
-    if any(not arg or arg[0] == "..." or arg[1:2] == [":"] for arg in arguments):
+    functions = [name for name in (match["encoding"], match["source"]) if name]
+    if shadowed and not all(name.startswith("\\") for name in functions):
         return None
-    expression = " ".join(arguments[-1])
-    encoding = RANDOM_ENCODING_RE.fullmatch(expression)
-    if encoding:
-        if shadowed and not encoding[1].startswith("\\"):
-            return None
-        expression = encoding[2]
-    random_bytes = RANDOM_BYTES_RE.fullmatch(expression)
-    if random_bytes and (not shadowed or random_bytes[1].startswith("\\")):
-        return int(random_bytes[2])
-    return None
+    return int(match["size"])
 
 
 def _check_sulu_password_policy(project_path: str) -> None:
@@ -546,17 +534,11 @@ def part2_password_rules(project_path: str) -> None:
 
     local_random_function = any(RANDOM_FUNCTION_RE.search(text) for text in file_text.values())
     for path, text in file_text.items():
-        if "hashpassword" not in text.lower():
-            continue
         shadowed = local_random_function or bool(RANDOM_IMPORT_RE.search(text))
-        tokens = [m[0] for m in PHP_TOKEN_RE.finditer(text) if m["comment"] is None]
-        for i, token in enumerate(tokens):
-            if token.lower().split("\\")[-1] != "hashpassword" or tokens[i + 1:i + 2] != ["("]:
+        for call in HASH_CALL_RE.finditer(text):
+            if call["definition"]:
                 continue
-            previous = [t.lower() for t in tokens[max(0, i - 2):i]]
-            if previous[-1:] == ["function"] or previous == ["function", "&"]:
-                continue
-            size = _random_password_size(_call_arguments(tokens, i + 2), shadowed)
+            size = _random_password_size(text, call.end(), shadowed)
             if size is None:
                 if hash_file is None:
                     hash_file = path

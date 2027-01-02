@@ -143,6 +143,61 @@ run_script "$TMP_RANDOM"
 expect 1 "[auth-policy/A2]" "src/Unclear.php"
 rm "$TMP_RANDOM/src/Unclear.php"
 
+# --- Apostroph im Heredoc verschluckt den folgenden Aufruf nicht
+cp "$HERE/fixtures/passwort-nach-heredoc/src/Registration.php" "$TMP_RANDOM/src/"
+run_script "$TMP_RANDOM"
+expect 1 "[auth-policy/A2] Passwörter werden vergeben (hashPassword in src/Registration.php)"
+rm "$TMP_RANDOM/src/Registration.php"
+
+# --- Weitere Texte vor dem Aufruf, die einen Aufruf verschlucken könnten
+for prefix in "<?php \$a = <<<'TEXT'\nHere's \"text\nTEXT;\n" \
+    "<p>Here's your account</p>\n<?php " \
+    '<p>5" /* `</p>\n<?php ' \
+    '<p># heading <?php ' \
+    "<?php // Here's ?><?php " \
+    "<?php /* Here's \" \` */ " \
+    "<?php \$a = \"{\$b[\"it's\"]}\"; " \
+    '<?php // helper function\n' \
+    "<?php \$a = <<<TEXT\n/* // # \`\nTEXT;\n"; do
+    {
+        printf '%b' "$prefix"
+        printf '%s\n' "\$hasher->hashPassword(\$user, \$request->get('password'));"
+    } > "$TMP_RANDOM/src/Prefixed.php"
+    run_script "$TMP_RANDOM"
+    expect 1 "[auth-policy/A2] Passwörter werden vergeben (hashPassword in src/Prefixed.php)"
+done
+rm "$TMP_RANDOM/src/Prefixed.php"
+
+# --- random_bytes als Salt neben einem Klartext-Passwort ist keine Zufallsvergabe
+cp "$HERE/fixtures/zufall-als-salt/src/SaltedPassword.php" "$TMP_RANDOM/src/"
+run_script "$TMP_RANDOM"
+expect 1 "[auth-policy/A2] Passwörter werden vergeben (hashPassword in src/SaltedPassword.php)"
+rm "$TMP_RANDOM/src/SaltedPassword.php"
+
+# --- Nur ein erkennbares Benutzerobjekt belegt, dass das zweite Argument das Passwort ist
+for arguments in '$value, random_bytes(16)' '$passwordFromUser, random_bytes(16)' \
+    '$user->getPlainPassword(), random_bytes(16)' "\$request->get('user'), random_bytes(16)" \
+    'random_bytes(16), $plainPassword' '$user, $plainPassword, random_bytes(16)' \
+    '$user, /* a */ $plainPassword . /* b */ random_bytes(16)' '...'; do
+    printf '<?php $hasher->hashPassword(%s);\n' "$arguments" > "$TMP_RANDOM/src/Unclear.php"
+    run_script "$TMP_RANDOM"
+    expect 1 "[auth-policy/A2] Passwörter werden vergeben (hashPassword in src/Unclear.php)"
+done
+for arguments in '$user, random_bytes(16)' '$this->user, random_bytes(16)' \
+    '$serviceUser, \bin2hex(\random_bytes(48))' '$this->getUser(), random_bytes(16)' \
+    'random_bytes(16)'; do
+    printf '<?php $hasher->hashPassword(%s);\n' "$arguments" > "$TMP_RANDOM/src/Unclear.php"
+    run_script "$TMP_RANDOM"
+    expect_not 0 "BEFUND   [auth-policy/A2]"
+done
+
+# --- Die Deklaration einer eigenen Methode ist noch keine Passwortvergabe
+printf '%s\n' '<?php function hashPassword(string $value): string { return $value; }' \
+    > "$TMP_RANDOM/src/Unclear.php"
+run_script "$TMP_RANDOM"
+expect_not 0 "BEFUND   [auth-policy/A2]"
+rm "$TMP_RANDOM/src/Unclear.php"
+
 # --- Sulu regelt sein Passwortformular auch bei ausschließlich zufälligen Hashes
 SULU_CONFIG="$TMP_RANDOM/config/packages/sulu_security.yaml"
 cp "$HERE/fixtures/sulu-passwortregel/config/packages/sulu_security.yaml" "$SULU_CONFIG"
