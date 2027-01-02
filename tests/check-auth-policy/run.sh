@@ -108,6 +108,71 @@ expect 1 "Mindestlänge 8" "Höchstlänge 32" "geleakten"
 run_script "$HERE/fixtures/keine-laenge"
 expect 1 "keine Mindestlänge gefunden"
 
+# --- ausschließlich Zufallswerte mit mindestens 16 Bytes
+run_script "$HERE/fixtures/zufallspasswoerter"
+expect_not 0 "BEFUND   [auth-policy/A2]"
+
+# --- zusätzliche Varianten ohne Änderung der Grund-Fixture
+TMP_RANDOM="$(mktemp -d)"
+trap 'rm -rf "$TMP_RANDOM"' EXIT
+cp -r "$HERE/fixtures/zufallspasswoerter/." "$TMP_RANDOM/"
+cp "$HERE/fixtures/zufallspasswoerter-gemischt/src/Registration.php" "$TMP_RANDOM/src/"
+run_script "$TMP_RANDOM"
+expect 1 "[auth-policy/A2] Passwörter werden vergeben (hashPassword in src/Registration.php)"
+expect_not 1 "Provisioner.php"
+rm "$TMP_RANDOM/src/Registration.php"
+
+cp "$HERE/fixtures/zufallspasswoerter-kurz/src/ShortRandomPassword.php" "$TMP_RANDOM/src/"
+run_script "$TMP_RANDOM"
+expect 1 "[auth-policy/A2]" "src/ShortRandomPassword.php" "15 Bytes"
+expect_not 1 "Provisioner.php"
+rm "$TMP_RANDOM/src/ShortRandomPassword.php"
+
+# --- Fremdfunktionen, variable Größen und zusammengesetzte Werte bleiben Befunde
+for expression in 'Other\random_bytes(48)' 'random_bytes($length)' \
+    'random_bytes(48) . $password' '$source->random_bytes(48)' \
+    'random_bytes(48) ? $password : random_bytes(48)'; do
+    printf '<?php $hasher->hashPassword($user, %s);\n' "$expression" > "$TMP_RANDOM/src/Unclear.php"
+    run_script "$TMP_RANDOM"
+    expect 1 "[auth-policy/A2]" "src/Unclear.php"
+    expect_not 1 "Provisioner.php" "Traceback"
+done
+printf '%s\n' '<?php use function Other\fixed_value as random_bytes; $hasher->hashPassword($user, random_bytes(48));' \
+    > "$TMP_RANDOM/src/Unclear.php"
+run_script "$TMP_RANDOM"
+expect 1 "[auth-policy/A2]" "src/Unclear.php"
+rm "$TMP_RANDOM/src/Unclear.php"
+
+# --- Sulu regelt sein Passwortformular auch bei ausschließlich zufälligen Hashes
+SULU_CONFIG="$TMP_RANDOM/config/packages/sulu_security.yaml"
+cp "$HERE/fixtures/sulu-passwortregel/config/packages/sulu_security.yaml" "$SULU_CONFIG"
+run_script "$TMP_RANDOM"
+expect 1 "[auth-policy/A2] Passwort-Mindestlänge 8 in config/packages/sulu_security.yaml"
+expect_not 1 "Provisioner.php"
+
+printf "sulu_security:\n    password_policy:\n        pattern: '^.{15,}$'\n" > "$SULU_CONFIG"
+run_script "$TMP_RANDOM"
+expect 0 "Passwort-Mindestlänge 15 Zeichen"
+
+cp "$HERE/fixtures/zufallspasswoerter-gemischt/src/Registration.php" "$TMP_RANDOM/src/"
+run_script "$TMP_RANDOM"
+expect 1 "Passwort-Mindestlänge 15 Zeichen" "hashPassword in src/Registration.php"
+rm "$TMP_RANDOM/src/Registration.php"
+
+printf 'sulu_security:\n    password_policy: false\n' > "$SULU_CONFIG"
+run_script "$TMP_RANDOM"
+expect_not 0 "Passwort-Mindestlänge" "BEFUND   [auth-policy/A2]"
+
+printf "sulu_security:\n    password_policy:\n        pattern: '^.{16,}$|^.$'\n" > "$SULU_CONFIG"
+run_script "$TMP_RANDOM"
+expect 1 "[auth-policy/A2] config/packages/sulu_security.yaml: Mindestlänge der Sulu-Passwortregel nicht nachweisbar"
+expect_not 1 "^.{16,}$|^.$"
+
+printf 'sulu_security: [CONFIG_CONTENT_MARKER\n' > "$SULU_CONFIG"
+run_script "$TMP_RANDOM"
+expect 1 "[auth-policy/A2] config/packages/sulu_security.yaml: Sulu-Passwortregel kann nicht gelesen werden"
+expect_not 1 "CONFIG_CONTENT_MARKER" "Traceback"
+
 # --- Symfony-Tags (!php/const) müssen nicht abstürzen
 run_script "$HERE/fixtures/symfony-tags"
 expect 1 "ohne temporäre Sperre"

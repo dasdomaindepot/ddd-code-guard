@@ -1,0 +1,3 @@
+sulu_security:
+    password_policy:
+        enabled: true

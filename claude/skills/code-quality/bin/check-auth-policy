@@ -13,6 +13,9 @@ Fehlversuchen haben (login_throttling oder eigener RateLimiter). OIDC/SSO wird
 als kein lokaler Passwort-Login erkannt und durch einen Hinweis ersetzt.
 
 Teil 2: Passwortregeln. Alle *.php unter src/ (außer src/DataFixtures/):
+    - Direkt gehashte Zufallswerte aus random_bytes mit mindestens 16 Bytes
+      benötigen keine Eingaberegel; kürzere Zufallswerte sind ein Befund.
+    - Aktivierte Sulu-Passwortregeln werden unabhängig davon geprüft.
     - Mindestlänge aus Symfony Length()-Constraints (kleinste gewinnt), aufgelöst
       aus Zahl, self::NAME, static::NAME oder Klasse::NAME.
     - Höchstlänge (Hinweis, wenn unter dem Hausstandard).
@@ -420,10 +423,110 @@ def _belongs_to_other_field(lines: list[str], idx: int) -> bool:
     return False
 
 
-def part2_password_rules(sec: dict, project_path: str) -> None:
+PHP_TOKEN_RE = re.compile(
+    r"""(?P<comment>/\*[\s\S]*?\*/|//[^\n]*|\#(?!\[)[^\n]*)"""
+    r"""|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\x60(?:\\[\s\S]|[^\x60\\])*\x60"""
+    r"""|\\?[\w]+(?:\\[\w]+)*|\.\.\.|::|->|[^\s]"""
+)
+PHP_DELIMITERS = {"(": ")", "[": "]", "{": "}"}
+RANDOM_BYTES_RE = re.compile(r"(\\?random_bytes) \( (0|[1-9][0-9]{0,17}) (?:, )?\)", re.I)
+RANDOM_ENCODING_RE = re.compile(r"(\\?(?:bin2hex|base64_encode)) \( (.+?) (?:, )?\)", re.I)
+RANDOM_FUNCTION_RE = re.compile(
+    r"\bfunction\s+&?\s*(?:random_bytes|bin2hex|base64_encode)\s*\(",
+    re.I,
+)
+RANDOM_IMPORT_RE = re.compile(
+    r"\buse\b[^;]*\bfunction\b[^;]*\b(?:random_bytes|bin2hex|base64_encode)\b[^;]*;",
+    re.I,
+)
+SULU_LENGTH_RE = re.compile(r"\^?\.\{(0|[1-9][0-9]{0,4}),\}\$?")
+
+
+def _call_arguments(tokens: list[str], start: int):
+    """Positionsargumente trennen, auch wenn sie verschachtelte Aufrufe enthalten."""
+    arguments = []
+    expected = [")"]
+    for i in range(start, len(tokens)):
+        token = tokens[i]
+        if token in PHP_DELIMITERS:
+            expected.append(PHP_DELIMITERS[token])
+        elif token in PHP_DELIMITERS.values():
+            if token != expected.pop():
+                return None
+            if not expected:
+                if i != start:
+                    arguments.append(tokens[start:i])
+                return arguments
+        elif token == "," and len(expected) == 1:
+            arguments.append(tokens[start:i])
+            start = i + 1
+    return None
+
+
+def _random_password_size(arguments, shadowed: bool):
+    if not arguments or len(arguments) > 2:
+        return None
+    if any(not arg or arg[0] == "..." or arg[1:2] == [":"] for arg in arguments):
+        return None
+    expression = " ".join(arguments[-1])
+    encoding = RANDOM_ENCODING_RE.fullmatch(expression)
+    if encoding:
+        if shadowed and not encoding[1].startswith("\\"):
+            return None
+        expression = encoding[2]
+    random_bytes = RANDOM_BYTES_RE.fullmatch(expression)
+    if random_bytes and (not shadowed or random_bytes[1].startswith("\\")):
+        return int(random_bytes[2])
+    return None
+
+
+def _check_sulu_password_policy(project_path: str) -> None:
+    rel = "config/packages/sulu_security.yaml"
+    try:
+        with open(os.path.join(project_path, rel), encoding="utf-8") as file:
+            doc = yaml.load(file, Loader=_Loader)
+    except FileNotFoundError:
+        return
+    except (OSError, UnicodeError, yaml.YAMLError):
+        finding(f"{rel}: Sulu-Passwortregel kann nicht gelesen werden")
+        return
+
+    config = doc.get("sulu_security") if isinstance(doc, dict) else None
+    if not isinstance(config, dict) or "password_policy" not in config:
+        return
+    policy = config["password_policy"]
+    if policy is False or (isinstance(policy, dict) and policy.get("enabled") is False):
+        return
+    if policy is True or policy is None:
+        policy = {}
+    pattern = policy.get("pattern", ".{8,}") if isinstance(policy, dict) else None
+    match = SULU_LENGTH_RE.fullmatch(pattern) if isinstance(pattern, str) else None
+    if not match or int(match[1]) > 65535 or policy.get("enabled", True) is not True:
+        finding(f"{rel}: Mindestlänge der Sulu-Passwortregel nicht nachweisbar")
+        return
+    _report_password_minimum(int(match[1]), f"{rel} (password_policy)")
+
+
+def _report_password_minimum(smallest: int, location: str) -> None:
+    if smallest < PASSWORD_MIN_LENGTH:
+        finding(
+            f"Passwort-Mindestlänge {smallest} in {location} — "
+            f"Hausstandard sind mindestens {PASSWORD_MIN_LENGTH} Zeichen (guard-policy.yml)"
+        )
+    else:
+        ok(f"Passwort-Mindestlänge {smallest} Zeichen")
+        if smallest < PASSWORD_MIN_LENGTH_RECOMMENDED:
+            hint(
+                f"Passwort-Mindestlänge {smallest} — NIST SP 800-63B-4 verlangt "
+                f"{PASSWORD_MIN_LENGTH_RECOMMENDED} Zeichen, wenn das Passwort der einzige Faktor ist"
+            )
+
+
+def part2_password_rules(project_path: str) -> None:
     global RULE
     RULE = "A2"
-    files = php_files_under_src(project_path)
+    files = sorted(php_files_under_src(project_path))
+    _check_sulu_password_policy(project_path)
 
     hash_file = None
     leak_present = False
@@ -438,11 +541,30 @@ def part2_password_rules(sec: dict, project_path: str) -> None:
             continue
         file_text[path] = text
         file_lines[path] = text.splitlines()
-        if "hashPassword(" in text:
-            if hash_file is None:
-                hash_file = path
         if "NotCompromisedPassword" in text:
             leak_present = True
+
+    local_random_function = any(RANDOM_FUNCTION_RE.search(text) for text in file_text.values())
+    for path, text in file_text.items():
+        if "hashpassword" not in text.lower():
+            continue
+        shadowed = local_random_function or bool(RANDOM_IMPORT_RE.search(text))
+        tokens = [m[0] for m in PHP_TOKEN_RE.finditer(text) if m["comment"] is None]
+        for i, token in enumerate(tokens):
+            if token.lower().split("\\")[-1] != "hashpassword" or tokens[i + 1:i + 2] != ["("]:
+                continue
+            previous = [t.lower() for t in tokens[max(0, i - 2):i]]
+            if previous[-1:] == ["function"] or previous == ["function", "&"]:
+                continue
+            size = _random_password_size(_call_arguments(tokens, i + 2), shadowed)
+            if size is None:
+                if hash_file is None:
+                    hash_file = path
+            elif size < 16:
+                finding(
+                    f"{relative(project_path, path)}: random_bytes für hashPassword nutzt "
+                    f"{size} Bytes — mindestens 16 Bytes verwenden"
+                )
 
     if hash_file is None:
         ok("keine Passwortvergabe gefunden")
@@ -453,8 +575,7 @@ def part2_password_rules(sec: dict, project_path: str) -> None:
     mins = []  # (wert, pfad, zeile)
     maxes = []  # (wert, pfad, zeile)
 
-    for path in files:
-        text = file_text[path]
+    for path, text in file_text.items():
         lines = file_lines[path]
         joined = "\n".join(lines)
         fname_passw = "passw" in os.path.basename(path).lower()
@@ -510,18 +631,7 @@ def part2_password_rules(sec: dict, project_path: str) -> None:
     smallest_line = next(m[2] for m in mins if m[1] == smallest_path and m[0] == smallest)
     rel_min = relative(project_path, smallest_path)
 
-    if smallest < PASSWORD_MIN_LENGTH:
-        finding(
-            f"Passwort-Mindestlänge {smallest} in {rel_min}:{smallest_line} — "
-            f"Hausstandard sind mindestens {PASSWORD_MIN_LENGTH} Zeichen (guard-policy.yml)"
-        )
-    else:
-        ok(f"Passwort-Mindestlänge {smallest} Zeichen")
-        if smallest < PASSWORD_MIN_LENGTH_RECOMMENDED:
-            hint(
-                f"Passwort-Mindestlänge {smallest} — NIST SP 800-63B-4 verlangt "
-                f"{PASSWORD_MIN_LENGTH_RECOMMENDED} Zeichen, wenn das Passwort der einzige Faktor ist"
-            )
+    _report_password_minimum(smallest, f"{rel_min}:{smallest_line}")
 
     for value, path, line_no in maxes:
         if value < PASSWORD_MAX_LENGTH_AT_LEAST:
@@ -536,7 +646,7 @@ def part2_password_rules(sec: dict, project_path: str) -> None:
     else:
         hint("kein Abgleich mit geleakten Passwörtern — NotCompromisedPassword einbauen (BSI ORP.4.A8)")
 
-    part2b_current_password(project_path, files, file_text)
+    part2b_current_password(project_path, list(file_text), file_text)
 
 
 CHANGE_PW_RE = re.compile(r"(change|update|edit|new)\w*p(ass|w)", re.I)
@@ -919,7 +1029,7 @@ def main() -> int:
     PASSWORD_MAX_LENGTH_AT_LEAST = _policy_int(auth, "password_max_length_at_least", 64)
 
     part1_firewalls(sec, project_path)
-    part2_password_rules(sec, project_path)
+    part2_password_rules(project_path)
     part3_password_hashers(sec)
     part4_access_control(sec)
     part5_reset_tokens(project_path)

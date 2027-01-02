@@ -504,7 +504,14 @@ mit `PasswordCredentials`) braucht eine temporäre Sperre nach Fehlversuchen —
 `login_throttling` oder einen eigenen RateLimiter (BSI ORP.4.A13), mit höchstens
 `login_max_attempts` Versuchen. Wo die App Passwörter vergibt (`hashPassword(`), muss
 die kleinste Passwort-`Length(min: …)` die Mindestlänge aus `guard-policy.yml`
-erreichen (Hausstandard **12**). `password_hashers` darf nur `auto`, `bcrypt`,
+erreichen (Hausstandard **12**). Direkt übergebene Zufallswerte aus `random_bytes`
+ab **16 Bytes** zählen dabei auch mit `bin2hex` oder `base64_encode` nicht als
+Passwortvergabe. Kürzere Zufallswerte sind ein Befund. Unklare Argumente zählen
+weiterhin als Passwortvergabe. Aktive Sulu-Regeln in
+`config/packages/sulu_security.yaml` werden unabhängig davon geprüft.
+Der Sulu-Standard ist **8**. Die Prüfung erkennt einfache Muster wie `^.{12,}$`
+und meldet komplexere Muster als nicht nachweisbar. `password_hashers` darf nur
+`auto`, `bcrypt`,
 `argon2i`/`argon2id`, `sodium` oder `native` nutzen, `plaintext`, `md5`, `sha1` und
 `sha256`/`sha512` sind ein Befund (ASVS 11.4.2). In `access_control` ist eine Regel, die eine frühere, allgemeinere Regel mit anderer Rolle nie zum Zug kommen lässt, ein Befund. Passwort-Reset:
 mit `symfonycasts/reset-password-bundle` höchstens 3600 Sekunden `lifetime`, bei eigener
